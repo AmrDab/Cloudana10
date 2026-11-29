@@ -3,11 +3,11 @@
 // release path. Needs neither Docker nor a network.
 import os from "node:os";
 import path from "node:path";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonicalJSON, instructionDigest, NonceLru, verifyInstruction } from "./instructions.ts";
 import { BLOCKED_RANGES, BLOCKED_TCP_PORTS, egressRules, hardeningSelfCheck, preStartCheck, runscAvailable, storageQuotaSupported, type Exec } from "./hardening.ts";
-import { DEFAULT_USER, dockerRunArgs, imageAllowed, imageAllowedLocally, PIDS_LIMIT, sanitizeTenantEnv, TENANT_NETWORK, type DockerOps } from "./container.ts";
+import { DEFAULT_USER, dockerRunArgs, SANDBOX_RESOLV_CONF, SANDBOX_RESOLV_PATH, writeSandboxResolvConf, imageAllowed, imageAllowedLocally, PIDS_LIMIT, sanitizeTenantEnv, TENANT_NETWORK, type DockerOps } from "./container.ts";
 import { workstationRunArgs, type WorkstationSpec } from "./workstation.ts";
 import { DeploymentManager, NODE_CANNOT_SERVE, type StatusBody } from "./deployments.ts";
 import { learnClockOffset, serverNow, signRequest } from "./signing.ts";
@@ -233,6 +233,16 @@ async function main() {
   a = dockerRunArgs("c1", spec, {}, [1, 2], false, [], true);
   check(a.filter((x) => x.startsWith("--runtime")).join() === "--runtime=runsc" && a.indexOf("--runtime=runsc") < a.indexOf(spec.image), "sandbox → --runtime=runsc (before the image)");
   for (const f of ["--cap-drop=ALL", "--security-opt=no-new-privileges", `--pids-limit=${PIDS_LIMIT}`, "--storage-opt", "--network"]) check(a.includes(f), `sandboxed container keeps ${f}`);
+  check(after(a, "-v") === `${SANDBOX_RESOLV_PATH}:/etc/resolv.conf:ro` && a.indexOf("-v") < a.indexOf(spec.image), "sandbox → public resolv.conf mounted read-only");
+  {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "cld-rc-"));
+    const file = path.posix.join(dir, "sub", "resolv.conf");
+    if (dir.startsWith("/")) { // POSIX only (CI); the path check refuses Windows paths
+      check(writeSandboxResolvConf(file) && readFileSync(file, "utf8") === SANDBOX_RESOLV_CONF && !SANDBOX_RESOLV_CONF.includes("127.0.0.11"), "resolv.conf written with public resolvers");
+    }
+    check(!writeSandboxResolvConf("/bad:path/resolv.conf") && !writeSandboxResolvConf("relative/resolv.conf"), "unsafe resolv.conf paths refused");
+    rmSync(dir, { recursive: true, force: true });
+  }
   a = dockerRunArgs("c1", { ...spec, gpu: { count: 1 } }, {}, [1, 2], true, [0], true);
   check(!a.some((x) => x.startsWith("--runtime")) && after(a, "--gpus") === '"device=0"', "GPU container on a sandbox node → default runtime (not sandboxed)");
 

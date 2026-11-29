@@ -197,6 +197,10 @@ docker run --rm --runtime=runsc alpine dmesg       # first line: "Starting gViso
 
 The boot log then says `sandbox: gVisor (runsc) found` and the capabilities
 include `sandbox`.
+Sandboxed containers get a read-only `/etc/resolv.conf` with public resolvers
+(1.1.1.1, 9.9.9.9; agents ≥ 1.12.1): Docker's own resolver on the tenant network does not
+answer under gVisor. The agent writes it to `<CLOUDANA_VOLUME_DIR>/resolv.conf` at boot, so a
+containerized agent needs that directory shared with the host (the `:rshared` mount below).
 
 **Encrypted volumes and machines (`encrypted-volumes`, agents ≥ 1.12.0).**
 Machines (Ubuntu boxes over SSH, docs/WORKSTATIONS.md §11) keep their `/root`
