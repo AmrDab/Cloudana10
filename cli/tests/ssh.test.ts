@@ -157,7 +157,15 @@ describe("cloudana ssh", () => {
     expect(code).toBe(7);
     expect(args[0]).toBe("-o");
     expect(args[1]).toMatch(new RegExp(`^ProxyCommand=".+" ".+" ssh --proxy ${ID}$`));
-    expect(args.slice(2)).toEqual(["-o", "ServerAliveInterval=30", "-L", "8888:localhost:8888", `ubuntu@${HOST}`]);
+    expect(args.slice(2)).toEqual(["-o", "ServerAliveInterval=30", `ubuntu@${HOST}`, "-L", "8888:localhost:8888"]);
+  });
+
+  it("a remote command after -- follows the destination (not read as the host)", async () => {
+    let args: string[] = [];
+    await run(["ssh", ID, "--", "-i", "k", "uname", "-a"], {
+      log: () => {}, error: () => {}, env, fetch: fakeFetch(ws("running")), runSsh: async (a) => ((args = a), 0),
+    });
+    expect(args.slice(4)).toEqual([`ubuntu@${HOST}`, "-i", "k", "uname", "-a"]);
   });
 
   it("--print shows the plain ssh line; -l picks the user", async () => {
