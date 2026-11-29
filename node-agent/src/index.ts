@@ -120,6 +120,8 @@ async function request(account: PrivateKeyAccount, method: "POST", path: string,
       method,
       headers: { ...headers, "content-type": "application/json" },
       body: bodyStr,
+      // Without it a request on a dead connection hangs ~5 min (undici's headers timeout): no heartbeats, node offline.
+      signal: AbortSignal.timeout(30_000),
     });
   } catch {
     throw new Unreachable();
