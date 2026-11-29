@@ -7,7 +7,7 @@ import { detectHardware, benchmarkMmacPerSec, type Manifest } from "./hardware.t
 import { signRequest, sha256hex, learnClockOffset, clockOffset, serverNow } from "./signing.ts";
 import { solveAssignedJob } from "../../pouw/src/index.ts";
 import { publicKeyOf } from "../../shared/sealed.ts";
-import { dockerAvailable, anyImageOptIn } from "./container.ts";
+import { dockerAvailable, anyImageOptIn, SANDBOX_RESOLV_PATH, writeSandboxResolvConf } from "./container.ts";
 import { hardeningSelfCheck, runscAvailable } from "./hardening.ts";
 import { DEFAULT_VOLUME_DIR, EncryptedVolumes, encryptedVolumesSelfCheck, realExecIn } from "./volumes.ts";
 import { STORAGE_CAPABILITY, StorageRole, storageQuotaGb, type StorageOp } from "./storage.ts";
@@ -181,8 +181,10 @@ async function main() {
     log("containers: Docker found but CLOUDANA_ALLOW_CONTAINERS is not set — this node does compute + static hosting only");
   }
   // gVisor (docs/TRUST_TIERS.md §5): with runsc registered, every non-GPU tenant container runs under it → `sandbox`.
-  const sandbox = containersReady && (await runscAvailable());
-  if (containersReady) log(sandbox ? "sandbox: gVisor (runsc) found — non-GPU containers run under it" : "sandbox: gVisor (runsc) not registered with Docker — containers use the default runtime, `sandbox` not announced");
+  const runsc = containersReady && (await runscAvailable());
+  const sandbox = runsc && writeSandboxResolvConf();
+  if (runsc && !sandbox) log(`sandbox refused: cannot write ${SANDBOX_RESOLV_PATH} (gVisor containers' DNS) — \`sandbox\` not announced`);
+  else if (containersReady) log(sandbox ? "sandbox: gVisor (runsc) found — non-GPU containers run under it" : "sandbox: gVisor (runsc) not registered with Docker — containers use the default runtime, `sandbox` not announced");
   // Encrypted workstation volumes (docs/WORKSTATIONS.md §11.3): opt-in, then a real LUKS round trip → `encrypted-volumes`.
   let volumes: EncryptedVolumes | undefined;
   if (encryptedVolumesOptIn && containersReady) {

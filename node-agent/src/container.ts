@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { DEFAULT_VOLUME_DIR } from "./volumes.ts";
 
 export type ContainerSpec = {
   image: string;
@@ -73,7 +76,30 @@ export function hardeningArgs(memMb: number, storageMb: number): string[] {
  * drivers and CUDA calls, so they are not sandboxed — `sandbox` covers every non-GPU container (README "gVisor").
  */
 export const sandboxArgs = (sandbox: boolean, gpuDevices: number[]): string[] =>
-  sandbox && gpuDevices.length === 0 ? ["--runtime=runsc"] : [];
+  sandbox && gpuDevices.length === 0 ? ["--runtime=runsc", "-v", `${SANDBOX_RESOLV_PATH}:/etc/resolv.conf:ro`] : [];
+
+/**
+ * DNS for gVisor containers. On cld-tenant Docker points /etc/resolv.conf at its resolver on 127.0.0.11, reached
+ * through an iptables redirect inside the container's namespace that gVisor's network stack does not apply, so lookups
+ * fail (first real machine, 2026-11-29); --dns does not help (it only sets that resolver's upstreams) and Docker
+ * restores an edited file on restart. So sandboxed containers get this file bind-mounted read-only instead. Public
+ * resolvers: tenants cannot reach the provider's LAN one anyway.
+ */
+export const SANDBOX_RESOLV_CONF = "nameserver 1.1.1.1\nnameserver 9.9.9.9\noptions edns0\n";
+/** A host path (the Docker daemon resolves -v): the volume directory, which a containerized agent shares at the same path. */
+export const SANDBOX_RESOLV_PATH = path.posix.join(process.env.CLOUDANA_VOLUME_DIR?.trim() || DEFAULT_VOLUME_DIR, "resolv.conf");
+
+/** Writes SANDBOX_RESOLV_PATH at boot; false when it cannot (then the node must not announce `sandbox`). */
+export function writeSandboxResolvConf(file = SANDBOX_RESOLV_PATH): boolean {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(file)) return false; // no ":" or "," (they would split the -v field)
+  try {
+    mkdirSync(path.posix.dirname(file), { recursive: true });
+    writeFileSync(file, SANDBOX_RESOLV_CONF, { mode: 0o644 });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Tenant env as it reaches `docker run`: NVIDIA_* / CUDA_VISIBLE_DEVICES from the spec or sealed env are dropped,
