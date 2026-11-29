@@ -165,6 +165,7 @@ async function main() {
   await m.handle({ id: "wsA", action: "purge", kind: "workstation", spec: null });
   const left = m.keptVolumes().find((v) => v.id === "wsA");
   check(!left || left.keepUntil <= Date.now(), "purge removes now (or marks due when Docker is absent)");
+  check(reports.filter((r) => r.status === "stopped").length === 2, "purge of an already-stopped workstation is confirmed");
   // A start that cannot run (no GPU on this node) fails cleanly and never leaks the token into logs or messages.
   await m.handle({ id: "wsB", action: "start", kind: "workstation", spec: base, imageAllowed: true });
   check(reports.at(-1)?.status === "failed" && /no usable GPU/.test(reports.at(-1)?.message ?? ""), "GPU start on GPU-less node fails");
