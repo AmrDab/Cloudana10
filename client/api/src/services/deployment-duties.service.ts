@@ -1316,7 +1316,8 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
   if (row.status === "stopped" || row.status === "failed") {
     if (row.stop_acked_at === null) {
       await db.prepare("UPDATE deployments SET stop_acked_at = ?, purge_pending = 0 WHERE id = ?").bind(now, id).run();
-      await addEvent(id, "info", `node confirmed ${report.status}${report.message ? `: ${report.message}` : ""}`, now);
+      const wiped = row.purge_pending ? " and wiped the volume" : "";
+      await addEvent(id, "info", `node confirmed ${report.status}${wiped}${report.message ? `: ${report.message}` : ""}`, now);
     }
     return { ok: true, status: row.status };
   }

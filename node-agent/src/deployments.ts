@@ -588,7 +588,8 @@ export class DeploymentManager {
     }
     await this.retainVolume(id, 0);
     this.o.log(`deployment ${id}: purged`);
-    if (rec) await this.send(id, { status: "stopped" });
+    // Always confirmed, also for an already-stopped workstation (no record): the API re-sends a purge until it is.
+    await this.send(id, { status: "stopped" });
   }
 
   private async stop(id: string, kind: Kind, spec?: unknown) {
