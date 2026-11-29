@@ -1,0 +1,61 @@
+#cloud-config
+# A Cloudana provider node in an Ubuntu 24.04 VM on Windows or Mac (Canonical Multipass), so the PC stays usable:
+#   multipass launch 24.04 --name cloudana-node --cpus 4 --memory 8G --disk 100G --cloud-init multipass-cloud-init.yaml
+# Installs Docker CE (>= 28) with its root on xfs + project quotas (a loop file), gVisor (runsc), cryptsetup, and pulls
+# the node agent image. The agent starts once the fleet token is in /etc/cloudana/fleet.env (see the last runcmd step).
+# Behind Multipass's NAT the VM has no inbound ports; the node reaches the network only outbound (relay).
+# No package_update/packages: those run before the VM's network is up on Hyper-V; runcmd installs everything instead.
+write_files:
+  # Docker >= 29 defaults to the containerd image store ("overlayfs" snapshotter), which cannot enforce
+  # --storage-opt size=; the agent requires the overlay2 graph driver on xfs + pquota (node-agent/src/hardening.ts).
+  # runsc install later adds its runtime to this file.
+  - path: /etc/docker/daemon.json
+    content: |
+      {"features": {"containerd-snapshotter": false}}
+  - path: /etc/systemd/system/cloudana-node.service
+    content: |
+      [Unit]
+      Description=Cloudana node agent (container)
+      After=docker.service network-online.target
+      Requires=docker.service
+      ConditionPathExists=/etc/cloudana/fleet.env
+      [Service]
+      Restart=always
+      RestartSec=10
+      ExecStartPre=-/usr/bin/docker rm -f cloudana-node
+      ExecStart=/usr/bin/docker run --rm --name cloudana-node --network host --privileged --user root \
+        --env-file /etc/cloudana/fleet.env -e CLOUDANA_ALLOW_CONTAINERS=1 -e CLOUDANA_ENCRYPTED_VOLUMES=1 \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -v /var/lib/docker:/var/lib/docker:ro,rslave \
+        -v /var/lib/cloudana/volumes:/var/lib/cloudana/volumes:rshared \
+        -v cloudana-key:/app/dist/node-agent/.data \
+        ghcr.io/amrdab/cloudana-node-agent:1.12.0
+      ExecStop=/usr/bin/docker stop cloudana-node
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - 'for i in $(seq 1 30); do apt-get update -q && break; sleep 10; done'
+  - DEBIAN_FRONTEND=noninteractive apt-get install -yq ca-certificates curl gnupg cryptsetup-bin e2fsprogs xfsprogs
+  # Docker's root on xfs with pquota: the agent caps each tenant container's disk with --storage-opt size=.
+  - mkdir -p /var/lib/docker /etc/cloudana /var/lib/cloudana/volumes
+  - chmod 700 /etc/cloudana
+  - '[ -f /var/lib/docker.xfs ] || { truncate -s 100G /var/lib/docker.xfs && mkfs.xfs -q /var/lib/docker.xfs; }'
+  - grep -q docker.xfs /etc/fstab || echo "/var/lib/docker.xfs /var/lib/docker xfs loop,pquota 0 0" >> /etc/fstab
+  - mountpoint -q /var/lib/docker || mount /var/lib/docker
+  # Docker CE from Docker's repository.
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list
+  # gVisor from gvisor.dev's repository.
+  - curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list
+  - apt-get update -q
+  - DEBIAN_FRONTEND=noninteractive apt-get install -yq docker-ce docker-ce-cli containerd.io runsc
+  - runsc install
+  - systemctl restart docker
+  - docker pull ghcr.io/amrdab/cloudana-node-agent:1.12.0
+  - docker pull ghcr.io/amrdab/cloudana-machine:1.0.0
+  - systemctl daemon-reload
+  - systemctl enable cloudana-node.service
+  # Then, once: put CLOUDANA_FLEET_TOKEN=cft_... into /etc/cloudana/fleet.env (chmod 600) and
+  # `systemctl start cloudana-node`; `docker logs -f cloudana-node` shows "Joined fleet ...".
