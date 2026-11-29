@@ -112,7 +112,7 @@ node's own outbound relay socket (`docs/V4_RELAY_CONTRACT.md` "Byte streams"):
 
 - **Web** (Jupyter, code-server, desktops): `https://<id>.cloudana.run` as before; their WebSockets (kernels,
   terminals) are passed through to the app.
-- **SSH**: with the CLI (`cli/`) and an API key with the `deployments` scope (console → Keys):
+- **SSH**: with the CLI (`cli/`) and an API key with the `read` and `deployments` scopes (console → Keys):
   ```sh
   cloudana login --key cld_sk_…
   cloudana ssh <id>                    # runs your ssh with the CLI as ProxyCommand; -l <user>, -- <ssh options>

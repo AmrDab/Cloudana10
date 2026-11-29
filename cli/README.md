@@ -4,7 +4,7 @@ Deploy a folder as a static site on the Cloudana network, then list, inspect and
 
 ```sh
 cd cli && npm install && npm run build      # → dist/cli.js (node ≥ 20, no runtime dependencies)
-node dist/cli.js login --key cld_sk_…        # key from the console: Keys → New key, scope "deployments"
+node dist/cli.js login --key cld_sk_…        # key from the console: Keys → New key, scopes "read" and "deployments"
 node dist/cli.js deploy ./dist --name my-site
 node dist/cli.js list
 node dist/cli.js get <id>
@@ -15,7 +15,7 @@ node dist/cli.js ssh <id>                    # SSH to a relayed workstation (Nod
 - `ssh <id>` runs the local `ssh` with this CLI as its ProxyCommand (`-l <user>`, extra ssh options after `--`);
   `--print` prints the plain line instead: `ssh -o 'ProxyCommand=cloudana ssh --proxy %h' root@<id>.cloudana.run`.
   `ssh --proxy <host>` is that ProxyCommand: it pipes stdin/stdout through `wss://<host>/_cld/ssh` and the relay to the
-  workstation's sshd (docs/WORKSTATIONS.md §9). SSH stays end to end; the key needs the `deployments` scope.
+  workstation's sshd (docs/WORKSTATIONS.md §9). SSH stays end to end; the key needs the `read` and `deployments` scopes.
   The key is only ever sent to `<deployment id>.<sites domain>` (`cloudana.run`, or `CLOUDANA_SITES_DOMAIN` /
   `sitesDomain` in the config for another stack); any other host is refused before a connection opens.
 

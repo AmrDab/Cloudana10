@@ -10,7 +10,7 @@
  *   cloudana ssh <id> [-l user] [--print] [-- ssh options]
  *   cloudana ssh --proxy <id>.cloudana.run       (ssh's ProxyCommand: stdin/stdout ↔ the workstation's sshd)
  *
- * The key comes from the console (Keys → New key, scope "deployments"); it is stored in ~/.cloudana/config.json or
+ * The key comes from the console (Keys → New key, scopes "read" and "deployments"); it is stored in ~/.cloudana/config.json or
  * read from CLOUDANA_API_KEY. Exit codes: 0 ok, 1 the API or the site refused, 2 usage.
  */
 import { parseArgs } from "node:util";
@@ -178,7 +178,8 @@ async function ssh(
   const cli = process.argv[1] ? path.resolve(process.argv[1]) : fileURLToPath(import.meta.url);
   // The id, not %h: proxy mode then takes the host from the API, whatever sites domain this API serves.
   const proxy = proxyCommand(process.execPath, cli, o.api, d.id);
-  const args = ["-o", `ProxyCommand=${proxy}`, "-o", "ServerAliveInterval=30", ...extra, `${user}@${host}`];
+  // The destination before `extra`: ssh still parses options after it, and the rest is the remote command.
+  const args = ["-o", `ProxyCommand=${proxy}`, "-o", "ServerAliveInterval=30", `${user}@${host}`, ...extra];
   if (o.print) {
     io.log(`ssh -o 'ProxyCommand=cloudana ssh --proxy %h' -o ServerAliveInterval=30 ${user}@${host}`);
     return 0;
