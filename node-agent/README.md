@@ -339,7 +339,8 @@ the host's port range directly, so no `-p` is needed.
 
 Containers on a fleet node additionally need Docker ≥ 28 on the host,
 `-e CLOUDANA_ALLOW_CONTAINERS=1`,
-`-v /var/run/docker.sock:/var/run/docker.sock`, `--user root --cap-add NET_ADMIN`
+`-v /var/run/docker.sock:/var/run/docker.sock`, `-v /var/lib/docker:/var/lib/docker:ro,rslave`
+(so the boot check can read the Docker root's mount options), `--user root --cap-add NET_ADMIN`
 (for the iptables rules) and, for GPUs, `--gpus all` so nvidia-smi can see them.
 
 Kubernetes (one agent per machine; edit the image in the manifest first):
