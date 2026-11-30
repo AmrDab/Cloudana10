@@ -9,6 +9,7 @@ import { getD1 } from "../lib/storage.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { getEnv } from "../config/env.js";
 import { getRelay } from "../lib/relay.js";
+import { hourOf, nodeEventStatement, parseUsage, uptimeByNode, type NodeEventLevel, type NodeUsage, type Uptime } from "./node-stats.service.js";
 
 export interface NodeRow {
   address: string;
@@ -209,7 +210,16 @@ export interface MyNode {
   jobsFailed: number;
   earnedUcld: number;
   deploymentsRunning: number;
+  uptime: Uptime;
+  /** The last heartbeat usage report (its deployments cut to this node's), or null. */
+  usage: NodeUsage | null;
+  usageAt: number | null;
+  agentVersion: string | null;
 }
+
+/** Deployment ids cut to 8 characters, as on the stats endpoint: the full id is the tenant's public URL. */
+const shortIds = (u: NodeUsage | null): NodeUsage | null =>
+  u?.deployments ? { ...u, deployments: u.deployments.map((d) => ({ ...d, id: d.id.slice(0, 8) })) } : u;
 
 /**
  * Nodes bound to a payout wallet. earnedUcld = lane A + B entries (not clawed) paid to that
@@ -227,7 +237,8 @@ export async function listNodesForPayout(payout: string, now = Date.now()): Prom
         "FROM nodes n WHERE n.payout = ? ORDER BY n.bound_at, n.address",
     )
     .bind(normalizeAddress(payout))
-    .all<NodeRow & { earned_ucld: number; deployments_running: number }>();
+    .all<NodeRow & { earned_ucld: number; deployments_running: number; usage_json: string | null; usage_at: number | null }>();
+  const uptime = await uptimeByNode(payout, now);
   const cutoff = now - getEnv().NODE_ACTIVE_SECONDS * 1000;
   return (rows.results ?? []).map((r) => ({
     address: r.address,
@@ -244,19 +255,48 @@ export async function listNodesForPayout(payout: string, now = Date.now()): Prom
     jobsFailed: r.jobs_failed,
     earnedUcld: r.earned_ucld,
     deploymentsRunning: r.deployments_running,
+    uptime: uptime.get(r.address) ?? { h24: null, d7: null, d30: null },
+    usage: shortIds(parseUsage(r.usage_json)),
+    usageAt: r.usage_at ?? null,
+    agentVersion: r.agent_version ?? null,
   }));
 }
 
 /**
  * One heartbeat write: last_seen always; relay_at when the agent reports its relay socket open; agent_version when the
- * heartbeat carries one (a changed value is simply overwritten). One statement instead of three per beat (B-5).
+ * heartbeat carries one (a changed value is simply overwritten); usage_json / usage_at when it carries a valid usage
+ * report (JSON, already validated). One statement instead of three per beat (B-5), batched with the node's uptime
+ * bucket (and `event`, when the caller has one) so a beat stays one round trip.
  */
-export async function touchNode(address: string, opts: { relay?: boolean; agentVersion?: string | null; now?: number } = {}): Promise<void> {
+export async function touchNode(
+  address: string,
+  opts: { relay?: boolean; agentVersion?: string | null; usage?: string | null; event?: { message: string; level: NodeEventLevel }; now?: number } = {},
+): Promise<void> {
   const now = opts.now ?? Date.now();
-  await getD1()
-    .prepare("UPDATE nodes SET last_seen = ?, relay_at = COALESCE(?, relay_at), agent_version = COALESCE(?, agent_version) WHERE address = ?")
-    .bind(now, opts.relay ? now : null, opts.agentVersion ?? null, normalizeAddress(address))
-    .run();
+  const key = normalizeAddress(address);
+  const db = getD1();
+  // The report's deployments are cut to those live on this node in the same statement: a node cannot attach usage to
+  // a deployment it does not run.
+  const usage =
+    "CASE WHEN ?4 IS NULL THEN usage_json WHEN json_type(?4, '$.deployments') IS NULL THEN ?4 ELSE json_set(?4, '$.deployments', " +
+    "json((SELECT json_group_array(json(d.value)) FROM json_each(?4, '$.deployments') d WHERE json_extract(d.value, '$.id') IN " +
+    "(SELECT id FROM deployments WHERE node = ?5 AND status IN ('assigned','running','unreachable'))))) END";
+  await db.batch([
+    db
+      .prepare(
+        "UPDATE nodes SET last_seen = ?1, relay_at = COALESCE(?2, relay_at), agent_version = COALESCE(?3, agent_version), " +
+          `usage_json = ${usage}, usage_at = CASE WHEN ?4 IS NULL THEN usage_at ELSE ?1 END WHERE address = ?5`,
+      )
+      .bind(now, opts.relay ? now : null, opts.agentVersion ?? null, opts.usage ?? null, key),
+    // Known nodes only: any key can sign a heartbeat, and buckets for unknown addresses would only grow the table.
+    db
+      .prepare(
+        "INSERT INTO node_uptime (address, hour, beats) SELECT ?1, ?2, 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE address = ?1) " +
+          "ON CONFLICT(address, hour) DO UPDATE SET beats = beats + 1",
+      )
+      .bind(key, hourOf(now)),
+    ...(opts.event ? [nodeEventStatement(key, opts.event.message, opts.event.level, now)] : []),
+  ]);
 }
 
 export type UnbindResult = { ok: true; requeued: number } | { ok: false; code: "not_found" | "conflict"; message: string };

@@ -37,6 +37,7 @@ import {
   type DeploymentRow,
 } from "./deployments.service.js";
 import { compareVersions } from "./instruction-signing.service.js";
+import { pruneNodeStats } from "./node-stats.service.js";
 
 /** Whether a node's agent opens v2 (deployment-bound) sealed secrets; older agents never get a deployment that has any. */
 export const opensSealedV2 = (agentVersion: string | null | undefined): boolean =>
@@ -1156,6 +1157,8 @@ export interface DutiesCronResult {
   /** D1: protocol jobs issued to idle nodes while the queue is empty (PROTOCOL_WORK=on). */
   protocol: number;
   assigned: number;
+  /** Provider dashboard rows past their keep period (node uptime buckets, node events); pruned once an hour. */
+  pruned: number;
 }
 
 /** Worker bindings as the `scheduled` handler receives them (integration passes `env` through). */
@@ -1184,7 +1187,7 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0 };
+  const out: DutiesCronResult = { requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
     ["requeued", () => requeueDeadNodeDeployments(now)],
     ["mispinned", () => requeueMispinned(now)],
@@ -1192,6 +1195,8 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     ["preempted", () => preemptForOnDemand(now)],
     ["protocol", () => issueProtocolWork(now)],
     ["assigned", () => runAssignment(now)],
+    // The first tick of each hour: the deletes scan their tables, and an hour more of history costs nothing.
+    ["pruned", () => (now % HOUR_MS < 60_000 ? pruneNodeStats(now) : Promise.resolve(0))],
   ];
   for (const [name, step] of steps) {
     try {

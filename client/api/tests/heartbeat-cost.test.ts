@@ -147,5 +147,6 @@ describe("heartbeat D1 cost", () => {
 // Budgets: raise these only on purpose, with the reason in the commit message (TEST_EVIDENCE.md records the history).
 // 2026-10-19 before B-5: idle 13 statements / 12 round trips; with one running site (probe due) 15 / 14.
 // 2026-10-19 after B-5:  idle 5 / 4; probing beat 10 / 9; steady beat with a running site 5 / 4.
+// 2026-11-29 provider stats: + the uptime bucket upsert, batched with the node update (idle 6 / 4; probing 11 / 9).
 const IDLE_BUDGET = 6;
-const PROBING_BUDGET = 10;
+const PROBING_BUDGET = 11;

@@ -63,6 +63,17 @@ the offset from the API's `Date` header and keeps going — only a bad signature
 fatal. The agent reports its version; the API refuses work below
 `minAgentVersion` and the log says so.
 
+**Usage report (1.13.0).** Once a minute the agent collects a small usage
+report and the next heartbeat carries it (signed like the rest of the body) for
+your dashboard: the 1-minute load average, CPU threads, used and total memory,
+used and total disk under Docker's root (`docker info` → `DockerRootDir`,
+default `/var/lib/docker`; the container image mounts it read-only), and, on a
+node that runs containers, one `docker stats --no-stream` line per deployment:
+its id, CPU % and memory in use. That is all: nothing is read from inside a
+tenant's container (no processes, files, logs or traffic). A part that fails
+(no Docker, say) is left out; the API keeps only deployments that are this
+node's.
+
 ## Relay (no open ports)
 
 When the API runs a relay, the agent keeps one outbound WebSocket to it

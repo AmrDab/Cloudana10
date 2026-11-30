@@ -188,6 +188,8 @@ exports[`matmul golden snapshot (responses + rows) > records every response and 
         "storage_quota_mb": 0,
         "storage_strikes": 0,
         "throughput_mmac_s": 0.7118848000000002,
+        "usage_at": null,
+        "usage_json": null,
         "work_types": "["matmul"]",
       },
     ],
