@@ -8,7 +8,8 @@ import { signRequest, sha256hex, learnClockOffset, clockOffset, serverNow } from
 import { solveAssignedJob } from "../../pouw/src/index.ts";
 import { publicKeyOf } from "../../shared/sealed.ts";
 import { dockerAvailable, anyImageOptIn, SANDBOX_RESOLV_PATH, writeSandboxResolvConf } from "./container.ts";
-import { hardeningSelfCheck, runscAvailable } from "./hardening.ts";
+import { hardeningSelfCheck, realExec, runscAvailable } from "./hardening.ts";
+import { collectUsage, type Usage } from "./usage.ts";
 import { DEFAULT_VOLUME_DIR, EncryptedVolumes, encryptedVolumesSelfCheck, realExecIn } from "./volumes.ts";
 import { STORAGE_CAPABILITY, StorageRole, storageQuotaGb, type StorageOp } from "./storage.ts";
 import { OPS_DEP, OpsServer } from "./ops.ts";
@@ -30,6 +31,8 @@ interface Args {
 
 /** Heartbeat period (spec: 15 s; the API counts a node online for NODE_ACTIVE_SECONDS = 45 s). */
 const HEARTBEAT_MS = 15_000;
+/** The usage report (usage.ts) shells out to Docker: collected at most this often, and sent once per collection. */
+const USAGE_MS = 60_000;
 
 /** This agent's version, from package.json (../package.json next to src/ — the Dockerfile copies it next to dist/ too). */
 export function agentVersion(): string {
@@ -412,12 +415,28 @@ async function main() {
   // The first ticket request settles relay vs legacy mode (re-announcing if needed) before any deployment starts.
   await relay.start();
 
+  // Usage for the owner's dashboard, collected in the background so docker stats never delays a beat; the next
+  // heartbeat carries it once. Only nodes that run containers report per-deployment numbers.
+  let usage: Usage | null = null;
+  let usageCollectedAt = 0;
+  const collectUsageSoon = () => {
+    if (Date.now() - usageCollectedAt < USAGE_MS) return;
+    usageCollectedAt = Date.now();
+    void collectUsage(realExec, { deployments: containersReady }).then((u) => {
+      if (Object.keys(u).length > 0) usage = u;
+    });
+  };
+  collectUsageSoon();
+
   // Heartbeat loop. Re-announce occasionally while unbound to pick up the bind.
   let ticksSinceAnnounce = 0;
   while (true) {
     await sleep(HEARTBEAT_MS);
     try {
-      const res = await request(account, "POST", "/v1/nodes/heartbeat", { agentVersion: VERSION, relay: relay.connected() });
+      const report = usage as Usage | null; // set by collectUsageSoon's callback, which narrowing does not see
+      usage = null;
+      collectUsageSoon();
+      const res = await request(account, "POST", "/v1/nodes/heartbeat", { agentVersion: VERSION, relay: relay.connected(), ...(report && { usage: report }) });
       // Unbound from the console while running: announce again to get (and print) a fresh bind link.
       if (res.bound === false && bound) {
         bound = false;
