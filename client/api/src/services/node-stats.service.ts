@@ -81,16 +81,19 @@ export interface Uptime {
 
 const WINDOWS = { h24: 24, d7: 24 * 7, d30: 24 * 30 } as const;
 
-/** Uptime per node of a payout wallet, one row per node (beats before the node was bound are not counted). */
+/**
+ * Uptime per node of a payout wallet, one row per node (beats before the node was bound are not counted). Each hour
+ * counts at most BEATS_PER_HOUR: extra beats in one hour cannot cover an outage in another.
+ */
 export async function uptimeByNode(payout: string, now = Date.now()): Promise<Map<string, Uptime>> {
   const cur = hourOf(now);
   const from = (h: number) => `MAX(${cur - h + 1}, COALESCE(n.bound_at, 0) / ${HOUR_MS})`;
   const rows = await getD1()
     .prepare(
       "SELECT u.address, n.bound_at, MIN(u.hour) AS first_hour, " +
-        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.h24)} THEN u.beats ELSE 0 END) AS h24, ` +
-        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d7)} THEN u.beats ELSE 0 END) AS d7, ` +
-        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d30)} THEN u.beats ELSE 0 END) AS d30 ` +
+        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.h24)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS h24, ` +
+        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d7)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS d7, ` +
+        `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d30)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS d30 ` +
         "FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout = ? AND u.hour >= ? GROUP BY u.address",
     )
     .bind(normalizeAddress(payout), cur - WINDOWS.d30 + 1)

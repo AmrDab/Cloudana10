@@ -220,6 +220,18 @@ describe("uptime", () => {
     expect(by[addr(none)]).toEqual({ h24: null, d7: null, d30: null });
   });
 
+  it("caps each hour at the expected beats: a burst cannot cover an outage", async () => {
+    const owner = await user();
+    const cur = hourOf(Date.now());
+    const node = await boundNode(owner.addr, (cur - 2) * H);
+    // Hour 1 double-beaten, hour 2 offline: 50%, not 100%.
+    await db().prepare("INSERT INTO node_uptime (address, hour, beats) VALUES (?, ?, 480)").bind(addr(node), cur - 2).run();
+    const nodes = await mine(owner.jwt);
+    const up = nodes.find((n) => n.address === addr(node))!.uptime;
+    const partial = (Date.now() - cur * H) / H;
+    expect(up.h24).toBeCloseTo(240 / ((2 + partial) * 240), 2);
+  });
+
   it("heartbeats fill the current hour's bucket", async () => {
     const node = await boundNode((await user()).addr);
     await heartbeat(node);
