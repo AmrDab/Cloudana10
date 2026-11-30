@@ -105,6 +105,10 @@ describe("GET /v1/nodes/mine", () => {
       jobsFailed: 0,
       earnedUcld: 1225,
       deploymentsRunning: 0,
+      uptime: { h24: null, d7: null, d30: null },
+      usage: null,
+      usageAt: null,
+      agentVersion: null,
     });
     expect(nodes[1]).toMatchObject({ address: nodeB, online: false, earnedUcld: 40, jobsDone: 1 });
   });

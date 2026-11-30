@@ -6,6 +6,7 @@
  *   GET  /v1/nodes/instruction-key — address of the key that signs node instructions (agents pin it)
  *   POST /v1/nodes/relay/ticket (node-signed) — short-lived ticket to open the relay socket (docs/V4_RELAY_CONTRACT.md)
  *   GET  /v1/nodes/mine      (JWT) — nodes bound to the caller's wallet
+ *   GET  /v1/nodes/mine/{address}/stats (JWT) — one own node: uptime hours, events, deployments, earnings by epoch
  * Global duties (dead-node requeue, preemption, matmul assignment) run from the cron, not here.
  */
 import { createRoute, z } from "@hono/zod-openapi";
@@ -20,6 +21,7 @@ import { getActiveAssignment } from "../../services/jobs.service.js";
 import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
 import { endpointAllowed } from "../../services/deployment-spec.js";
+import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
 import { agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
 import { getEnv } from "../../config/env.js";
@@ -161,14 +163,23 @@ nodesRouter.openapi(announceRoute, async (c) => {
   const quotaMb = workTypes.includes(STORAGE_CAPABILITY) ? Math.floor((body.storageGb ?? 0) * 1024) : 0;
   await getD1().prepare("UPDATE nodes SET storage_quota_mb = ? WHERE address = ?").bind(quotaMb, node.address).run();
   await recordNodeNetwork(node.address, trustedClientIp(c), cfAsn(c));
+  // The owner's event log, for bound nodes only: an unbound agent re-announces every few beats and no one reads its log.
+  const logAnnounce = () => {
+    const now = Date.now();
+    const back = backOnlineMessage(current?.last_seen, now, getEnv().NODE_ACTIVE_SECONDS);
+    const events = announceMessages(current, { agentVersion: body.agentVersion, workTypes }).map((m) => nodeEventStatement(node.address, m, "info", now));
+    return getD1().batch([...(back ? [nodeEventStatement(node.address, back, "warn", now)] : []), ...events]);
+  };
   if (fleet) {
     const r = await bindNodeToFleet(node.address, fleet);
     if (!r.ok) return fail(c, r.code, r.message);
     // On every fleet bind, not only on a detected move: work pinned to another fleet may not stay on this node (the
     // query finds nothing when nothing is mispinned; the cron sweep requeueMispinned catches anything missed here).
     await requeuePinnedOffFleet(node.address, fleet.id);
+    await logAnnounce();
     return ok(c, { bound: true, payout: fleet.owner, bindCode: null, fleetId: fleet.id });
   }
+  if (node.payout) await logAnnounce();
   return ok(c, {
     bound: !!node.payout,
     payout: node.payout,
@@ -252,12 +263,28 @@ const HeartbeatResponseSchema = z.object({
   bound: z.boolean().optional(),
 });
 
+/** Heartbeat `usage` (agents ≥ 1.13.0, at most once a minute): every part optional; deployments are this node's only. */
+const UsageSchema = z.object({
+  load1: z.number().finite().min(0).max(100_000).optional(),
+  threads: z.number().int().min(0).max(4096).optional(),
+  memUsedMb: z.number().finite().min(0).max(1e8).optional(),
+  memTotalMb: z.number().finite().min(0).max(1e8).optional(),
+  diskUsedGb: z.number().finite().min(0).max(1e7).optional(),
+  diskTotalGb: z.number().finite().min(0).max(1e7).optional(),
+  deployments: z
+    .array(z.object({ id: z.string().uuid(), cpuPct: z.number().finite().min(0).max(409_600), memMb: z.number().finite().min(0).max(1e8) }))
+    .max(32)
+    .optional(),
+});
+
 const heartbeatRoute = createRoute({
   method: "post",
   path: "/nodes/heartbeat",
   tags: TAGS,
   description:
-    `${NODE_SIGNED} Body {} (optionally { agentVersion }). Unbound nodes never receive assignments. deployments: "start" (full spec, re-sent until ` +
+    `${NODE_SIGNED} Body {} (optionally { agentVersion, relay, usage }; usage = { load1, threads, memUsedMb, memTotalMb, diskUsedGb, ` +
+    `diskTotalGb, deployments: [{ id, cpuPct, memMb }] ≤ 32 }, every part optional, stored for the owner's GET /v1/nodes/mine when ` +
+    `valid, deployments other than this node's dropped). Unbound nodes never receive assignments. deployments: "start" (full spec, re-sent until ` +
     `the node reports running/failed) and "stop" / "purge" (spec null, re-sent until the node reports stopped; "purge" also ` +
     `deletes a workstation's volume). Stops/purges come before starts. The response is signed (sig, ts, nonce) with the ` +
     `instruction key; agents verify it against the pinned signer and ignore unsigned or stale instructions.`,
@@ -268,11 +295,24 @@ const heartbeatRoute = createRoute({
 nodesRouter.openapi(heartbeatRoute, async (c) => {
   const node = c.get("node");
   const now = Date.now();
-  const body = (c.get("nodeBody") ?? {}) as { agentVersion?: unknown; relay?: unknown };
+  const body = (c.get("nodeBody") ?? {}) as { agentVersion?: unknown; relay?: unknown; usage?: unknown };
   const reported = typeof body.agentVersion === "string" && SEMVER.test(body.agentVersion) ? body.agentVersion : null;
-  // One write per beat: liveness, the relay socket being open (relayed placement may use this node), the agent version.
-  await touchNode(node, { relay: body.relay === true, agentVersion: reported, now });
-  const row = await getNode(node);
+  // An invalid report is ignored (the beat itself still counts); a valid one is stored as parsed (unknown keys dropped).
+  const usage = body.usage === undefined ? null : UsageSchema.safeParse(body.usage);
+  // Read before the write: the previous last_seen says whether the node was offline (an event for its owner).
+  const before = await getNode(node);
+  const back = backOnlineMessage(before?.last_seen, now, getEnv().NODE_ACTIVE_SECONDS);
+  // One write round trip per beat: liveness, the relay socket being open (relayed placement may use this node), the
+  // agent version, the usage report and the node's uptime bucket.
+  await touchNode(node, {
+    relay: body.relay === true,
+    agentVersion: reported,
+    usage: usage?.success ? JSON.stringify(usage.data) : null,
+    ...(back && { event: { message: back, level: "warn" as const } }),
+    now,
+  });
+  // The row as the write left it (the fields the duties below read), without reading it again.
+  const row = before && { ...before, last_seen: now, relay_at: body.relay === true ? now : before.relay_at, agent_version: reported ?? before.agent_version };
   if (row) await recordNodeNetwork(node, trustedClientIp(c), cfAsn(c), row);
   const version = reported ?? row?.agent_version ?? null;
   const allowed = agentVersionAllowed(version);
@@ -380,6 +420,45 @@ const MyNodeSchema = z.object({
   jobsFailed: z.number().int(),
   earnedUcld: z.number().int(),
   deploymentsRunning: z.number().int(),
+  uptime: z
+    .object({ h24: z.number().nullable(), d7: z.number().nullable(), d30: z.number().nullable() })
+    .openapi({ description: "Share (0..1) of the expected 15 s heartbeats in the last 24 h / 7 d / 30 d, counted from when the node was bound; null without data" }),
+  usage: z
+    .object({
+      load1: z.number().optional(),
+      threads: z.number().optional(),
+      memUsedMb: z.number().optional(),
+      memTotalMb: z.number().optional(),
+      diskUsedGb: z.number().optional(),
+      diskTotalGb: z.number().optional(),
+      deployments: z.array(z.object({ id: z.string().openapi({ description: "First 8 characters of the deployment id" }), cpuPct: z.number(), memMb: z.number() })).optional(),
+    })
+    .nullable()
+    .openapi({ description: "The node's last usage report (every part optional); deployments are only those it runs" }),
+  usageAt: z.number().nullable(),
+  agentVersion: z.string().nullable(),
+});
+
+const NodeStatsSchema = z.object({
+  status: z.literal("success"),
+  hours: z.array(z.object({ hour: z.number().int(), beats: z.number().int() })).openapi({ description: "Heartbeats per hour (hour = floor(ms / 3 600 000)), last 30 days; 240 = a whole hour online" }),
+  events: z.array(z.object({ at: z.number(), level: z.string(), message: z.string() })).openapi({ description: "Latest 50, newest first" }),
+  deployments: z
+    .array(
+      z.object({
+        id: z.string().openapi({ description: "First 8 characters of the deployment id" }),
+        kind: z.enum(["machine", "workstation", "endpoint", "container", "static"]),
+        cpu: z.number().openapi({ description: "Millicores" }),
+        memMb: z.number(),
+        startedAt: z.number().nullable(),
+        usage: z.object({ cpuPct: z.number(), memMb: z.number() }).nullable(),
+        earningUcldPerHour: z.number().int().openapi({ description: "This node's lane A share of the hourly price" }),
+      }),
+    )
+    .openapi({ description: "Deployments running on this node" }),
+  earnings: z
+    .object({ pendingUcld: z.number().int(), closedUcld: z.number().int(), postedUcld: z.number().int(), settledUcld: z.number().int() })
+    .openapi({ description: "earnedUcld split by epoch: not closed yet, closed (or vetoed), posted on-chain, settled" }),
 });
 
 const mineRoute = createRoute({
@@ -395,6 +474,25 @@ const mineRoute = createRoute({
 });
 
 nodesRouter.openapi(mineRoute, async (c) => ok(c, { nodes: await listNodesForPayout(c.get("jwtPayload").sub) }));
+
+const statsRoute = createRoute({
+  method: "get",
+  path: "/nodes/mine/{address}/stats",
+  tags: TAGS,
+  description:
+    "One of your nodes in detail: heartbeats per hour (30 days), its latest events, the deployments running on it (short " +
+    "id, kind, size, usage, your share of the price; nothing about their owners) and its earnings by epoch status. 404 " +
+    "when no such node is bound to the caller.",
+  security: BEARER_AUTH,
+  request: { params: z.object({ address: EthAddressSchema }) },
+  responses: responses({ 200: json(NodeStatsSchema, "Node stats") }, 400, 401, 404),
+});
+
+nodesRouter.openapi(statsRoute, async (c) => {
+  const stats = await nodeStats(c.get("jwtPayload").sub, c.req.valid("param").address);
+  if (!stats) return fail(c, "not_found", "no such node is bound to this wallet");
+  return ok(c, { ...stats });
+});
 
 const unbindRoute = createRoute({
   method: "delete",

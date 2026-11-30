@@ -126,7 +126,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   storage_open_day INTEGER, storage_inconclusive INTEGER NOT NULL DEFAULT 0,
   -- Node state model (ENGINEERING_BACKLOG B-8): active | draining (owner: no new work) | suspended (admin: no work,
   -- live deployments re-queued, no relay ticket)
-  state TEXT NOT NULL DEFAULT 'active', state_reason TEXT, state_at INTEGER
+  state TEXT NOT NULL DEFAULT 'active', state_reason TEXT, state_at INTEGER,
+  usage_json TEXT, usage_at INTEGER -- last heartbeat usage report (load, memory, disk, per-deployment CPU/memory)
 );
 
 CREATE TABLE IF NOT EXISTS work_jobs (
@@ -330,3 +331,7 @@ CREATE TABLE IF NOT EXISTS deployment_volume_keys (
   deployment_id TEXT NOT NULL, node TEXT NOT NULL, sealed TEXT NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (deployment_id, node)
 );
+-- Provider dashboard: heartbeats per node-hour (hour = floor(ms / 3_600_000)) and the node's own events.
+CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour));
+CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at);

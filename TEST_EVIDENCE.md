@@ -136,6 +136,10 @@ The remaining five: one node update (liveness + relay flag + version in one stat
 "activity" statement that counts what there is to do, and the two-statement nonce batch (sweep + insert, one round
 trip). At 1,000 nodes on 15 s beats that is ≈ 270 round trips/s instead of ≈ 800; the write path is still one D1.
 
+Provider stats (2026-11-29): the node update now also stores the usage report, and the node's uptime bucket
+(`node_uptime`, one upsert) rides in the same batch: idle 6 statements / 4 round trips, probing beat 11 / 9, steady 6 / 4.
+The node is read once, before the update (its previous last_seen says whether it was offline), not after it.
+
 ## 4. Load, fault injection, container isolation
 
 Not run. No load test exists in the repository; the D1 cost model in `ENGINEERING_BASELINE.md` §8 is from code

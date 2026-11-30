@@ -876,6 +876,24 @@ that remained:
 - Not built: a real node run (phase 5); reopening a volume after a node reboot (the machine fails instead of running
   unencrypted). Merged with #108: machines are relayed workstations, reached with `cloudana ssh <id>`.
 
+### 42 · Provider stats: usage, uptime, events, earnings split (agent 1.13.0, 2026-11-29)
+- Why: the data layer for the provider dashboard (the UI is still being designed).
+- Agent 1.13.0 (`node-agent/src/usage.ts`): once a minute, in the background, load, threads, memory, disk under the
+  Docker root and one `docker stats --no-stream` (CPU %, memory per `cld-<id>`); the next heartbeat carries it as
+  `usage`. Fail-soft: a part that fails is left out. Nothing from inside tenant containers.
+- API: `nodes.usage_json` / `usage_at`, tables `node_uptime` (beats per node-hour) and `node_events`. The heartbeat
+  validates `usage` (zod; invalid = ignored) and stores it in the same UPDATE as liveness, its deployments cut in SQL to
+  those live on the node; the uptime bucket upsert rides in the same batch (idle beat 6 statements / 4 round trips,
+  was 5 / 4). The node is now read once before the write; a previous last_seen older than NODE_ACTIVE_SECONDS logs
+  "back online after …". A bound node's announce logs "agent a → b", "capabilities +x −y" or "agent started · v · n
+  capabilities" (and "back online" after a restart). The duties cron prunes buckets > 35 d and events > 30 d once an hour.
+- `GET /v1/nodes/mine` adds `uptime { h24, d7, d30 }` (240 beats per hour expected, the current hour pro rata, counted
+  from binding or the first bucket, capped at 1), `usage`, `usageAt`, `agentVersion`. New `GET /v1/nodes/mine/{address}/stats`
+  (owner only, else 404): hours (30 d), latest 50 events, running deployments (8-char id, kind, size, usage, lane A
+  share of the price), earnings by epoch status (pending / closed incl. vetoed / posted / settled). No tenant identity.
+- Not done: `latestAgentVersion` (the API's `CURRENT_AGENT_VERSION` is the minimum floor, 1.3.0, not the newest agent).
+- Tests: API `tests/provider-stats.test.ts` (15); heartbeat-cost probing budget 10 → 11; agent `usage.selftest.ts` (20).
+
 ## Evidence summary
 
 | Suite | Baseline | Now |

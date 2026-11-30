@@ -143,6 +143,11 @@ export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS deployment_volume_keys (
     deployment_id TEXT NOT NULL, node TEXT NOT NULL, sealed TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY (deployment_id, node))`,
+  // Provider dashboard: heartbeats per node-hour (hour = floor(ms / 3_600_000)) for uptime, and the node's own events
+  // (agent started / upgraded, capabilities changed, back online). Pruned by the duties cron (node-stats.service.ts).
+  `CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour))`,
+  `CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at)`,
 ];
 
 const BALANCE_COLUMNS = [
@@ -231,6 +236,9 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE work_jobs ADD COLUMN input_hash TEXT",
   // Trust tiers (docs/TRUST_TIERS.md §3 rule 3): set by an admin; only verified fleets take trust "verified" deployments.
   "ALTER TABLE fleets ADD COLUMN verified_at INTEGER",
+  // Provider dashboard: the node's last usage report (load, memory, disk, per-deployment CPU/memory; heartbeat `usage`).
+  "ALTER TABLE nodes ADD COLUMN usage_json TEXT",
+  "ALTER TABLE nodes ADD COLUMN usage_at INTEGER",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
