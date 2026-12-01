@@ -4,6 +4,11 @@ This is the consensus of a Fable review panel: token economics, payments and dem
 `CAPABILITY_MATRIX.md` for what is live, built or still waiting on an owner step (contract deploy and keeper:
 `docs/OWNER_RUNBOOK.md`; the relay secret, gateway domain and first node are done since 2026-10-18). The text below is kept as the decision record.
 
+> **Decided (2026-12-01, owner): fee split 86 % provider / 12 % treasury / 2 % net burn (was 95 / 3 / 2).** Ledger
+> constants `LANE_A_PER_MILLE` 860, `TREASURY_PER_MILLE` 120; the settlement contract's bounds (treasury ≥ 3 %,
+> A + treasury ≤ 98 %) are unchanged. Self-dealing still loses: 0.86 + ρ ≤ 0.90 < 1. The 20-year sim
+> (`docs/TOKENOMICS_SIM_20Y.md`, `scripts/sim`) and older review/sim reports were run with 95/3/2 and are not re-run.
+
 > **Decided (2026-11-16, owner: "go") — trust tiers for every workload** (`docs/TRUST_TIERS.md`): every deployment
 > states a minimum tier (community, verified, later confidential); verified fleets are approved by the owner;
 > containers, endpoints and machines default to verified and run on community hosts only once gVisor, the egress

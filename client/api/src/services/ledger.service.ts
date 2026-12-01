@@ -5,8 +5,8 @@
  * of fees exactly, so per-job rounding must hold both bounds (summed over an epoch they still hold).
  *
  * Per completed job with fee F:
- *   lane A    provider payout min(floor(0.950F), floor(0.980F) − treasury)   claimable after finalize
- *   treasury  ceil(0.030F)                         posted per epoch as an amount (not a Merkle leaf)
+ *   lane A    provider payout min(floor(0.860F), floor(0.980F) − treasury)   claimable after finalize
+ *   treasury  ceil(0.120F)                         posted per epoch as an amount (not a Merkle leaf)
  *   lane B    floor(ρF) if the per-operator cluster gate passed; vests on-chain. If an epoch's lane-B entries
  *             exceed its budget, closeEpochs scales them all by the same factor (pro rata by fee), so every
  *             job in the epoch gets the same share of its ρF; never first come, first served.
@@ -20,8 +20,9 @@ import { log } from "../lib/logger.js";
 import { epochRoot } from "./epoch-merkle.js";
 import { laneBBudget } from "./chain-allowance.service.js";
 
-export const LANE_A_PER_MILLE = 950;
-export const TREASURY_PER_MILLE = 30;
+/** 86 / 12 / 2 (owner, 2026-12-01; was 95 / 3 / 2). The contract only bounds it: treasury ≥ 3 %, A + treasury ≤ 98 %. */
+export const LANE_A_PER_MILLE = 860;
+export const TREASURY_PER_MILLE = 120;
 /** reward_entries.address of treasury-lane entries; the on-chain treasury address is immutable in the contract. */
 export const TREASURY_ACCOUNT = "treasury";
 /** Owner of protocol work (D1): jobs the orchestrator issues to idle nodes, with no fee. */
@@ -61,8 +62,8 @@ export interface LaneSplit {
 }
 
 /**
- * Highest subsidy rate allowed. A provider who pays for its own job gets lane A (95 %) + ρ back, so it must stay
- * below 1 even when one operator owns every node (cheap wallets defeat the cluster gate): 0.95 + 0.04 < 1, and
+ * Highest subsidy rate allowed. A provider who pays for its own job gets lane A (86 %) + ρ back, so it must stay
+ * below 1 even when one operator owns every node (cheap wallets defeat the cluster gate): 0.86 + 0.04 < 1, and
  * self-dealing always loses money (docs/V4_VERIFIED_SERVICES.md rule 4). Enforced here, whatever SUBSIDY_RHO says.
  */
 export const RHO_MAX = 0.04;
@@ -238,7 +239,7 @@ async function insertLanes(jobId: string, epoch: number, workType: string, rows:
 }
 
 /**
- * Reward entries for one hosting charge (V3 §4): lane A 0.95F + treasury 0.03F, no lane B —
+ * Reward entries for one hosting charge (V3 §4): lane A 0.86F + treasury 0.12F, no lane B —
  * hosting is probed, not proven, so it earns no subsidy. `billId` is a deployment_bills id;
  * epoch close burns that bill's fee.
  */

@@ -11,7 +11,7 @@ This file is the contract between workstreams. If you must deviate, write the de
 - `/v1/network` exposes `priceNcldPerTmac` and `baseFeeUcld` (drop `priceUcldPerMmac`), plus `lastSettledEpochAt` (ms or null).
 
 ## Fee split (per mille of fee F)
-- `LANE_A_PER_MILLE=950` provider, `TREASURY_PER_MILLE=30` treasury, remainder 20‰ net burned. All of F is burned on-chain at finalize; provider and treasury are minted. Rounding: provider = floor(F·950/1000), treasury = floor(F·30/1000).
+- `LANE_A_PER_MILLE=860` provider, `TREASURY_PER_MILLE=120` treasury, remainder 20‰ net burned (2026-12-01, owner; was 950 / 30). All of F is burned on-chain at finalize; provider and treasury are minted. Rounding: treasury = ceil(F·120/1000), provider = min(floor(F·860/1000), floor(F·980/1000) − treasury), so every job meets the contract bounds (treasury ≥ 3 %, provider + treasury ≤ 98 %).
 - Treasury is NOT a Merkle leaf anymore; it is posted as `treasuryAmount` and minted at finalize to the immutable treasury address.
 
 ## Price controller (API, hourly, testnet)

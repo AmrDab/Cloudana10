@@ -14,8 +14,8 @@ describe("splitFee honours the settlement contract's bounds", () => {
     }
   });
 
-  it("keeps the provider at 95% when the fee divides evenly", () => {
-    expect(splitFee(1000, { rho: 0, clusterOk: false, budgetRemaining: 0 })).toMatchObject({ laneA: 950, treasury: 30 });
+  it("keeps the provider at 86% when the fee divides evenly", () => {
+    expect(splitFee(1000, { rho: 0, clusterOk: false, budgetRemaining: 0 })).toMatchObject({ laneA: 860, treasury: 120 });
   });
 
   it("sums over an epoch still satisfy the bounds", () => {

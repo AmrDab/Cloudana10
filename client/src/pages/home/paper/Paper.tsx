@@ -31,7 +31,7 @@ const STEPS = [
   ["Run", "A provider node does the work."],
   ["Prove", "A matrix job returns its own transcript; a container is probed."],
   ["Verify", "Checked before anything mints."],
-  ["Mint", "The fee is burned; 95% is minted to the provider."],
+  ["Mint", "The fee is burned; 86% is minted to the provider."],
 ];
 
 const DOORS = [
@@ -239,14 +239,14 @@ export function Paper() {
             </p>
           </Reveal>
           <Reveal delay={0.08} className="pp-split">
-            <div className="pp-bar" role="img" aria-label="Of the CLD minted per verified job: 95% to the provider, 3% to the treasury, 2% destroyed">
-              <i style={{ flex: 95 }} />
-              <i style={{ flex: 3 }} />
+            <div className="pp-bar" role="img" aria-label="Of the CLD minted per verified job: 86% to the provider, 12% to the treasury, 2% destroyed">
+              <i style={{ flex: 86 }} />
+              <i style={{ flex: 12 }} />
               <i style={{ flex: 2 }} />
             </div>
             <dl>
-              <div><dt>95%</dt><dd>to the provider</dd></div>
-              <div><dt>3%</dt><dd>to the treasury</dd></div>
+              <div><dt>86%</dt><dd>to the provider</dd></div>
+              <div><dt>12%</dt><dd>to the treasury</dd></div>
               <div><dt>2%</dt><dd>destroyed</dd></div>
             </dl>
             <p className="pp-eyebrow pp-note">Hourly epochs on testnet · Merkle root on Base · veto window</p>

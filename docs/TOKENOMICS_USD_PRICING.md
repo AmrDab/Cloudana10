@@ -7,7 +7,7 @@ CLD_ISSUANCE_DESIGN, IMPL_SPEC_2026-10, V4_VERIFIED_SERVICES, whitepaper §5–6
 
 ## Verdict
 
-**Quote every price in USD and settle in CLD at mainnet. Keep the ledger, the 95/3/2 split, the subsidy budget and
+**Quote every price in USD and settle in CLD at mainnet. Keep the ledger, the fee split (95/3/2 here; 86/12/2 since 2026-12-01), the subsidy budget and
 the settlement contract exactly as they are — CLD-native, no oracle in settlement.** The rate enters in one place:
 the number of CLD a quote asks for. Confidence ≈80 % for mainnet; the residual risk is a thin launch pool, handled by
 a constant rate until the pool is deep.

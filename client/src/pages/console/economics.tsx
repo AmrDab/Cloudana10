@@ -70,7 +70,7 @@ export default function EconomicsPage() {
       <PageHeader
         kicker="Economics"
         title="Twenty years of the two-lane mint, simulated."
-        lede="Every fee is burned; the provider is minted 95 % of it, the treasury 3 %, 2 % is destroyed for good, and a capped, declining subsidy is minted on top. Pick a scenario to see where supply goes."
+        lede="Every fee is burned; the provider is minted 86 % of it, the treasury 12 %, 2 % is destroyed for good, and a capped, declining subsidy is minted on top. The simulation below was run with the earlier 95 / 3 / 2 split. Pick a scenario to see where supply goes."
       />
 
       <div role="note" className="mb-6 rounded-lg border border-work/60 bg-work/[.06] px-4 py-3 text-sm text-text">

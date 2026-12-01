@@ -357,11 +357,11 @@ describe("GET /v1/nodes/mine/{address}/stats", () => {
     const body = JSON.parse(raw);
     const by = Object.fromEntries(body.deployments.map((d: Record<string, unknown>) => [d.id, d]));
     expect(Object.keys(by).sort()).toEqual([container, machine, ws, replica, site].map((id) => id.slice(0, 8)).sort());
-    expect(by[container.slice(0, 8)]).toMatchObject({ kind: "container", cpu: 1500, memMb: 2048, usage: { cpuPct: 42.5, memMb: 700 }, earningUcldPerHour: 1899 }); // splitFee: 0.95F capped at 0.98F − ⌈0.03F⌉
+    expect(by[container.slice(0, 8)]).toMatchObject({ kind: "container", cpu: 1500, memMb: 2048, usage: { cpuPct: 42.5, memMb: 700 }, earningUcldPerHour: 1719 }); // splitFee: 0.86F capped at 0.98F − ⌈0.12F⌉
     expect(by[machine.slice(0, 8)]).toMatchObject({ kind: "machine", cpu: 2000, memMb: 4096, usage: null });
     expect(by[ws.slice(0, 8)].kind).toBe("workstation");
     expect(by[replica.slice(0, 8)].kind).toBe("endpoint");
-    expect(by[site.slice(0, 8)]).toMatchObject({ kind: "static", cpu: 0, memMb: 0, earningUcldPerHour: 47 });
+    expect(by[site.slice(0, 8)]).toMatchObject({ kind: "static", cpu: 0, memMb: 0, earningUcldPerHour: 43 });
     expect(typeof by[site.slice(0, 8)].startedAt).toBe("number");
     expect(body.hours).toEqual([{ hour: hourOf(Date.now()), beats: expect.any(Number) }]);
     expect(body.events[0]).toMatchObject({ level: "info", message: expect.stringMatching(/^agent started/) });

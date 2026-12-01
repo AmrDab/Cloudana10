@@ -894,6 +894,20 @@ that remained:
 - Not done: `latestAgentVersion` (the API's `CURRENT_AGENT_VERSION` is the minimum floor, 1.3.0, not the newest agent).
 - Tests: API `tests/provider-stats.test.ts` (15); heartbeat-cost probing budget 10 → 11; agent `usage.selftest.ts` (20).
 
+### 43 · Fee split 86 / 12 / 2, was 95 / 3 / 2 (owner, 2026-12-01)
+- Why: owner decision; providers get 86 % of each fee (lane A), the treasury 12 %, 2 % net burn.
+- API (`ledger.service.ts`): `LANE_A_PER_MILLE` 860, `TREASURY_PER_MILLE` 120; treasury = ceil(0.12F), lane A =
+  min(floor(0.86F), floor(0.98F) − treasury). The settlement contract only bounds the split (treasury ≥ 3 %,
+  A + treasury ≤ 98 %), so no Solidity change. Self-dealing still loses: 0.86 + ρ ≤ 0.90 < 1.
+- Tests: expected amounts recomputed from the formula in 11 suites (fee 1000 → 860 / 120; 1001 → 859 / 121; 263 →
+  225 / 32; hosting 50 → 43 / 6; 2001 → 1719); the matmul golden snapshot updated with `-u`, its diff only lane-A and
+  treasury amounts. API 584 pass, `tsc` clean.
+- Copy (source only, not deployed): console provide (estimate share 0.86), economics, docs; homepage FAQ, paper, pays;
+  `client/public/litepaper.html`. The economics page notes that its 20-year simulation was run with 95 / 3 / 2.
+- Docs: README, ARCHITECTURE, CAPABILITY_MATRIX, PRICES_USD, OWNER_RUNBOOK, litepaper, whitepaper, IMPL_SPEC
+  constants, SHIP_CHECKLIST, TOKENOMICS_USD_PRICING (verdict line), V4_STORAGE_SPEC; dated decision at the top of
+  DECISIONS_CONSENSUS. Not re-run: the 20-year sim and earlier review/simulation reports (they used 95 / 3 / 2).
+
 ## Evidence summary
 
 | Suite | Baseline | Now |

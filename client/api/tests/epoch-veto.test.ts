@@ -58,16 +58,16 @@ describe("vetoed epochs", () => {
     await bill("bill-2", P2);
     const first = await close();
     const leaves1 = [
-      { account: P1, laneAUcld: 950, laneBUcld: 0 },
-      { account: P2, laneAUcld: 950, laneBUcld: 0 },
+      { account: P1, laneAUcld: 860, laneBUcld: 0 },
+      { account: P2, laneAUcld: 860, laneBUcld: 0 },
     ];
     expect(first).toEqual({
       epoch: EPOCH,
       root: epochRoot(EPOCH, leaves1),
       feesBurnedUcld: 2000,
-      totalLaneAUcld: 1900,
+      totalLaneAUcld: 1720,
       totalLaneBUcld: 0,
-      treasuryUcld: 60, // 3 % of each 1000 µCLD bill, posted as an amount (no treasury leaf)
+      treasuryUcld: 240, // 12 % of each 1000 µCLD bill, posted as an amount (no treasury leaf)
       leaves: leaves1,
       status: "closed",
     });
@@ -114,22 +114,22 @@ describe("vetoed epochs", () => {
     expect((await admin(`/${EPOCH}/entries/${billT.id}/claw`)).status).toBe(409);
     expect((await admin(`/${EPOCH}/entries/nope/claw`)).status).toBe(404);
     expect((await admin(`/${EPOCH + 1}/entries/${billA.id}/claw`)).status).toBe(404);
-    expect(mintedBefore - (await network()).mintedUcld).toBe(950); // lane A only
+    expect(mintedBefore - (await network()).mintedUcld).toBe(860); // lane A only
 
     const second = await close();
-    const leaves2 = [{ account: P1, laneAUcld: 950, laneBUcld: 0 }];
+    const leaves2 = [{ account: P1, laneAUcld: 860, laneBUcld: 0 }];
     expect(second).toEqual({
       epoch: EPOCH,
       root: epochRoot(EPOCH, leaves2),
       feesBurnedUcld: 2000,
-      totalLaneAUcld: 950,
+      totalLaneAUcld: 860,
       totalLaneBUcld: 0,
-      treasuryUcld: 60,
+      treasuryUcld: 240,
       leaves: leaves2,
       status: "closed",
     });
     expect(second!.root).not.toEqual(first!.root);
-    expect(await epochRow()).toMatchObject({ status: "closed", root: second!.root, tx_hash: null, fees_burned_ucld: 2000, treasury_ucld: 60 });
+    expect(await epochRow()).toMatchObject({ status: "closed", root: second!.root, tx_hash: null, fees_burned_ucld: 2000, treasury_ucld: 240 });
     expect(await close()).toBeUndefined();
 
     expect((await network()).lastSettledEpochAt).toBeNull();

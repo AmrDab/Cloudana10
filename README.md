@@ -89,7 +89,7 @@ CI runs all of these (`.github/workflows/ci.yml`, `build-node-agent.yml`).
 ## Economics in one paragraph
 
 Prices are quoted in US dollars and settled in CLD (testnet reference $0.10/CLD). A job's fee is held when queued and
-captured when the result verifies. At settlement the fee is burned and 95 % is minted to the provider, 3 % to the
+captured when the result verifies. At settlement the fee is burned and 86 % is minted to the provider, 12 % to the
 treasury, 2 % is destroyed; a small capped subsidy (ρ ≤ 0.04) goes to providers in genuinely independent clusters.
 Hourly epochs post one Merkle root to `CloudanaSettlementV2`, which enforces the split on every post. No staking, no
 bonds, no bidding. Details: `docs/DECISIONS_CONSENSUS.md`, `docs/TOKENOMICS_USD_PRICING.md`.
