@@ -138,12 +138,14 @@ export type NodeStats = {
   }[];
   earnings: { pendingUcld: number; closedUcld: number; postedUcld: number; settledUcld: number };
 };
+const NODE_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 export function useNodeStats(address: string | null) {
   const s = useSession();
   return useQuery({
     queryKey: ["cld", "node-stats", address],
-    queryFn: () => api<NodeStats>(`/nodes/mine/${address}/stats`, { auth: true }),
-    enabled: !!s && !!address,
+    // The address can come from the URL (/provide/nodes/:address): only a well-formed one ever reaches the API path.
+    queryFn: () => api<NodeStats>(`/nodes/mine/${encodeURIComponent(address!)}/stats`, { auth: true }),
+    enabled: !!s && !!address && NODE_ADDRESS.test(address),
     ...poll(15_000),
   });
 }
