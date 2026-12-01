@@ -9,6 +9,7 @@ import {
 } from "@/components/console/primitives";
 import { isUnavailable, useLedger, useSession, type LedgerEntry } from "@/components/console/data";
 import { signInWithToast } from "@/components/console/actions";
+import { NodeEarningsPanel } from "@/pages/console/fleet-dashboard";
 
 const LANE: Record<string, [string, "ok" | "work" | "chain" | "muted"]> = {
   A: ["A · fee", "ok"],
@@ -96,6 +97,8 @@ function Earnings({ address }: { address: string }) {
           {l!.protocolPending} protocol {l!.protocolPending === 1 ? "job awaits" : "jobs await"} the epoch close: the network's own work for your idle node, paid a share of the epoch's subsidy budget by verified work.
         </p>
       )}
+
+      <NodeEarningsPanel />
 
       <Panel className="mt-6">
         <PanelHeader title="Ledger" kicker="Latest 50 entries · your local time" right={<Pill tone="ok">Claim · automatic</Pill>} />

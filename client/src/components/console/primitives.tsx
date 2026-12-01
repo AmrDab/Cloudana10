@@ -258,7 +258,7 @@ export function Tile({
 }: {
   label: ReactNode;
   value: number | null | undefined;
-  unit?: "cld";
+  unit?: "cld" | "%";
   loading?: boolean;
   caption?: ReactNode;
   tone?: "ok" | "work" | "chain" | "burn";
@@ -267,7 +267,7 @@ export function Tile({
 }) {
   const showBone = useDelayed(!!loading && value == null);
   const v = value == null ? null : unit === "cld" ? value / 1e6 : value;
-  const decimals = unit === "cld" ? (v !== null && v !== 0 && Math.abs(v) < 0.01 ? 4 : 2) : 0;
+  const decimals = unit === "cld" ? (v !== null && v !== 0 && Math.abs(v) < 0.01 ? 4 : 2) : unit === "%" ? 1 : 0;
   const toneCls = { ok: "text-ok", work: "text-work", chain: "text-chain", burn: "text-burn" }[tone ?? "ok"];
   return (
     <div className={cn("rounded-lg border border-line-2 bg-panel p-4 transition-colors duration-150 hover:bg-panel-2", className)}>
@@ -282,6 +282,7 @@ export function Tile({
           <>
             <NumberTicker value={v} decimalPlaces={decimals} className="tracking-normal text-text" />
             {unit === "cld" && <span className="text-[13px] text-faint">CLD</span>}
+            {unit === "%" && <span className="text-[13px] text-faint">%</span>}
           </>
         )}
       </div>
