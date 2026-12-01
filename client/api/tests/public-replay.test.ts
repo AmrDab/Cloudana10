@@ -118,10 +118,10 @@ describe("public draw records and signed epochs / network", () => {
     const payout = payouts[nodes.indexOf(drawn)];
     // Lane B depends on the per-operator gate: the drawn wallet holds 1/3 or 2/3 of the eligible weight (S_CAP 0.5).
     const laneB = draw.clusterOk ? 40 : 0;
-    expect(json.leaves).toEqual([{ account: payout, laneAUcld: 949, laneBUcld: laneB }]);
+    expect(json.leaves).toEqual([{ account: payout, laneAUcld: 859, laneBUcld: laneB }]);
     // Recompute the root the keeper will post from the published leaves.
     expect(epochRoot(epoch, json.leaves)).toBe(json.root);
-    expect(json.totalLaneAUcld).toBe(949);
+    expect(json.totalLaneAUcld).toBe(859);
     expect(json.totalLaneBUcld).toBe(laneB);
     expect(json.treasuryUcld * 10_000).toBeGreaterThanOrEqual(json.feesBurnedUcld * 300);
     expect((json.totalLaneAUcld + json.treasuryUcld) * 10_000).toBeLessThanOrEqual(json.feesBurnedUcld * 9_800);

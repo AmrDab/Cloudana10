@@ -248,7 +248,7 @@ describe("node side", () => {
     await shift(id, "last_billed_at", 3_600_000);
     await heartbeat(node);
     const entries = await getD1().prepare("SELECT lane, address, amount_ucld, job_id FROM reward_entries WHERE address = ?").bind(payout).all<Record<string, any>>();
-    expect(entries.results).toEqual([{ lane: "A", address: payout, amount_ucld: 47, job_id: expect.any(String) }]);
+    expect(entries.results).toEqual([{ lane: "A", address: payout, amount_ucld: 43, job_id: expect.any(String) }]);
     const lanes = await getD1()
       .prepare("SELECT lane FROM reward_entries WHERE job_id = ?")
       .bind(entries.results![0].job_id)
@@ -265,7 +265,7 @@ describe("node side", () => {
     const listed = await (await call(`/v1/epochs/${epoch!.epoch}/jobs?limit=500`)).json();
     expect(listed.epoch).toEqual({ ...epoch, leaves: undefined });
     expect(listed.jobs).toContainEqual({
-      jobId: entries.results![0].job_id, workType: expect.any(String), provider: payout, feeUcld: 50, laneAUcld: 47, laneBUcld: 0, treasuryUcld: expect.any(Number),
+      jobId: entries.results![0].job_id, workType: expect.any(String), provider: payout, feeUcld: 50, laneAUcld: 43, laneBUcld: 0, treasuryUcld: expect.any(Number),
     });
     expect(listed.jobs.reduce((s: number, j: any) => s + j.laneAUcld, 0)).toBe(epoch!.totalLaneAUcld);
     expect(listed.jobs.reduce((s: number, j: any) => s + j.treasuryUcld, 0)).toBe(epoch!.treasuryUcld);
@@ -440,11 +440,11 @@ describe("totals", () => {
     await heartbeat(node);
     const after = await (await call("/v1/network")).json();
     expect(after.burnedUcld - before.burnedUcld).toBe(50);
-    // lane A 47 to the provider + treasury ceil(0.03 × 50) = 2 (A trimmed so A + treasury ≤ floor(0.98 × 50))
+    // lane A floor(0.86 × 50) = 43 to the provider + treasury ceil(0.12 × 50) = 6 (A + treasury ≤ floor(0.98 × 50))
     expect(after.mintedUcld - before.mintedUcld).toBe(49);
     const mine = await (await authed(await generateToken(payout), "GET", "/v1/nodes/mine")).json();
     expect(mine.nodes).toEqual([
-      expect.objectContaining({ address: node.address.toLowerCase(), earnedUcld: 47, deploymentsRunning: 1 }),
+      expect.objectContaining({ address: node.address.toLowerCase(), earnedUcld: 43, deploymentsRunning: 1 }),
     ]);
   });
 });

@@ -81,8 +81,8 @@ record, published signed at `GET /v1/draws/{id}` (seed, eligible set with a keye
 idle, floor/ceiling around a 30-day EMA), converted at the reference rate; quotes lock for 5 minutes. Hosting and
 GPU prices are a fixed USD table (`docs/PRICES_USD.md`).
 
-**Ledger and epochs** (`ledger.service.ts`): per verified job or hosting bill, lane A = min(floor(0.95F), floor(0.98F)
-− treasury), treasury = ceil(0.03F), lane B = floor(ρF) (ρ ≤ 0.04) when the per-operator cluster gate passes; the
+**Ledger and epochs** (`ledger.service.ts`): per verified job or hosting bill, lane A = min(floor(0.86F), floor(0.98F)
+− treasury), treasury = ceil(0.12F), lane B = floor(ρF) (ρ ≤ 0.04) when the per-operator cluster gate passes; the
 epoch close scales lane B pro rata to the budget, sums per-address leaves, computes the OZ double-hash Merkle root
 and the fees burned; the keeper re-verifies the root before posting. Veto reopens an epoch; claws remove pending
 entries.

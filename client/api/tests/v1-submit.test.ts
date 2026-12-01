@@ -109,14 +109,14 @@ describe("POST /work/submit checks (real certificates, n=16)", () => {
     const a = await getActiveAssignment(nodeAddr);
     const { certificate, result } = solveAssignedJob(a!.sigma, A, B, n, nodeAddr, "dev");
     const r = await submitWork(nodeAddr, { jobId, certificate, result });
-    expect(r).toMatchObject({ ok: true, units: 4096, earned: { laneAUcld: 949, laneBUcld: 40 } });
+    expect(r).toMatchObject({ ok: true, units: 4096, earned: { laneAUcld: 859, laneBUcld: 40 } });
 
     const job = (await getWorkJob(jobId))!;
     expect(job.status).toBe("done");
     expect(JSON.parse(job.result_json!)).toEqual(result);
     expect(await getBalanceUcld(user)).toEqual({ balanceUcld: 8999, heldUcld: 0 });
     const ledger = await ledgerSummary(payout.address);
-    expect(ledger.pending).toEqual({ A: 949, B: 40, treasury: 0 });
+    expect(ledger.pending).toEqual({ A: 859, B: 40, treasury: 0 });
     expect((await getNode(nodeAddr))!.jobs_done).toBe(1);
 
     const again = await submitWork(nodeAddr, { jobId, certificate, result });
@@ -139,7 +139,7 @@ describe("no reward without a captured fee", () => {
     expect((await getWorkJob(q.jobId))!.status).toBe("done");
     const entries = await getD1().prepare("SELECT COUNT(*) AS c FROM reward_entries WHERE job_id = ?").bind(q.jobId).first<{ c: number }>();
     expect(entries!.c).toBe(0);
-    expect((await ledgerSummary(payout.address)).pending).toEqual({ A: 949, B: 40, treasury: 0 }); // unchanged
+    expect((await ledgerSummary(payout.address)).pending).toEqual({ A: 859, B: 40, treasury: 0 }); // unchanged
   });
 });
 

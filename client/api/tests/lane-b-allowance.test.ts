@@ -42,13 +42,13 @@ describe("lane-B budget vs the chain allowance", () => {
     const { node } = await freshNode();
     for (let i = 0; i < 3; i++) {
       const s = await nextJob(node);
-      expect(await submitWork(node, s, T)).toMatchObject({ ok: true, earned: { laneAUcld: 949, laneBUcld: 40 } });
+      expect(await submitWork(node, s, T)).toMatchObject({ ok: true, earned: { laneAUcld: 859, laneBUcld: 40 } });
     }
     setAllowanceSource(async () => 100n * WEI); // 3 × 40 = 120 wanted, 100 allowed
     const epoch = epochOf(T + 86_400_000) + 1;
     const closed = (await closeEpochs(Date.now())).find((e) => e.epoch === epoch)!;
     expect(closed.totalLaneBUcld).toBeLessThanOrEqual(100);
     expect(closed.totalLaneBUcld).toBeGreaterThan(90);
-    expect(closed.totalLaneAUcld).toBe(3 * 949);
+    expect(closed.totalLaneAUcld).toBe(3 * 859);
   });
 });

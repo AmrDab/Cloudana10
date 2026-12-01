@@ -88,7 +88,7 @@ You chose the recommendations (★) on 2026-10-21; they're recorded at the top o
 options stay here for reference. A1 means step 4 can go ahead with the contracts exactly as they are.
 
 **A1. How the subsidy pool is counted — before the contracts are deployed.**
-Besides their 95 % of each fee, providers get a small subsidy ("lane B", up to 4 % of the fee) from a budget.
+Besides their 86 % of each fee, providers get a small subsidy ("lane B", up to 4 % of the fee) from a budget.
 - ★ **Per hour (as today).** Each hourly settlement has its own budget; when it's over budget, everyone in that hour
   is scaled down equally. Already built, tested and matching the contract. Nothing to change.
 - **Per week.** One weekly budget smooths out busy and quiet hours, but the settlement contract caps the subsidy per

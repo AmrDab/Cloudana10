@@ -143,7 +143,7 @@ export default function DocsPage() {
             </p>
             <ul className="grid gap-2 pl-5 [list-style:disc]">
               <li>F is burned at settlement.</li>
-              <li><b>0.95 F</b> is minted to the provider and <b>0.03 F</b> to the treasury; <b>0.02 F</b> is destroyed for good.</li>
+              <li><b>0.86 F</b> is minted to the provider and <b>0.12 F</b> to the treasury; <b>0.02 F</b> is destroyed for good.</li>
               <li>
                 A <b>small, capped, declining subsidy</b> — for proven work only, at most 4 % of F — is added only when the
                 orchestrator's random draw chose a provider in a genuinely independent cluster, so routing jobs to yourself

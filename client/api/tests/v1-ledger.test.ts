@@ -5,14 +5,14 @@ import { epochRoot } from "../src/services/epoch-merkle.js";
 import { getD1 } from "../src/lib/storage.js";
 
 describe("lane split", () => {
-  it("pays 0.95F / 0.03F / ρF (treasury rounds up, A trimmed to the 98% cap)", () => {
-    expect(splitFee(1000, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 950, treasury: 30, subsidy: 40 });
-    expect(splitFee(263, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 249, treasury: 8, subsidy: 10 });
-    expect(splitFee(1001, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 949, treasury: 31, subsidy: 40 });
+  it("pays 0.86F / 0.12F / ρF (treasury rounds up, A trimmed to the 98% cap)", () => {
+    expect(splitFee(1000, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 860, treasury: 120, subsidy: 40 });
+    expect(splitFee(263, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 225, treasury: 32, subsidy: 10 });
+    expect(splitFee(1001, { rho: 0.04, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 859, treasury: 121, subsidy: 40 });
   });
 
   it("caps ρ at RHO_MAX so paying yourself never returns more than you paid", () => {
-    expect(splitFee(1000, { rho: 0.25, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 950, treasury: 30, subsidy: 40 });
+    expect(splitFee(1000, { rho: 0.25, clusterOk: true, budgetRemaining: 1e9 })).toEqual({ laneA: 860, treasury: 120, subsidy: 40 });
     for (const fee of [5, 263, 1000, 1001, 123_457]) {
       const s = splitFee(fee, { rho: 0.25, clusterOk: true, budgetRemaining: 1e9 });
       expect(s.laneA + s.subsidy).toBeLessThan(fee);
@@ -44,28 +44,28 @@ describe("ledger entries + epoch close (SQLite)", () => {
     const t0 = 1_000 * 120_000; // start of epoch 1000
     const provider = "0x00000000000000000000000000000000000000aa";
     const r1 = await recordJobRewards({ jobId: "j1", workType: "matmul", provider, feeUcld: 1000, clusterOk: true, now: t0 });
-    expect(r1).toMatchObject({ laneAUcld: 950, laneBUcld: 40, treasuryUcld: 30, epoch: 1000, vestsAt: t0 + 120_000 });
+    expect(r1).toMatchObject({ laneAUcld: 860, laneBUcld: 40, treasuryUcld: 120, epoch: 1000, vestsAt: t0 + 120_000 });
     const r2 = await recordJobRewards({ jobId: "j2", workType: "matmul", provider, feeUcld: 1000, clusterOk: true, now: t0 + 1 });
     expect(r2.laneBUcld).toBe(40); // the most it can be: the budget is applied when the epoch closes
 
     const summary = await ledgerSummary(provider, t0 + 2);
-    expect(summary.pending).toEqual({ A: 1900, B: 80, treasury: 0 });
+    expect(summary.pending).toEqual({ A: 1720, B: 80, treasury: 0 });
     expect(summary.vesting.B).toBe(80);
-    expect((await ledgerSummary(TREASURY_ACCOUNT)).pending.treasury).toBe(60);
+    expect((await ledgerSummary(TREASURY_ACCOUNT)).pending.treasury).toBe(240);
 
     // Not before the epoch has ended…
     expect(await closeEpochs(t0 + 119_999)).toEqual([]);
     // …but right when it has, even though j2's lane B (vests at t0 + 120 001) is still vesting.
     const closed = await closeEpochs(t0 + 120_000);
-    const leaves = [{ account: provider, laneAUcld: 1900, laneBUcld: 50 }];
+    const leaves = [{ account: provider, laneAUcld: 1720, laneBUcld: 50 }];
     expect(closed).toEqual([
       {
         epoch: 1000,
         root: epochRoot(1000, leaves),
         feesBurnedUcld: 0, // no work_jobs rows behind j1/j2 in this unit test
-        totalLaneAUcld: 1900,
+        totalLaneAUcld: 1720,
         totalLaneBUcld: 50,
-        treasuryUcld: 60, // an amount, not a leaf
+        treasuryUcld: 240, // an amount, not a leaf
         leaves,
         status: "closed",
       },
@@ -77,7 +77,7 @@ describe("ledger entries + epoch close (SQLite)", () => {
     expect(b.results).toEqual([{ job_id: "j1", amount_ucld: 25 }, { job_id: "j2", amount_ucld: 25 }]);
 
     // The public job list, page by page, as the close counted it (no work_jobs rows here: no fee).
-    const job = (jobId: string) => ({ jobId, workType: "matmul", provider, feeUcld: null, laneAUcld: 950, laneBUcld: 25, treasuryUcld: 30 });
+    const job = (jobId: string) => ({ jobId, workType: "matmul", provider, feeUcld: null, laneAUcld: 860, laneBUcld: 25, treasuryUcld: 120 });
     const first = await epochJobs(1000, { limit: 1 });
     expect(first).toEqual({ epoch: closed[0], jobs: [job("j1")], next: "j1" });
     expect(await epochJobs(1000, { after: "j1", limit: 1 })).toEqual({ epoch: closed[0], jobs: [job("j2")], next: null });
@@ -103,7 +103,7 @@ describe("lane-B subsidy budget, pro rata", () => {
     const results = await Promise.all(
       providers.map((provider, i) => recordJobRewards({ jobId: `race-${i}`, workType: "matmul", provider, feeUcld: 1000, clusterOk: true, now })),
     );
-    expect(results.every((r) => r.laneAUcld === 950 && r.laneBUcld === 40)).toBe(true);
+    expect(results.every((r) => r.laneAUcld === 860 && r.laneBUcld === 40)).toBe(true);
     const [closed] = (await closeEpochs(now + 3_600_000)).filter((e) => e.epoch === epochOf(now));
     expect(closed.totalLaneBUcld).toBe(100);
     expect(closed.leaves.map((l) => l.laneBUcld)).toEqual(Array(10).fill(10));

@@ -83,7 +83,7 @@ describe("protocol work", () => {
     const taker = (await getActiveAssignment(w1.node)) ? w1 : w2;
     const a = (await getActiveAssignment(taker.node))!;
     const { certificate, result } = solveAssignedJob(a.sigma, A, B, n, taker.node, "dev");
-    expect(await submitWork(taker.node, { jobId: a.jobId, certificate, result }, T)).toMatchObject({ ok: true, earned: { laneAUcld: 949, laneBUcld: 40 } });
+    expect(await submitWork(taker.node, { jobId: a.jobId, certificate, result }, T)).toMatchObject({ ok: true, earned: { laneAUcld: 859, laneBUcld: 40 } });
 
     // At close: the paid job's subsidy first (40), the rest of the budget to protocol work pro rata by units, wallet 1
     // (4 of 6 jobs) capped at half of it, wallet 2 gets its third (split evenly over its two jobs).
@@ -101,7 +101,7 @@ describe("protocol work", () => {
     expect(byWallet[w2.payout.toLowerCase()].laneBUcld).toBe(Math.floor(Math.floor(left / 3) / 2) * 2 + paidB(w2));
     expect(closed.totalLaneBUcld).toBeLessThanOrEqual(BUDGET);
     expect(closed.feesBurnedUcld).toBe(1001);
-    expect(closed.totalLaneAUcld).toBe(949);
+    expect(closed.totalLaneAUcld).toBe(859);
 
     // An epoch whose protocol work came from one wallet only (fewer than CLUSTER_N_MIN): nothing minted for it.
     const T2 = T + 5 * 24 * HOUR;

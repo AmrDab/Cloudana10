@@ -506,8 +506,8 @@ function NodeBones() {
 }
 
 // ── Earnings estimate ──────────────────────────────────────────────────────
-/** Share of each verified job's fee minted to the provider (the rest: 3 % treasury, 2 % net burn). */
-const PROVIDER_SHARE = 0.95;
+/** Share of each verified job's fee minted to the provider (the rest: 12 % treasury, 2 % net burn). */
+const PROVIDER_SHARE = 0.86;
 
 function EarningsEstimate({ className }: { className?: string }) {
   const net = useNetwork();
@@ -601,7 +601,7 @@ function EarningsEstimate({ className }: { className?: string }) {
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-faint">Your share</dt>
-              <dd className="tabular-nums text-muted-foreground">95 %</dd>
+              <dd className="tabular-nums text-muted-foreground">86 %</dd>
             </div>
           </dl>
         </div>

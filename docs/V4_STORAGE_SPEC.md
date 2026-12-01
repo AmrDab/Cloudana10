@@ -79,8 +79,8 @@ phase 1–2 checks have run clean for 60 days.
 | Downloaded, per GB | **$0.01** | **$0.01** | Storj $0.007, S3 $0.09 |
 | Minimum object | 64 KiB | 64 KiB | — |
 
-Phase 2 costs more because R2 itself is $0.015 per GB-month; providers earn $0.004 per GB-month per copy held plus 95 %
-of download fees. In phase 3 a TB held earns a provider about $1.90 a month — honest, and the same disk earns far more
+Phase 2 costs more because R2 itself is $0.015 per GB-month; providers earn $0.004 per GB-month per copy held plus 86 %
+of download fees (fee split since 2026-12-01; was 95 %). In phase 3 a TB held earns a provider about $1.72 a month — honest, and the same disk earns far more
 as container or GPU disk.
 
 ## Build order

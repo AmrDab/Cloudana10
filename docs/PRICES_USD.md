@@ -2,7 +2,8 @@
 
 Status: **approved by the owner 2026-10-13; live in the API** (env.ts defaults, `GET /v1/network` → `prices`) · proposed 2026-10-12. Follows the approved decision to quote in US dollars and
 settle in CLD ([TOKENOMICS_USD_PRICING.md](TOKENOMICS_USD_PRICING.md)); testnet reference rate **$0.10 per CLD**.
-Every price is what the user pays per hour; the provider is minted 95 % of it, the treasury 3 %, 2 % is destroyed.
+Every price is what the user pays per hour; the provider is minted 86 % of it, the treasury 12 %, 2 % is destroyed
+(fee split since 2026-12-01; was 95 / 3 / 2).
 
 ## Two rules
 1. **A GPU-hour costs about the same whether it is rented or used for proven compute jobs.** The compute price

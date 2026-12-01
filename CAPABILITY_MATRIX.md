@@ -84,7 +84,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 
 | Capability | Class | Proof | Evidence | What blocks class 1 |
 |---|---|---|---|---|
-| Off-chain ledger: 95/3/2 split, lane B ρ ≤ 0.04 pro rata and never above the chain allowance, per-operator cluster gate over live operators, hourly epochs, Merkle roots, vetoed epochs parked until corrected | 2 | — | `v1-ledger`, `fee-split-bounds`, `epoch-merkle`, `epoch-veto`, `epoch-migration` tests; e2e | — |
+| Off-chain ledger: 86/12/2 split, lane B ρ ≤ 0.04 pro rata and never above the chain allowance, per-operator cluster gate over live operators, hourly epochs, Merkle roots, vetoed epochs parked until corrected | 2 | — | `v1-ledger`, `fee-split-bounds`, `epoch-merkle`, `epoch-veto`, `epoch-migration` tests; e2e | — |
 | Protocol work for idle capacity (D1): the orchestrator's own matmul jobs to idle nodes, lane B from the unused epoch budget by verified units, cluster rule | 2 | proven (as paid matmul) | `protocol-work` tests; simulation phase 4 (`docs/POUW_SIMULATION_REPORT.md`) | `PROTOCOL_WORK=on` with the contract deploy (issue #85) |
 | Price controller (utilization, ±2 %/h, 5-min quote lock) | 2 | — | `pricing` tests | — |
 | Testnet credits (10 CLD/day per wallet and IP, ASN cap) | 2 | — | `dev-credits` tests | remove before value |

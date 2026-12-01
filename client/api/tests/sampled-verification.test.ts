@@ -86,7 +86,7 @@ describe("a planted wrong transcript (acceptance: always caught, after K jobs on
       }
       const summary = await ledgerSummary(payout);
       expect(summary.pending.A + summary.pending.B).toBe(0);
-      expect(summary.clawed.A).toBe(ids.length * 949);
+      expect(summary.clawed.A).toBe(ids.length * 859);
       // The jobs that went through were not sampled (a sampled one would have been caught).
       const checked = await getD1().prepare("SELECT COUNT(*) AS c FROM work_jobs WHERE node = ? AND sample_check IS NOT NULL").bind(node).first<{ c: number }>();
       expect(checked!.c).toBe(1);
@@ -162,7 +162,7 @@ describe("the 24 h hold", () => {
     const b = epochOf(t + 24 * HOUR) + 1;
     const r = await submitWork(node, s, t);
     // heldUntil = the start of b: the claw reaches b until then, which is always more than 24 h after t.
-    expect(r).toMatchObject({ ok: true, earned: { laneAUcld: 949, laneBUcld: 40 }, heldUntil: b * HOUR, vestsAt: (b + 1) * HOUR + HOUR });
+    expect(r).toMatchObject({ ok: true, earned: { laneAUcld: 859, laneBUcld: 40 }, heldUntil: b * HOUR, vestsAt: (b + 1) * HOUR + HOUR });
     expect((r as { heldUntil: number }).heldUntil).toBeGreaterThan(t + 24 * HOUR);
     expect((await getWorkJob(s.jobId))!.sample_check).toBe(sampledForCheck(s.jobId, s.sigma) ? "passed" : null);
     const rows = await getD1().prepare("SELECT epoch, lane, status FROM reward_entries WHERE job_id = ?").bind(s.jobId).all<{ epoch: number; status: string }>();
@@ -172,7 +172,7 @@ describe("the 24 h hold", () => {
     // open epoch and never clawable, is not held.
     await recordHostingRewards({ billId: `bill-${s.jobId}`, workType: "hosting", provider: payout, feeUcld: 1000, now: t });
     const held = await ledgerSummary(payout, t);
-    expect(held).toMatchObject({ pending: { A: 949 + 950, B: 40 }, held: { A: 949, B: 40 }, vesting: { B: 0 }, clawed: { A: 0, B: 0 } });
+    expect(held).toMatchObject({ pending: { A: 859 + 860, B: 40 }, held: { A: 859, B: 40 }, vesting: { B: 0 }, clawed: { A: 0, B: 0 } });
     expect(held.entries.filter((x) => x.jobId === s.jobId).map((x) => x.releasesAt)).toEqual([releasesAt(b), releasesAt(b)]);
     expect(held.entries.find((x) => x.jobId !== s.jobId)!.releasesAt).toBeNull();
     expect(releasesAt(b)).toBe(b * HOUR);
@@ -185,10 +185,10 @@ describe("the 24 h hold", () => {
     expect(closed[0]).toMatchObject({
       epoch: b,
       feesBurnedUcld: 1001, // the fee burns in the rewards' epoch
-      totalLaneAUcld: 949,
+      totalLaneAUcld: 859,
       totalLaneBUcld: 40,
-      treasuryUcld: 31,
-      leaves: [{ account: payout, laneAUcld: 949, laneBUcld: 40 }],
+      treasuryUcld: 121,
+      leaves: [{ account: payout, laneAUcld: 859, laneBUcld: 40 }],
     });
     const after = await ledgerSummary(payout, releasesAt(b + 1));
     expect(after.held).toEqual({ A: 0, B: 0 });
@@ -284,7 +284,7 @@ describe("claw path: a failed sampled check claws the provider's held pay", () =
     });
     const summary = await ledgerSummary(payout, t0);
     // The open epoch's pay is pending but no longer held: nothing can claw it any more.
-    expect(summary).toMatchObject({ clawed: { A: 4 * 949, B: 4 * 40 }, pending: { A: 2 * 949, B: 2 * 40 }, held: { A: 0, B: 0 } });
+    expect(summary).toMatchObject({ clawed: { A: 4 * 859, B: 4 * 40 }, pending: { A: 2 * 859, B: 2 * 40 }, held: { A: 0, B: 0 } });
     expect(summary.entries.filter((x) => x.status === "clawed")).toHaveLength(8);
   });
 
@@ -304,7 +304,7 @@ describe("claw path: a failed sampled check claws the provider's held pay", () =
       ]);
     }
     const [current, ...held] = closed;
-    expect(current).toMatchObject({ epoch: epochOf(t0), feesBurnedUcld: price, leaves: [{ account: payout, laneAUcld: 949, laneBUcld: 40 }] });
+    expect(current).toMatchObject({ epoch: epochOf(t0), feesBurnedUcld: price, leaves: [{ account: payout, laneAUcld: 859, laneBUcld: 40 }] });
     for (const p of held) {
       expect(p).toMatchObject({ leaves: [], root: ZERO_ROOT, totalLaneAUcld: 0, totalLaneBUcld: 0 });
       expect(p.feesBurnedUcld).toBeGreaterThan(0);
@@ -316,7 +316,7 @@ describe("claw path: a failed sampled check claws the provider's held pay", () =
   it("/v1/network counts the failed job's fee as burned and stops counting the clawed A/B as minted", async () => {
     const after = await network();
     expect(after.burnedUcld - before.burnedUcld).toBe(price);
-    expect(after.mintedUcld - before.mintedUcld).toBe(31 - 3 * (949 + 40)); // + the failed job's treasury − 3 held jobs' A/B
+    expect(after.mintedUcld - before.mintedUcld).toBe(121 - 3 * (859 + 40)); // + the failed job's treasury − 3 held jobs' A/B
   });
 });
 
@@ -354,7 +354,7 @@ describe("the claw is wallet-wide; the suspension is the failing node's", () => 
     expect(await getNode(one.node)).toMatchObject({ state: "suspended", state_reason: `sampled transcript check failed on job ${s.jobId}` });
     expect(await getNode(two.node)).toMatchObject({ state: "active", jobs_failed: 0 });
     expect(await getNode(three.node)).toMatchObject({ state: "active", jobs_failed: 0 });
-    expect((await ledgerSummary(wallet, t)).clawed).toEqual({ A: 2 * 949, B: 2 * 40 });
-    expect((await ledgerSummary(three.payout, t)).held).toEqual({ A: 949, B: 40 });
+    expect((await ledgerSummary(wallet, t)).clawed).toEqual({ A: 2 * 859, B: 2 * 40 });
+    expect((await ledgerSummary(three.payout, t)).held).toEqual({ A: 859, B: 40 });
   });
 });
