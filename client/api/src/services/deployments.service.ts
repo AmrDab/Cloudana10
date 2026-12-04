@@ -240,10 +240,11 @@ const DAY_MS = 86_400_000;
  * not a workstation, not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
  */
 export function volumeKeptUntil(
-  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "spec_json">,
+  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">,
   now = Date.now(),
 ): number | null {
-  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null) return null;
+  // Not before the node confirmed the stop: until then a start is refused (409), so nothing is offered.
+  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null || r.stop_acked_at === null) return null;
   const keepDays = (JSON.parse(r.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
   const until = r.stopped_at + keepDays * DAY_MS;
   return until > now ? until : null;
