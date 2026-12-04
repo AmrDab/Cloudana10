@@ -505,7 +505,7 @@ describe("volume purge and GPU refusals", () => {
     expect(await heartbeat(node)).toEqual([{ id, action: "purge", kind: "workstation", spec: null }]);
     await report(node, id, { status: "stopped" });
     expect(await heartbeat(node)).toEqual([]);
-    expect(await row(id)).toMatchObject({ purge_pending: 0, stop_acked_at: expect.any(Number) });
+    expect(await row(id)).toMatchObject({ purge_pending: 1, stop_acked_at: expect.any(Number) }); // stays: never started again
     expect((await detail(u.jwt, id)).events[0].message).toBe("node confirmed stopped and wiped the volume");
   });
 

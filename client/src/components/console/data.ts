@@ -371,7 +371,12 @@ export type WorkstationTemplate = Omit<Template, "kind"> & {
 };
 export const isWorkstationTemplate = (t: { kind?: string }) => t.kind === "workstation";
 
-export type Workstation = Omit<Deployment, "kind" | "spec"> & { kind: "workstation"; spec: WorkstationSpec };
+export type Workstation = Omit<Deployment, "kind" | "spec"> & {
+  kind: "workstation";
+  spec: WorkstationSpec;
+  /** Stopped (or failed) with its volume kept on its node: until when it can be started again there (ms); null otherwise. */
+  resumableUntil?: number | null;
+};
 export type WorkstationDetail = {
   deployment: Workstation;
   events: DeploymentEvent[];
@@ -414,6 +419,9 @@ export function useWorkstation(id: string | null, ms: number | false = 5_000) {
 /** `PATCH /deployments/{id} { maxHours }` — extend a running or assigned workstation (1–720 h). */
 export const extendWorkstation = (id: string, maxHours: number) =>
   api(`/deployments/${id}`, { method: "PATCH", auth: true, body: { maxHours } });
+
+/** `POST /deployments/{id}/start` — start a stopped workstation again on its node, with its kept volume (first hour held). */
+export const startWorkstationAgain = (id: string) => api(`/deployments/${id}/start`, { method: "POST", auth: true });
 
 // ── GPU endpoints (docs/V4_ENDPOINTS_CONTRACT.md) ───────────────────────────
 export type EndpointSpec = {

@@ -105,6 +105,13 @@ async function requeueRows(
   const db = getD1();
   let requeued = 0;
   for (const row of rows) {
+    if (row.volume_node) {
+      // Started again on the node that holds its volume (volume_node): never moved to another one, which would start
+      // it on an empty volume. It goes back to stopped (the hold settled as for any stop; the node owes a stop should it
+      // come back), and the owner starts it again later.
+      if (await endDeployment(row, "stopped", `${reason}; its volume stays on that node — start it again later`, { acked: false, level: "warn", now })) requeued++;
+      continue;
+    }
     const reseal = row.sealed_env !== null;
     const spec = reseal ? JSON.stringify({ ...JSON.parse(row.spec_json), expectsSecrets: true }) : row.spec_json;
     // Settling the hour it was in captures part of its hold, so the statement that re-queues the row also claims that
@@ -274,6 +281,11 @@ export async function requeueStuckAssigned(now = Date.now()): Promise<number> {
     if (row.assigned_at! > now - timeoutMs) continue;
     const attempts = (row.start_attempts ?? 0) + 1;
     const minutes = Math.round(timeoutMs / 60_000);
+    if (row.volume_node) {
+      // Pinned to its volume's node: there is no other node to try, so one timeout ends it (requeueRows stops it).
+      n += await requeueRows([row], `its node did not start it within ${minutes} min`, now);
+      continue;
+    }
     if (attempts >= env.DEPLOY_START_ATTEMPTS) {
       // endDeployment leaves stop_acked_at NULL (the node may still start it late and must be told to stop) and
       // releases the whole hold: nothing was served.
@@ -1214,6 +1226,8 @@ const GPU_REFUSAL = /not enough free GPUs/i;
 export const gpuRefusalReason = (node: string) => `not enough free GPUs on node ${node}`;
 /** The agent reports `failed` with this prefix when it cannot serve a deployment at all (e.g. its endpoint was refused). */
 export const NODE_CANNOT_SERVE = "node cannot serve:";
+/** The agent (≥ 1.14.0) reports `failed` with this prefix when its node restarted and an encrypted volume is closed. */
+export const VOLUME_LOCKED = "volume locked:";
 const nodeRefusalPrefix = (node: string) => `refused by node ${node}:`;
 
 export type StatusReport = {
@@ -1233,6 +1247,32 @@ const hostOf = (url: string) => new URL(url).hostname.toLowerCase().replace(/^\[
 
 /** Node-supplied free text goes into the event log: a credential-looking query value never does. */
 const redactSecrets = (text: string) => text.replace(/\b(token|password|pwd|secret|key)=[^&\s]+/gi, "$1=…");
+
+/**
+ * Node reboot recovery (docs/WORKSTATIONS.md §11.4): the node came back with an encrypted volume closed (the kernel
+ * forgot its key and the node never stores one), removed the container and kept the file. The deployment goes back to
+ * `assigned` on the same node, pinned there (volume_node), so the next heartbeat re-sends `start` with the sealed key
+ * and the agent reopens the volume. Billing pauses until it runs again, as for a node that went offline (the hour's
+ * hold stays). Bounded by DEPLOY_START_ATTEMPTS (start_attempts, reset once it runs): then it stops, volume kept.
+ */
+async function reopenVolume(row: DeploymentRow, node: string, now: number): Promise<ReportResult> {
+  const attempts = (row.start_attempts ?? 0) + 1;
+  if (attempts >= getEnv().DEPLOY_START_ATTEMPTS) {
+    const reason = `its node restarted ${attempts} times before the encrypted volume was reopened; its volume stays there — start it again later`;
+    await endDeployment(row, "stopped", reason, { acked: true, level: "warn", now });
+    return { ok: true, status: "stopped" };
+  }
+  const what = "node restarted; reopening the encrypted volume";
+  const r = await getD1()
+    .prepare(
+      "UPDATE deployments SET status = 'assigned', status_reason = ?, assigned_at = ?, endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, " +
+        "last_billed_at = NULL, last_probe_at = NULL, probe_fail = 0, start_attempts = ?, volume_node = node WHERE id = ? AND status = ? AND node = ?",
+    )
+    .bind(what, now, attempts, row.id, row.status, node)
+    .run();
+  if ((r.meta?.changes ?? 0) > 0) await addEvent(row.id, "warn", what, now);
+  return { ok: true, status: "assigned" };
+}
 
 /** A node reports what happened to a deployment it was given. */
 export async function reportDeploymentStatus(node: string, id: string, report: StatusReport, now = Date.now()): Promise<ReportResult> {
@@ -1320,7 +1360,8 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
 
   if (row.status === "stopped" || row.status === "failed") {
     if (row.stop_acked_at === null) {
-      await db.prepare("UPDATE deployments SET stop_acked_at = ?, purge_pending = 0 WHERE id = ?").bind(now, id).run();
+      // purge_pending stays 1 once confirmed: the volume is gone, and the workstation cannot be started again.
+      await db.prepare("UPDATE deployments SET stop_acked_at = ? WHERE id = ?").bind(now, id).run();
       const wiped = row.purge_pending ? " and wiped the volume" : "";
       await addEvent(id, "info", `node confirmed ${report.status}${wiped}${report.message ? `: ${report.message}` : ""}`, now);
     }
@@ -1328,8 +1369,17 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
   }
   const message = report.message ?? "";
   if (report.logs) await db.prepare("UPDATE deployments SET last_logs = ? WHERE id = ?").bind(report.logs, id).run();
+  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && row.workstation && (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.encrypted) {
+    return reopenVolume(row, node, now);
+  }
   const gpuRefusal = report.status === "failed" && row.kind === "container" && GPU_REFUSAL.test(message);
   const cannotServe = report.status === "failed" && row.status === "assigned" && message.startsWith(NODE_CANNOT_SERVE);
+  if ((gpuRefusal || cannotServe) && row.volume_node) {
+    // Pinned to this node (its volume is here): not re-queued elsewhere. The node cleaned up and keeps the volume.
+    const why = gpuRefusal ? "not enough free GPUs" : message.slice(NODE_CANNOT_SERVE.length).trim();
+    await endDeployment(row, "stopped", `its node could not start it (${why}); its volume stays there — start it again later`.slice(0, 300), { acked: true, level: "warn", now });
+    return { ok: true, status: "stopped" };
+  }
   if (gpuRefusal || cannotServe) {
     // Our placement was wrong for this node (GPUs held elsewhere, or the node cannot serve at all):
     // queue it again for another node, not failed. assign() skips this node for it.

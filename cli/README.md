@@ -1,6 +1,7 @@
 # cloudana (CLI)
 
-Deploy a folder as a static site on the Cloudana network, then list, inspect and stop deployments.
+Deploy a folder as a static site on the Cloudana network, then list, inspect and stop deployments, and start a
+stopped workstation or machine again.
 
 ```sh
 cd cli && npm install && npm run build      # → dist/cli.js (node ≥ 20, no runtime dependencies)
@@ -9,6 +10,7 @@ node dist/cli.js deploy ./dist --name my-site
 node dist/cli.js list
 node dist/cli.js get <id>
 node dist/cli.js stop <id>
+node dist/cli.js start <id>                  # a stopped workstation or machine, again on its node (first hour held)
 node dist/cli.js ssh <id>                    # SSH to a relayed workstation (Node ≥ 22; runs your ssh)
 ```
 

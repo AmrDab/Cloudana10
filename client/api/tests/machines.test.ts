@@ -17,7 +17,8 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
-import { creditUcld } from "../src/services/balance.service.js";
+import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
+import { runDutiesCron } from "../src/services/deployment-duties.service.js";
 import { imageAllowed, requiredCapabilities } from "../src/services/deployment-spec.js";
 import { MACHINE_IMAGE, WORKSTATION_TEMPLATES } from "../src/services/template-workstations.js";
 import { sealV2, volumeKeyAad } from "../src/lib/sealed.js";
@@ -249,6 +250,215 @@ describe("placement", () => {
     const start = (await beat((await node(["matmul", "container"], fleet)).n)).find((d) => d.id === id)!;
     expect(start.action).toBe("start");
     expect(start.volumeKey).toBeUndefined();
+  });
+});
+
+// ── Resume and node reboot recovery (docs/WORKSTATIONS.md §11.4) ─────────────────────────────────────────────────
+const report = (n: PrivateKeyAccount, id: string, body: Record<string, unknown>) => signed(n, `/v1/nodes/deployments/${id}/status`, body);
+const startAgain = (jwt: string, id: string) => authed(jwt, "POST", `/v1/deployments/${id}/start`);
+const detail = async (jwt: string, id: string) => (await (await authed(jwt, "GET", `/v1/deployments/${id}`)).json()) as Record<string, any>;
+const messages = async (jwt: string, id: string) => ((await detail(jwt, id)).events as { message: string }[]).map((e) => e.message);
+const sql = (q: string, ...args: unknown[]) => getD1().prepare(q).bind(...args).run();
+
+/** A machine that ran on a fresh node and was stopped by its owner; the node confirmed the stop. */
+async function stoppedMachine(spec = MACHINE()) {
+  const fleet = await verifiedFleet(op);
+  const bob = await user();
+  const { n } = await node(MACHINE_NODE, fleet);
+  const id = await createId(bob.jwt, spec);
+  const start = (await beat(n)).find((d) => d.id === id)!;
+  expect((await report(n, id, { status: "running" })).status).toBe(200);
+  expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${id}`)).status).toBe(200);
+  expect((await beat(n)).map((d) => [d.id, d.action])).toEqual([[id, "stop"]]);
+  expect((await report(n, id, { status: "stopped" })).status).toBe(200);
+  return { id, n, bob, fleet, key: start.volumeKey!, price: (await row(id))!.price_ucld_per_hour as number };
+}
+
+describe("start again (resume)", () => {
+  it("starts a stopped machine on the same node with the same sealed key; holds the first hour; resets the run", async () => {
+    const { id, n, bob, key, price } = await stoppedMachine();
+    const stopped = await row(id);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBe(stopped!.stopped_at + 86_400_000);
+    const before = await getBalanceUcld(bob.addr);
+
+    const res = await startAgain(bob.jwt, id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "success", deploymentStatus: "assigned" });
+    expect(await getBalanceUcld(bob.addr)).toEqual({ balanceUcld: before.balanceUcld - price, heldUcld: before.heldUcld + price });
+    expect(await row(id)).toMatchObject({
+      status: "assigned", node: n.address.toLowerCase(), volume_node: n.address.toLowerCase(), held_ucld: price,
+      started_at: null, stopped_at: null, stop_acked_at: null, last_billed_at: null, start_attempts: 0, status_reason: null,
+    });
+    expect((await messages(bob.jwt, id))[0]).toBe(`started again by the owner on node ${n.address.toLowerCase()}; first hour held`);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBeNull();
+
+    // The heartbeat sends the start with the key stored for (id, node): the agent reopens the same volume.
+    const again = (await beat(n)).find((d) => d.id === id)!;
+    expect(again).toMatchObject({ action: "start", relayed: true, volumeKey: key });
+    expect((await report(n, id, { status: "running" })).status).toBe(200);
+    expect(await row(id)).toMatchObject({ status: "running", start_attempts: 0 });
+    expect((await row(id))!.started_at).toEqual(expect.any(Number));
+
+    // A deployments-scoped API key may start it too; a read-only one may not.
+    expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${id}`)).status).toBe(200);
+    await beat(n);
+    await report(n, id, { status: "stopped" });
+    const keyOf = async (scopes: string[]) => (await (await authed(bob.jwt, "POST", "/v1/keys", { name: scopes.join("-"), scopes })).json()).key.token as string;
+    expect((await startAgain(await keyOf(["read"]), id)).status).toBe(403);
+    expect((await startAgain(await keyOf(["deployments"]), id)).status).toBe(200);
+    expect((await row(id))!.status).toBe("assigned");
+  });
+
+  it("starts a failed machine whose volume is kept", async () => {
+    const fleet = await verifiedFleet(op);
+    const bob = await user();
+    const { n } = await node(MACHINE_NODE, fleet);
+    const id = await createId(bob.jwt, MACHINE());
+    await beat(n);
+    expect((await report(n, id, { status: "failed", message: "container exited" })).status).toBe(200);
+    expect(await row(id)).toMatchObject({ status: "failed", stop_acked_at: expect.any(Number) });
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    expect(await row(id)).toMatchObject({ status: "assigned", node: n.address.toLowerCase() });
+  });
+
+  it("refuses what cannot be started again, with a reason, and holds nothing", async () => {
+    const refused = async (jwt: string, id: string, status: number, re: RegExp) => {
+      const res = await startAgain(jwt, id);
+      expect(res.status, String(re)).toBe(status);
+      expect((await res.json()).error.message).toMatch(re);
+    };
+    const { id, n, bob } = await stoppedMachine();
+    const balance = await getBalanceUcld(bob.addr);
+    await refused((await user(0)).jwt, id, 404, /not found/);
+
+    // The node has not confirmed the stop yet (a late "stopped" report would end the new run).
+    await sql("UPDATE deployments SET stop_acked_at = NULL WHERE id = ?", id);
+    await refused(bob.jwt, id, 409, /has not confirmed the stop/);
+    await sql("UPDATE deployments SET stop_acked_at = 1 WHERE id = ?", id);
+    // The keep period is over.
+    await sql("UPDATE deployments SET stopped_at = stopped_at - ? WHERE id = ?", 86_400_000 + 1, id);
+    await refused(bob.jwt, id, 409, /volume no longer kept/);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBeNull();
+    await sql("UPDATE deployments SET stopped_at = ? WHERE id = ?", Date.now(), id);
+    // The node left the network, or is suspended.
+    await sql("UPDATE nodes SET payout = NULL WHERE address = ?", n.address.toLowerCase());
+    await refused(bob.jwt, id, 409, /its node left the network/);
+    await sql("UPDATE nodes SET payout = ?, state = 'suspended' WHERE address = ?", op.addr, n.address.toLowerCase());
+    await refused(bob.jwt, id, 409, /its node is suspended/);
+    await sql("UPDATE nodes SET state = 'active' WHERE address = ?", n.address.toLowerCase());
+    // The owner's account is suspended.
+    await sql("INSERT INTO account_suspensions (address, suspended_at, reason) VALUES (?, ?, 'test')", bob.addr, Date.now());
+    await refused(bob.jwt, id, 403, /suspended/);
+    await sql("DELETE FROM account_suspensions WHERE address = ?", bob.addr);
+    // Not enough credits for the first hour: 422 as at create.
+    await sql("UPDATE balances SET balance_ucld = 0 WHERE address = ?", bob.addr);
+    await refused(bob.jwt, id, 422, /Insufficient credits: the first hour costs/);
+    await sql("UPDATE balances SET balance_ucld = ? WHERE address = ?", balance.balanceUcld, bob.addr);
+    expect(await getBalanceUcld(bob.addr)).toEqual(balance);
+    expect((await row(id))!.status).toBe("stopped");
+
+    // Purged: the flag stays once the node confirms the wipe, and it cannot be started again.
+    expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${id}?purge=1`)).status).toBe(200);
+    expect((await beat(n)).map((d) => [d.id, d.action])).toEqual([[id, "purge"]]);
+    await report(n, id, { status: "stopped" });
+    expect(await row(id)).toMatchObject({ purge_pending: 1, stop_acked_at: expect.any(Number) });
+    expect(await beat(n)).toEqual([]);
+    await refused(bob.jwt, id, 409, /purged/);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBeNull();
+
+    // Running; keepDays 0; never reached a node; not a workstation.
+    const live = await createId(bob.jwt, MACHINE());
+    await beat(n);
+    await refused(bob.jwt, live, 409, /it is assigned/);
+    const zero = await stoppedMachine(MACHINE({ volume: { sizeGb: 10, keepDays: 0 } }));
+    await refused(zero.bob.jwt, zero.id, 409, /keepDays 0/);
+    expect((await detail(zero.bob.jwt, zero.id)).deployment.resumableUntil).toBeNull();
+    const queued = await createId(bob.jwt, MACHINE());
+    expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${queued}`)).status).toBe(200);
+    await refused(bob.jwt, queued, 409, /never reached a node/);
+    const site = await authed(bob.jwt, "POST", "/v1/deployments", { name: "c", kind: "container", spec: { image: "nginx:alpine", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024 } });
+    await refused(bob.jwt, (await site.json()).id, 400, /only a workstation or machine/);
+  });
+
+  it("is never moved to another node: a dead node, a start timeout or a refusal stop it, volume kept, hold released", async () => {
+    const { id, n, bob, fleet } = await stoppedMachine();
+    const other = await node(MACHINE_NODE, fleet); // online, would fit
+    const idle = await getBalanceUcld(bob.addr);
+    const stoppedAgain = async (re: RegExp) => {
+      expect(await row(id)).toMatchObject({ status: "stopped", node: n.address.toLowerCase(), held_ucld: 0 });
+      expect((await row(id))!.status_reason).toMatch(re);
+      expect(await getBalanceUcld(bob.addr)).toEqual(idle);
+      expect((await beat(other.n)).map((d) => d.id)).not.toContain(id);
+    };
+
+    // Its node went offline.
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    await sql("UPDATE nodes SET last_seen = 0 WHERE address = ?", n.address.toLowerCase());
+    expect((await runDutiesCron()).requeued).toBeGreaterThanOrEqual(1);
+    await stoppedAgain(/^node went offline; its volume stays on that node — start it again later$/);
+    expect((await row(id))!.stop_acked_at).toBeNull(); // the node is owed a stop should it come back
+    expect((await beat(n)).map((d) => [d.id, d.action])).toEqual([[id, "stop"]]);
+    await report(n, id, { status: "stopped" });
+
+    // Its node did not start it within the start timeout.
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    await beat(n);
+    await sql("UPDATE deployments SET assigned_at = assigned_at - ? WHERE id = ?", 2 * 3_600_000, id);
+    expect((await runDutiesCron()).stuck).toBe(1);
+    await stoppedAgain(/^its node did not start it within 60 min; its volume stays on that node/);
+    await beat(n);
+    await report(n, id, { status: "stopped" });
+
+    // Its node reports it cannot serve it.
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    await beat(n);
+    const res = await report(n, id, { status: "failed", message: "node cannot serve: hardening check failed: egress rules missing" });
+    expect(await res.json()).toEqual({ status: "success", deploymentStatus: "stopped" });
+    await stoppedAgain(/^its node could not start it \(hardening check failed: egress rules missing\); its volume stays there/);
+    expect((await row(id))!.stop_acked_at).toEqual(expect.any(Number));
+  });
+});
+
+describe("node reboot", () => {
+  it("'volume locked:' sends a running machine back to assigned on its node, which re-sends the start with the key", async () => {
+    const fleet = await verifiedFleet(op);
+    const bob = await user();
+    const { n } = await node(MACHINE_NODE, fleet);
+    const id = await createId(bob.jwt, MACHINE());
+    const key = (await beat(n)).find((d) => d.id === id)!.volumeKey;
+    await report(n, id, { status: "running" });
+    const held = (await row(id))!.held_ucld;
+
+    const res = await report(n, id, { status: "failed", message: "volume locked: node restarted" });
+    expect(await res.json()).toEqual({ status: "success", deploymentStatus: "assigned" });
+    expect(await row(id)).toMatchObject({
+      status: "assigned", node: n.address.toLowerCase(), volume_node: n.address.toLowerCase(), start_attempts: 1,
+      last_billed_at: null, held_ucld: held, status_reason: "node restarted; reopening the encrypted volume",
+    });
+    expect((await messages(bob.jwt, id))[0]).toBe("node restarted; reopening the encrypted volume");
+    expect((await beat(n)).find((d) => d.id === id)).toMatchObject({ action: "start", volumeKey: key });
+    await report(n, id, { status: "running" });
+    expect(await row(id)).toMatchObject({ status: "running", start_attempts: 0 });
+
+    // Restarts that never get as far as running are bounded by DEPLOY_START_ATTEMPTS (3): then it stops, volume kept.
+    await report(n, id, { status: "failed", message: "volume locked: node restarted" });
+    await report(n, id, { status: "failed", message: "volume locked: node restarted" });
+    expect(await row(id)).toMatchObject({ status: "assigned", start_attempts: 2 });
+    const last = await report(n, id, { status: "failed", message: "volume locked: node restarted" });
+    expect(await last.json()).toEqual({ status: "success", deploymentStatus: "stopped" });
+    expect(await row(id)).toMatchObject({ status: "stopped", held_ucld: 0, stop_acked_at: expect.any(Number) });
+    expect((await row(id))!.status_reason).toMatch(/restarted 3 times before the encrypted volume was reopened/);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toEqual(expect.any(Number));
+  });
+
+  it("a workstation without an encrypted volume that reports 'volume locked:' just fails", async () => {
+    const fleet = await verifiedFleet(op);
+    const bob = await user();
+    const { n } = await node(["matmul", "container"], fleet);
+    const id = await createId(bob.jwt, { ...MACHINE(), image: "codercom/code-server:latest", ports: [{ container: 8080 }], access: { web: { port: 8080 } }, volume: { sizeGb: 5, keepDays: 1 } });
+    await beat(n);
+    await report(n, id, { status: "failed", message: "volume locked: node restarted" });
+    expect(await row(id)).toMatchObject({ status: "failed", volume_node: null });
   });
 });
 

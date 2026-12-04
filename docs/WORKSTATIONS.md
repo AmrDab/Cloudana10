@@ -58,7 +58,8 @@ proof. Minimum 50 µCLD/h as before.
   ssh publicKey must be `ssh-ed25519|ssh-rsa|ecdsa-sha2-… <base64> [comment]`).
 - `PATCH /deployments/{id}` `{ maxHours? }` (extend), only while running/assigned.
 - `GET /deployments/{id}` adds `connect: { web?: string (full URL incl. token path if the template uses one), ssh?: string ("ssh -p <port> user@host") }`,
-  `hoursUsed`, `hoursLeft`, `gpu: {count, names[]}` once assigned.
+  `hoursUsed`, `hoursLeft`, `gpu: {count, names[]}` once assigned, and `resumableUntil` (§11.4).
+- `POST /deployments/{id}/start`: start a stopped one again on the node that keeps its volume (§11.4).
 - `GET /network` adds `gpusOnline` (sum over online nodes) and `workstationsRunning`.
 - Node heartbeat `start` for workstations carries the spec; the agent reports `endpoint` (web) and `sshEndpoint`
   (`host:port`) on `POST /nodes/deployments/{id}/status` (new optional field `sshEndpoint`).
@@ -229,7 +230,7 @@ under gVisor, Docker volumes have no encryption of their own, and the agent's te
    the deployment (`sealV2`, aad `volumeKeyAad(id)` = `cloudana-volume-key:<id>`, so it can never be opened as env, nor
    env as a key), stores only the sealed payload (`deployment_volume_keys`, one per deployment per node) and carries it
    on every start to that node (`volumeKey`). The plaintext is not stored. A re-queued machine starts a new volume, with
-   a new key, on its new node. (The API keeps its own copy of the v2 seal in `client/api/src/lib/sealed.ts` because
+   a new key, on its new node; a resumed one never moves (§11.4). (The API keeps its own copy of the v2 seal in `client/api/src/lib/sealed.ts` because
    `shared/sealed.ts` resolves its crypto from the repo root; one golden payload is checked by both sides.)
 4. The agent opens the key with its node key under that aad, hands it to cryptsetup **on stdin** (never argv, never a
    file) and keeps no copy. First use: sparse file `cld-<id>.img.new` of the volume's size → `cryptsetup luksFormat`
@@ -249,10 +250,25 @@ node's disk, so the provider can also open a key the API sends. The file is spar
 visible.
 
 ### 11.4 Known limitations
-- **Node reboot → the machine fails.** After a reboot the volume is closed and the agent holds no key (none is ever
-  written on the node), so the machine fails rather than starting on an unencrypted disk. Reopening it needs the API to
-  resend the key on resume; not built. Volumes are not reopened after a stop either (there is no resume), so `keepDays`
-  only delays the erase.
+- **Resume: on the same node, within `keepDays`** (2026-12-04). `POST /v1/deployments/{id}/start` (console "Start
+  again", `cloudana start <id>`) starts a stopped machine or workstation (or a failed one) again on the node that keeps
+  its volume, while `now < stopped_at + volume.keepDays` (`resumableUntil` on GET; keepDays 0 or a purge: never). The
+  stop must be confirmed by the node and the node still bound and not suspended. The first hour is held as at create.
+  The start carries the sealed key stored for (id, node), so the agent reopens the same volume; a kept volume leaves
+  the agent's kept list before it is used, and a failed start (a wrong key) leaves it untouched. Such a deployment is
+  pinned (`deployments.volume_node`): no re-queue moves it to another node — a dead node, a start timeout or a refusal
+  sends it back to stopped ("start it again later"), the hold settled as for a stop. Agents 1.12–1.13 resume correctly
+  too (they always opened an existing image with its key).
+- **Node reboot: the volume is reopened** (agent ≥ 1.14.0). After a reboot the volume is closed and the node holds no
+  key, so at boot the agent removes the machine's container (never run on the empty mount point), keeps the file (at
+  least a day) and reports `failed` "volume locked: node restarted". The API puts it back to `assigned` on the same
+  node, pinned (billing paused, the hour's hold kept), and the next heartbeat re-sends the start with the key. After
+  DEPLOY_START_ATTEMPTS such restarts without running in between it stops, volume kept. Agents < 1.14.0 report a plain
+  failure instead; the owner can then start it again.
+- **Not covered:** a node that never comes back (or leaves the network, or loses its disk) takes the volume with it:
+  there is no copy elsewhere. The key is only ever sent again to the same node, so a machine is never moved with its
+  data; a re-queue of a machine that was never started again (e.g. its first node went offline) still starts it on an
+  empty volume elsewhere. If the node lost the volume file, a resumed start makes a new, empty volume.
 - **The root filesystem is not encrypted.** Only the volume (`/root`) is; installed packages, `/tmp` and `/etc` are the
   container's writable layer on the provider's disk.
 - **The API sees each key once, at creation.** It makes the key, seals it to the node and keeps only the sealed copy;

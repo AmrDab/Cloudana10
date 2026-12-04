@@ -166,7 +166,8 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE deployments ADD COLUMN ssh_endpoint TEXT",
   // Workstation web token the node could not put in the URL (code-server password); owner-only.
   "ALTER TABLE deployments ADD COLUMN web_token TEXT",
-  // 1 = the owner asked to delete the workstation's volume too: the node gets action "purge" until it confirms.
+  // 1 = the owner asked to delete the workstation's volume too: the node gets action "purge" until it confirms
+  // (stop_acked_at). It stays 1 after: the volume is gone, so the workstation cannot be started again.
   "ALTER TABLE deployments ADD COLUMN purge_pending INTEGER NOT NULL DEFAULT 0",
   // Settlement v2: the treasury is posted as an amount, not a leaf; settled_at feeds /network lastSettledEpochAt.
   "ALTER TABLE epochs ADD COLUMN treasury_ucld INTEGER",
@@ -239,6 +240,10 @@ const BALANCE_COLUMNS = [
   // Provider dashboard: the node's last usage report (load, memory, disk, per-deployment CPU/memory; heartbeat `usage`).
   "ALTER TABLE nodes ADD COLUMN usage_json TEXT",
   "ALTER TABLE nodes ADD COLUMN usage_at INTEGER",
+  // Resume (docs/WORKSTATIONS.md §11.4): the node that holds a workstation's volume, set when it is started again there
+  // (the owner's POST /deployments/{id}/start, or reopening an encrypted volume after the node restarted). While set,
+  // no re-queue moves it to another node: if it cannot start on this one it goes back to stopped.
+  "ALTER TABLE deployments ADD COLUMN volume_node TEXT",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`

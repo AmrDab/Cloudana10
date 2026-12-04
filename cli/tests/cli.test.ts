@@ -32,6 +32,8 @@ beforeAll(async () => {
       }
       if (req.method === "GET" && req.url === "/v1/deployments") return json(200, { status: "success", deployments: [{ id: "dep-1", name: "site", kind: "static", status: "running", url: "https://dep-1.cloudana.run" }] });
       if (req.method === "DELETE" && req.url === "/v1/deployments/dep-1") return json(200, { status: "success", id: "dep-1", deploymentStatus: "stopped" });
+      if (req.method === "POST" && req.url === "/v1/deployments/ws-1/start") return json(200, { status: "success", deploymentStatus: "assigned" });
+      if (req.method === "POST" && req.url === "/v1/deployments/ws-2/start") return json(409, { status: "error", error: { code: "conflict", message: "volume no longer kept: its node keeps it 1 day after the stop" } });
       if (req.method === "GET" && req.url === "/v1/deployments/nope") return json(404, { status: "error", error: { code: "not_found", message: "deployment not found" } });
       json(500, { status: "error", error: { code: "internal", message: "unexpected" } });
     });
@@ -71,6 +73,17 @@ describe("cloudana", () => {
     expect(t.out.at(-1)).toBe("stopped dep-1");
     expect(await run(["get", "nope"], t.io)).toBe(1);
     expect(t.err.at(-1)).toBe("not_found: deployment not found");
+  });
+
+  it("start: a stopped workstation again (POST …/start), the API's refusal as exit code 1, usage without an id", async () => {
+    const t = io();
+    expect(await run(["start", "ws-1"], t.io)).toBe(0);
+    expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/v1/deployments/ws-1/start", auth: `Bearer ${KEY}`, body: undefined });
+    expect(t.out.at(-1)).toBe("starting ws-1 again on its node (first hour held)");
+    expect(await run(["start", "ws-2"], t.io)).toBe(1);
+    expect(t.err.at(-1)).toBe("conflict: volume no longer kept: its node keeps it 1 day after the stop");
+    expect(await run(["start"], t.io)).toBe(2);
+    expect(t.err.at(-2)).toBe("start needs an id");
   });
 
   it("usage and a missing key", async () => {

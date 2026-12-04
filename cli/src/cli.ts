@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * cloudana — deploy a folder as a static site on the Cloudana network, list, inspect and stop deployments.
+ * cloudana — deploy a folder as a static site on the Cloudana network, list, inspect and stop deployments, start a
+ * stopped workstation again.
  *
  *   cloudana login --key cld_sk_…  [--api https://api.cloudana.io]
  *   cloudana deploy ./dist [--name my-site] [--no-wait]
  *   cloudana list
  *   cloudana get <id>
  *   cloudana stop <id>
+ *   cloudana start <id>                          (a stopped workstation or machine, on its node, with its kept volume)
  *   cloudana ssh <id> [-l user] [--print] [-- ssh options]
  *   cloudana ssh --proxy <id>.cloudana.run       (ssh's ProxyCommand: stdin/stdout ↔ the workstation's sshd)
  *
@@ -42,6 +44,8 @@ const USAGE = `usage: cloudana <command>
   list                                     your deployments
   get <id>                                 one deployment and its latest events
   stop <id>                                stop and remove a deployment
+  start <id>                               start a stopped workstation or machine again on its node, with its kept
+                                           volume (holds the first hour)
   ssh <id> [-l <user>] [--print] [-- <ssh options>]
                                            SSH to a workstation through the relay (runs ssh with this CLI as ProxyCommand;
                                            --print shows that command instead)
@@ -70,7 +74,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     io.log(`saved to ${file}`);
     return 0;
   }
-  if (!cmd || !["deploy", "list", "get", "stop", "ssh"].includes(cmd)) return usage(io);
+  if (!cmd || !["deploy", "list", "get", "stop", "start", "ssh"].includes(cmd)) return usage(io);
 
   const { api, apiKey, sitesDomain } = await resolve(env);
   if (!apiKey) {
@@ -100,6 +104,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
         if (!arg) return usage(io, "stop needs an id");
         await c.stop(arg);
         io.log(`stopped ${arg}`);
+        return 0;
+      case "start":
+        if (!arg) return usage(io, "start needs an id");
+        await c.start(arg);
+        io.log(`starting ${arg} again on its node (first hour held)`);
         return 0;
       case "ssh":
         if (!arg) return usage(io, "ssh needs a workstation id");

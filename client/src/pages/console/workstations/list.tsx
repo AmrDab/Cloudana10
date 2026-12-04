@@ -1,9 +1,9 @@
-// Your workstations — table (cards under 640 px) with an expandable detail: hours, GPUs, Connect, Extend, Stop, events.
+// Your workstations — table (cards under 640 px) with an expandable detail: hours, GPUs, Connect, Extend, Stop, Start again, events.
 import { GPU_TIER_LABEL, perHour, tierOf, ucldToUsd, usd, usePrices } from "@/lib/prices";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, ChevronDown, ExternalLink, Loader2, MonitorPlay, Plus, Square, Terminal, Wallet, X } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, Loader2, MonitorPlay, Play, Plus, Square, Terminal, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/cld";
 import {
@@ -11,10 +11,10 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import {
-  btn, Bone, Empty, Hash, MonoLabel, Panel, PanelHeader, Pill, RelTime, Unavailable, Updated, freshRow, useCopy, useDelayed, useFreshIds, useNow,
+  absTime, btn, Bone, Empty, Hash, MonoLabel, Panel, PanelHeader, Pill, RelTime, Unavailable, Updated, freshRow, useCopy, useDelayed, useFreshIds, useNow,
 } from "@/components/console/primitives";
 import {
-  extendWorkstation, isTerminal, isUnavailable, useSession, useWorkstation, useWorkstations, type Workstation, type WorkstationDetail,
+  extendWorkstation, isTerminal, isUnavailable, startWorkstationAgain, useSession, useWorkstation, useWorkstations, type Workstation, type WorkstationDetail,
 } from "@/components/console/data";
 import { errText, signInWithToast } from "@/components/console/actions";
 import { DeployChip } from "@/pages/console/deploy/deployments";
@@ -310,6 +310,12 @@ function Detail({ w }: { w: Workstation }) {
               <StopButton w={w} />
             </>
           )}
+          {isTerminal(w.status) && w.resumableUntil != null && (
+            <>
+              <div className="mt-2 border-t border-line pt-3"><MonoLabel>Start again</MonoLabel></div>
+              <StartAgainButton w={w} until={w.resumableUntil} />
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -388,6 +394,52 @@ function StopButton({ w }: { w: Workstation }) {
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/** A stopped one whose volume its node still keeps: start it again there (POST /deployments/{id}/start). */
+function StartAgainButton({ w, until }: { w: Workstation; until: number }) {
+  const qc = useQueryClient();
+  const { usdPerCld } = usePrices();
+  const [busy, setBusy] = useState(false);
+  async function start() {
+    setBusy(true);
+    try {
+      await startWorkstationAgain(w.id);
+      toast.success("Starting again", { description: `${w.name} · on the same node, with its volume` });
+      qc.invalidateQueries({ queryKey: ["cld", "deployments"] });
+      qc.invalidateQueries({ queryKey: ["cld", "deployment", w.id] });
+    } catch (e) {
+      toast.error("Couldn't start it", { description: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const noun = isMachine(w) ? "machine" : "workstation";
+  return (
+    <>
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <button type="button" className={btn.primary} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" /> : <Play />} Start again
+          </button>
+        </AlertDialogTrigger>
+        <AlertDialogContent className="border-line-2 bg-panel">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-head text-text">Start {w.name} again?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The {noun} starts on the same node, with its volume as you left it. The first hour ({usd(ucldToUsd(w.priceUcldPerHour, usdPerCld))}) is
+              held now, as for a new {noun}; billing is hourly from when it runs. If that node cannot start it, it stops again and the hold is released.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className={btn.ghost}>Cancel</AlertDialogCancel>
+            <AlertDialogAction className={btn.primary} onClick={start}>Start {noun}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <p className="text-[12px] leading-4 text-faint">Volume kept until {absTime(until)}</p>
+    </>
   );
 }
 

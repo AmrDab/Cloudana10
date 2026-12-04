@@ -77,7 +77,7 @@ export interface DeploymentRow {
   relayed: number;
   /** Workstation web token the node could not put in the URL (owner-only, detail view only). */
   web_token: string | null;
-  /** 1 = the node owes a "purge" (container + volume) instead of a plain stop. */
+  /** 1 = the owner asked to purge the volume: the node owes a "purge" until stop_acked_at; stays 1 (never started again). */
   purge_pending: number;
   /** Static sites: the file the probe fetches and the sha256 hex it must serve (db/migrations-hosting.ts). Endpoint replicas: the health path (no hash). */
   probe_path: string | null;
@@ -94,6 +94,11 @@ export interface DeploymentRow {
   /** Start timeouts so far: assigned, start sent, never reported (deployment-duties G4). */
   start_attempts: number | null;
   seal_timeouts: number | null;
+  /**
+   * A workstation started again on the node that holds its volume (owner resume, or reopening an encrypted volume after
+   * that node restarted): no re-queue moves it elsewhere; if it cannot start there it goes back to stopped.
+   */
+  volume_node: string | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -130,6 +135,8 @@ export interface WorkstationView {
   connect: { web?: string; ssh?: string; webToken?: string };
   /** Once assigned: the requested count and the node's matching GPU names. */
   gpu: { count: number; names: string[] } | null;
+  /** Ended with its volume kept on its node: until when POST /deployments/{id}/start may start it again there. */
+  resumableUntil: number | null;
 }
 
 /** One replica of an endpoint, as shown under its parent. */
@@ -221,7 +228,25 @@ function workstationView(r: DeploymentRow, spec: WorkstationSpec, nodeGpus: Gpu[
         }
       : {},
     gpu: r.node && nodeGpus ? { count, names: eligibleGpus(nodeGpus, spec.gpu ?? { count }).slice(0, count).map((g) => g.name) } : null,
+    resumableUntil: volumeKeptUntil(r, now),
   };
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Until when the node keeps an ended workstation's volume, i.e. it may be started again there: stopped_at +
+ * spec.volume.keepDays (the agent counts from when it closed the volume, a little later). Null when there is none:
+ * not a workstation, not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
+ */
+export function volumeKeptUntil(
+  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "spec_json">,
+  now = Date.now(),
+): number | null {
+  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null) return null;
+  const keepDays = (JSON.parse(r.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
+  const until = r.stopped_at + keepDays * DAY_MS;
+  return until > now ? until : null;
 }
 
 /**
@@ -780,6 +805,55 @@ export async function stopDeployment(owner: string, id: string, purge = false): 
       .run();
     if ((r.meta?.changes ?? 0) > 0) await addEvent(id, "info", "volume purge requested");
   }
+  return { ok: true };
+}
+
+export type StartResult =
+  | { ok: true }
+  | { ok: false; code: "not_found" | "conflict" | "validation_failed" | "unprocessable" | "forbidden"; message: string };
+
+/**
+ * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped workstation (or a failed one whose volume is still kept) starts
+ * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
+ * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
+ * sends `start` with the spec and, for an encrypted volume, the sealed key stored for (id, node): the same key, so the
+ * agent reopens the same volume. The node must have confirmed the stop (its volume is closed and kept, and a late
+ * "stopped" report cannot end the new run).
+ */
+export async function startAgain(owner: string, id: string, now = Date.now()): Promise<StartResult> {
+  const row = await getOwnedRow(owner, id);
+  if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
+  if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
+  const suspension = await accountSuspension(row.owner);
+  if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
+  if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
+  if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
+  if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
+  const keepDays = (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
+  if (keepDays <= 0) return { ok: false, code: "conflict", message: "its volume was not kept (keepDays 0): deploy a new one" };
+  if (volumeKeptUntil(row, now) === null) {
+    return { ok: false, code: "conflict", message: `volume no longer kept: its node keeps it ${keepDays} ${keepDays === 1 ? "day" : "days"} after the stop` };
+  }
+  if (row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
+  const node = await getNode(row.node);
+  if (!node?.payout) return { ok: false, code: "conflict", message: "its node left the network: the volume went with it" };
+  if (node.state === "suspended") return { ok: false, code: "conflict", message: "its node is suspended: it starts nothing until Cloudana lifts that" };
+  const price = row.price_ucld_per_hour;
+  if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
+  const r = await getD1()
+    .prepare(
+      "UPDATE deployments SET status = 'assigned', status_reason = NULL, assigned_at = ?, started_at = NULL, stopped_at = NULL, stop_acked_at = NULL, " +
+        "endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, probe_fail = 0, " +
+        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node " +
+        "WHERE id = ? AND status = ? AND node = ? AND purge_pending = 0 AND held_ucld = 0 AND stop_acked_at IS NOT NULL",
+    )
+    .bind(now, price, id, row.status, row.node)
+    .run();
+  if ((r.meta?.changes ?? 0) === 0) {
+    await release(row.owner, price);
+    return { ok: false, code: "conflict", message: "deployment changed while starting — retry" };
+  }
+  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held`, now);
   return { ok: true };
 }
 

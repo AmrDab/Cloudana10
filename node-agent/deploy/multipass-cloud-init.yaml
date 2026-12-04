@@ -29,7 +29,7 @@ write_files:
         -v /var/lib/docker:/var/lib/docker:ro,rslave \
         -v /var/lib/cloudana/volumes:/var/lib/cloudana/volumes:rshared \
         -v cloudana-key:/app/dist/node-agent/.data \
-        ghcr.io/amrdab/cloudana-node-agent:1.13.0
+        ghcr.io/amrdab/cloudana-node-agent:1.14.0
       ExecStop=/usr/bin/docker stop cloudana-node
       [Install]
       WantedBy=multi-user.target
@@ -53,7 +53,7 @@ runcmd:
   - DEBIAN_FRONTEND=noninteractive apt-get install -yq docker-ce docker-ce-cli containerd.io runsc
   - runsc install
   - systemctl restart docker
-  - docker pull ghcr.io/amrdab/cloudana-node-agent:1.13.0
+  - docker pull ghcr.io/amrdab/cloudana-node-agent:1.14.0
   - docker pull ghcr.io/amrdab/cloudana-machine:1.0.0
   - systemctl daemon-reload
   - systemctl enable cloudana-node.service
