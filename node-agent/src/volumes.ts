@@ -101,6 +101,14 @@ export class EncryptedVolumes {
   }
 
   /**
+   * Whether the volume is open and mounted: `data` exists only inside the encrypted filesystem, so after a reboot (the
+   * kernel forgot the key) it is missing until the volume is opened again with its key.
+   */
+  isOpen(id: string): boolean {
+    return existsSync(this.paths(id).data);
+  }
+
+  /**
    * Open the volume (creating it on first use: format, filesystem, then an atomic rename, so an interrupted create
    * never leaves a half-made volume under the real name) and mount it. Returns the directory to bind into the
    * container. A wrong key fails in `cryptsetup open` and nothing is mounted. The container must already be gone.

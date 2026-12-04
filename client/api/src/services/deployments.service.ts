@@ -77,7 +77,7 @@ export interface DeploymentRow {
   relayed: number;
   /** Workstation web token the node could not put in the URL (owner-only, detail view only). */
   web_token: string | null;
-  /** 1 = the node owes a "purge" (container + volume) instead of a plain stop. */
+  /** 1 = the owner asked to purge the volume: the node owes a "purge" until stop_acked_at; stays 1 (never started again). */
   purge_pending: number;
   /** Static sites: the file the probe fetches and the sha256 hex it must serve (db/migrations-hosting.ts). Endpoint replicas: the health path (no hash). */
   probe_path: string | null;
@@ -94,6 +94,11 @@ export interface DeploymentRow {
   /** Start timeouts so far: assigned, start sent, never reported (deployment-duties G4). */
   start_attempts: number | null;
   seal_timeouts: number | null;
+  /**
+   * A workstation started again on the node that holds its volume (owner resume, or reopening an encrypted volume after
+   * that node restarted): no re-queue moves it elsewhere; if it cannot start there it goes back to stopped.
+   */
+  volume_node: string | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -130,6 +135,8 @@ export interface WorkstationView {
   connect: { web?: string; ssh?: string; webToken?: string };
   /** Once assigned: the requested count and the node's matching GPU names. */
   gpu: { count: number; names: string[] } | null;
+  /** Ended with its volume kept on its node: until when POST /deployments/{id}/start may start it again there. */
+  resumableUntil: number | null;
 }
 
 /** One replica of an endpoint, as shown under its parent. */
@@ -221,7 +228,25 @@ function workstationView(r: DeploymentRow, spec: WorkstationSpec, nodeGpus: Gpu[
         }
       : {},
     gpu: r.node && nodeGpus ? { count, names: eligibleGpus(nodeGpus, spec.gpu ?? { count }).slice(0, count).map((g) => g.name) } : null,
+    resumableUntil: volumeKeptUntil(r, now),
   };
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Until when the node keeps an ended workstation's volume, i.e. it may be started again there: stopped_at +
+ * spec.volume.keepDays (the agent counts from when it closed the volume, a little later). Null when there is none:
+ * not a workstation, not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
+ */
+export function volumeKeptUntil(
+  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "spec_json">,
+  now = Date.now(),
+): number | null {
+  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null) return null;
+  const keepDays = (JSON.parse(r.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
+  const until = r.stopped_at + keepDays * DAY_MS;
+  return until > now ? until : null;
 }
 
 /**
@@ -1004,7 +1029,7 @@ export async function accountSuspension(owner: string): Promise<Suspension | nul
   return r ? { suspendedAt: r.suspended_at, reason: r.reason } : null;
 }
 
-const suspendedMessage = (reason: string) => `this account is suspended: ${reason}. It cannot create deployments until Cloudana lifts the suspension.`;
+export const suspendedMessage = (reason: string) => `this account is suspended: ${reason}. It cannot create deployments until Cloudana lifts the suspension.`;
 
 /** A stop that met a concurrent change is retried once from a fresh read (adminStop re-reads the row). */
 async function adminStopRetry(id: string, reason: string): Promise<Update> {

@@ -3,10 +3,10 @@
 // Needs neither root, cryptsetup nor Docker.
 import os from "node:os";
 import path from "node:path";
-import { existsSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open, publicKeyOf, seal, sealedEnvAad, volumeKeyAad } from "../../shared/sealed.ts";
 import type { DockerOps } from "./container.ts";
-import { DeploymentManager, NODE_CANNOT_SERVE, type StatusBody } from "./deployments.ts";
+import { DeploymentManager, NODE_CANNOT_SERVE, VOLUME_LOCKED, type StatusBody } from "./deployments.ts";
 import {
   EncryptedVolumes,
   encryptedVolumesSelfCheck,
@@ -218,9 +218,10 @@ async function main() {
     const runs: string[][] = [];
     const ensured: string[] = [];
     const dockerRemovedVolumes: string[] = [];
+    const removed: string[] = [];
     const dk: DockerOps = {
       run: async (a) => (runs.push(a), ""),
-      remove: async () => {},
+      remove: async (id) => void removed.push(id),
       running: async () => true,
       volumeEnsure: async (id) => (ensured.push(id), "created"),
       volumeRemove: async (id) => (dockerRemovedVolumes.push(id), true),
@@ -259,6 +260,65 @@ async function main() {
       await m.handle({ id: "mach1", action: "stop", kind: "workstation", spec: null });
       check(last().body.status === "stopped" && !f.active.has("cld-mach1") && f.mounted.size === 0, "stop closes the volume");
       check(existsSync(vol.paths("mach1").img) && m.keptVolumes().some((v) => v.id === "mach1"), "stop keeps the encrypted file for keepDays");
+
+      // Started again (resume): the same key reopens the same volume, its files intact, and it leaves the kept list.
+      const stash = `${vol.paths("mach1").mnt}.fake-fs`; // where the fake keeps the filesystem's content while unmounted
+      writeFileSync(path.join(stash, "notes.txt"), "kept");
+      f.calls.length = 0;
+      await m.handle({ id: "mach1", action: "start", kind: "workstation", spec: machineSpec, imageAllowed: true, relayed: true, volumeKey: sealed });
+      check(last().id === "mach1" && last().body.status === "running", `resumed machine runs (${JSON.stringify(last().body)})`);
+      check(!f.calls.some((c) => c.args[0] === "luksFormat") && f.luks.get(vol.paths("mach1").img) === k1, "resume opens the existing volume: no new format, same key");
+      check(readFileSync(path.join(vol.dataDir("mach1"), "notes.txt"), "utf8") === "kept", "the files written before the stop are there");
+      check(!m.keptVolumes().some((v) => v.id === "mach1"), "a started volume is out of the kept list (housekeeping cannot erase it)");
+
+      // A wrong key on a resume fails cleanly: reported, volume untouched, kept as it was before the start.
+      await m.handle({ id: "mach1", action: "stop", kind: "workstation", spec: null });
+      const keptBefore = m.keptVolumes().find((v) => v.id === "mach1")!;
+      await m.handle({ id: "mach1", action: "start", kind: "workstation", spec: machineSpec, imageAllowed: true, relayed: true, volumeKey: seal(PUB, newVolumeKey(), volumeKeyAad("mach1")) });
+      check(last().id === "mach1" && last().body.status === "failed" && /wrong key/.test(last().body.message!), `a wrong key fails the resume (${last().body.message})`);
+      check(existsSync(vol.paths("mach1").img) && f.luks.get(vol.paths("mach1").img) === k1 && existsSync(path.join(stash, "notes.txt")), "the volume is untouched by the failed start");
+      check(JSON.stringify(m.keptVolumes().find((v) => v.id === "mach1")) === JSON.stringify(keptBefore), "kept again with the keep period it had");
+
+      // Node reboot: the volume comes back closed. The agent removes the container, keeps the file (also with keepDays 0)
+      // and reports `volume locked:`; the start the API re-sends with the key reopens it.
+      await m.handle({ id: "mach1", action: "start", kind: "workstation", spec: machineSpec, imageAllowed: true, relayed: true, volumeKey: sealed });
+      const sealed0 = seal(PUB, newVolumeKey(), volumeKeyAad("mach8"));
+      const spec0 = { ...machineSpec, volume: { sizeGb: 10, keepDays: 0, encrypted: true } };
+      await m.handle({ id: "mach8", action: "start", kind: "workstation", spec: spec0, imageAllowed: true, relayed: true, volumeKey: sealed0 });
+      check(m.knows("mach1") && m.knows("mach8") && vol.isOpen("mach1") && vol.isOpen("mach8"), "both machines run on open volumes");
+      for (const id of ["mach1", "mach8"]) {
+        const mnt = vol.paths(id).mnt; // what a reboot leaves: nothing mounted or mapped, the filesystem's content unreachable
+        renameSync(path.join(mnt, "data"), `${mnt}.fake-fs`);
+        f.mounted.delete(mnt);
+        f.active.delete(`cld-${id}`);
+      }
+      removed.length = 0;
+      reports.length = 0;
+      const rebooted = new DeploymentManager({ ...base, sandbox: true, volumes: vol });
+      await rebooted.resume();
+      for (const id of ["mach1", "mach8"]) {
+        const r = reports.find((x) => x.id === id);
+        check(r?.body.status === "failed" && r.body.message === `${VOLUME_LOCKED} node restarted`, `${id}: reported volume locked after the reboot (${JSON.stringify(r?.body)})`);
+        check(!rebooted.knows(id) && removed.includes(id), `${id}: its container is removed, never left on the empty mount point`);
+        check(existsSync(vol.paths(id).img) && !vol.isOpen(id), `${id}: the volume file stays, closed`);
+      }
+      const kept8 = rebooted.keptVolumes().find((v) => v.id === "mach8");
+      check(!!kept8 && kept8.keepUntil > Date.now() + 23 * 3_600_000, "a locked volume is kept at least a day, also with keepDays 0");
+      await rebooted.housekeep();
+      check(existsSync(vol.paths("mach1").img) && existsSync(vol.paths("mach8").img), "housekeeping leaves locked volumes alone");
+      await rebooted.handle({ id: "mach1", action: "start", kind: "workstation", spec: machineSpec, imageAllowed: true, relayed: true, volumeKey: sealed });
+      check(last().id === "mach1" && last().body.status === "running" && readFileSync(path.join(vol.dataDir("mach1"), "notes.txt"), "utf8") === "kept", "the re-sent start reopens the volume with its files");
+      check(!rebooted.keptVolumes().some((v) => v.id === "mach1"), "reopened: out of the kept list");
+      // An agent restart without a reboot finds the volume still open: the machine keeps running, nothing reported locked.
+      reports.length = 0;
+      const restarted = new DeploymentManager({ ...base, sandbox: true, volumes: vol });
+      await restarted.resume();
+      check(restarted.knows("mach1") && reports.find((x) => x.id === "mach1")?.body.status === "running", "volume still open after an agent restart: still running");
+      await restarted.handle({ id: "mach8", action: "purge", kind: "workstation", spec: null });
+      await restarted.handle({ id: "mach1", action: "stop", kind: "workstation", spec: null });
+      await rebooted.closeAll();
+      await restarted.closeAll();
+
       // Purge: erased and deleted.
       await m.handle({ id: "mach1", action: "purge", kind: "workstation", spec: null });
       check(!existsSync(vol.paths("mach1").img) && !m.keptVolumes().some((v) => v.id === "mach1"), "purge erases and deletes the volume");

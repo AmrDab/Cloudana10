@@ -6,6 +6,7 @@
  *   PATCH  /v1/deployments/:id           — workstations: extend maxHours while assigned|running
  *   PATCH  /v1/deployments/:id/secrets   — set sealedEnv while queued|assigned (containers)
  *   DELETE /v1/deployments/:id[?purge=1]  — stop now (purge: workstation volume too); the node confirms on its next heartbeat
+ *   POST   /v1/deployments/:id/start     — workstations: start a stopped one again on its node (volume kept); holds the first hour
  *   POST/GET /v1/deployments/:id/keys, DELETE …/keys/:keyId — endpoint visitor keys (docs/V4_ENDPOINTS_CONTRACT.md)
  * Another owner's deployment answers 404, the same as a missing one.
  * The GETs first re-queue the caller's deployments whose node went offline (as heartbeats do for all).
@@ -43,7 +44,7 @@ import {
   type DeploymentRow,
   type DeploymentEvent,
 } from "../../services/deployments.service.js";
-import { REPORTS_PER_DAY, reportProblem, requeueDeadNodeDeployments } from "../../services/deployment-duties.service.js";
+import { REPORTS_PER_DAY, reportProblem, requeueDeadNodeDeployments, startAgain } from "../../services/deployment-duties.service.js";
 import { log } from "../../lib/logger.js";
 import { requireInternalKey } from "./admin-epochs.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
@@ -109,6 +110,9 @@ const DeploymentSchema = z.object({
         "webToken = password for UIs whose token cannot go in the URL (GET /deployments/{id} only, never in the list)",
     }),
   gpu: z.object({ count: z.number().int(), names: z.array(z.string()) }).nullable().optional(),
+  resumableUntil: z.number().nullable().optional().openapi({
+    description: "Stopped (or failed) with its volume kept on its node: until when POST /deployments/{id}/start may start it again there (ms); null otherwise",
+  }),
   // Endpoints (docs/V4_ENDPOINTS_CONTRACT.md):
   parentId: z.string().optional().openapi({ description: "A replica: the endpoint it belongs to" }),
   replicas: z.array(ReplicaSchema).optional().openapi({ description: "Endpoints: one entry per replica; status is derived from them" }),
@@ -456,6 +460,34 @@ const deleteRoute = createRoute({
 deploymentsRouter.openapi(deleteRoute, async (c) => {
   const r = await stopDeployment(c.get("jwtPayload").sub, c.req.valid("param").id, !!c.req.valid("query").purge);
   return r.ok ? ok(c, { deploymentStatus: "stopped" as const }) : fail(c, r.code, r.message);
+});
+
+const startRoute = createRoute({
+  method: "post",
+  path: "/deployments/{id}/start",
+  tags: TAGS,
+  description:
+    "Workstations and machines: start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
+    "also a failed one whose volume is still kept). Holds the first hour as a create does (422 if short). It is never moved to " +
+    "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
+    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone).",
+  security: BEARER_AUTH,
+  request: { params: IdParam },
+  responses: responses(
+    { 200: json(z.object({ status: z.literal("success"), deploymentStatus: z.literal("assigned") }), "Assigned to its node again") },
+    400,
+    401,
+    403,
+    404,
+    409,
+    422,
+    429,
+  ),
+});
+
+deploymentsRouter.openapi(startRoute, async (c) => {
+  const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id);
+  return r.ok ? ok(c, { deploymentStatus: "assigned" as const }) : fail(c, r.code, r.message);
 });
 
 // ── Hosting gateway ─────────────────────────────────────────────────────────

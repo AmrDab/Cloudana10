@@ -226,6 +226,16 @@ key comes sealed to this node on the start instruction, goes to cryptsetup on
 stdin and is never written; stop closes the volume, purge (or the keep period)
 erases its keyslots and deletes the file.
 
+**Resume and reboots (1.14.0).** A `start` for a workstation whose volume is
+kept (the owner started it again, `POST /v1/deployments/{id}/start`) takes it
+out of `.data/volumes.json` first, reopens the existing image with the same key
+and starts the container; if that start fails (a wrong key, say) the volume is
+left as it was and kept as before. After a reboot an encrypted volume is closed
+(the key was only ever in the kernel): at boot the agent removes such a
+workstation's container, keeps the file (at least a day) and reports `failed`
+with `volume locked: node restarted`; the API re-sends the start with the key on
+the next heartbeat and the volume is reopened.
+
 In a container the agent additionally needs `--privileged` (loop and
 device-mapper devices) and the volume directory at the same path with shared
 propagation, so the host's Docker daemon sees the mounts:

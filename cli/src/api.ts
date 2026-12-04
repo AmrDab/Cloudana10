@@ -38,6 +38,8 @@ export interface Client {
   list(): Promise<Deployment[]>;
   get(id: string): Promise<{ deployment: Deployment; events: { at: number; level: string; message: string }[] }>;
   stop(id: string): Promise<void>;
+  /** A stopped workstation or machine, again on its node with its kept volume (POST /deployments/{id}/start). */
+  start(id: string): Promise<void>;
 }
 
 export function client(api: string, apiKey: string, fetchFn: typeof fetch = fetch): Client {
@@ -63,6 +65,9 @@ export function client(api: string, apiKey: string, fetchFn: typeof fetch = fetc
     get: (id) => call("GET", `/deployments/${encodeURIComponent(id)}`),
     stop: async (id) => {
       await call("DELETE", `/deployments/${encodeURIComponent(id)}`);
+    },
+    start: async (id) => {
+      await call("POST", `/deployments/${encodeURIComponent(id)}/start`);
     },
   };
 }

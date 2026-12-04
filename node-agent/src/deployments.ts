@@ -43,6 +43,8 @@ export interface DeploymentCommand {
 
 /** Prefix of the `failed` message when this node cannot serve a deployment at all (the API re-queues it elsewhere). */
 export const NODE_CANNOT_SERVE = "node cannot serve:";
+/** Prefix of the `failed` message for an encrypted volume found closed after a restart (the API re-sends the start with its key). */
+export const VOLUME_LOCKED = "volume locked:";
 
 /** Body of POST /v1/nodes/deployments/{id}/status. */
 export interface StatusBody {
@@ -305,6 +307,8 @@ export class DeploymentManager {
           this.records.set(r.id, { ...r, port, ports: [port] });
           this.o.log(`deployment ${r.id}: resumed static site on :${port}`);
           await this.send(r.id, { status: "running", endpoint: this.endpoint(port, r.relayed) });
+        } else if (r.kind === "workstation" && this.o.volumes?.has(r.id) && !this.o.volumes.isOpen(r.id)) {
+          await this.volumeLocked(r);
         } else if (await this.dk.running(r.id)) {
           this.o.log(`deployment ${r.id}: container still running`);
           if (r.kind === "workstation" || r.gpus?.length) {
@@ -325,6 +329,21 @@ export class DeploymentManager {
       }
     }
     this.save();
+  }
+
+  /**
+   * An encrypted workstation whose volume is closed after a restart (a reboot: the kernel forgot the key, and this node
+   * never stores one). Its container must not run on the empty mount point, so it goes; the volume file stays, kept (at
+   * least a day, whatever keepDays says: the workstation was not stopped) so housekeeping does not erase it first. The
+   * API answers `volume locked:` by re-sending the start with the sealed key, which reopens the volume.
+   */
+  private async volumeLocked(r: DeploymentRecord) {
+    this.records.delete(r.id);
+    await this.dk.remove(r.id);
+    this.kept.set(r.id, { id: r.id, keepUntil: keepUntil(Date.now(), Math.max(1, r.keepDays ?? keepDaysOf(undefined))) });
+    this.saveVolumes();
+    this.o.log(`deployment ${r.id}: encrypted volume locked after a restart — waiting for its key`);
+    await this.send(r.id, { status: "failed", message: `${VOLUME_LOCKED} node restarted` });
   }
 
   /** Handle one heartbeat command. Never throws; one command per id at a time. */
@@ -373,6 +392,13 @@ export class DeploymentManager {
     const specHash = createHash("sha256").update(JSON.stringify(cmd.spec)).digest("hex");
     let ports: number[];
     let extra: Pick<DeploymentRecord, "keepDays" | "report" | "gpus" | "sshPort"> = {};
+    // A kept volume started again (a resume, or a reopen after a restart): out of the kept list while the start uses it,
+    // so housekeeping can never erase it; if the start fails, it goes back as it was (never erased by a failed start).
+    const kept = kind === "workstation" ? this.kept.get(id) : undefined;
+    if (kept) {
+      this.kept.delete(id);
+      this.saveVolumes();
+    }
     try {
       if (kind === "container" || kind === "workstation") {
         // Not opted in / hardening failed at boot: the API should not have sent this; hand it back for re-placement.
@@ -391,7 +417,7 @@ export class DeploymentManager {
       else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey));
       else throw new Error(`unknown kind ${JSON.stringify(kind)}`);
     } catch (err) {
-      await this.cleanup(id, kind, keepDaysOf(cmd.spec));
+      await this.cleanup(id, kind, keepDaysOf(cmd.spec), kept);
       throw err;
     }
     // The port HTTP is served on (what the relay forwards to): a workstation's web port (none when SSH-only), else the first.
@@ -530,7 +556,6 @@ export class DeploymentManager {
       this.o.log(`deployment ${id}: volume cld-${id} ${vol}`);
       await this.dk.remove(id); // a stale container with this name would make `docker run` fail
     }
-    if (this.kept.delete(id)) this.saveVolumes(); // restarted: no longer scheduled for removal
     await this.dk.run(args);
     if (gpus.length) this.o.log(`deployment ${id}: GPU device(s) ${gpus.join(",")}`);
     return {
@@ -603,8 +628,11 @@ export class DeploymentManager {
     await this.send(id, { status: "stopped" });
   }
 
-  /** Close the server / remove the container (a workstation's volume is kept) and delete site files. Best-effort. */
-  private async cleanup(id: string, kind: Kind, keepDays?: number) {
+  /**
+   * Close the server / remove the container (a workstation's volume is kept) and delete site files. Best-effort.
+   * `kept`: the volume was kept before a start that failed: it goes back to the kept list as it was.
+   */
+  private async cleanup(id: string, kind: Kind, keepDays?: number, kept?: KeptVolume) {
     const server = this.servers.get(id);
     if (server) {
       this.servers.delete(id);
@@ -621,7 +649,10 @@ export class DeploymentManager {
       await this.dk.remove(id);
       this.gpuAlloc.delete(id);
       await this.o.volumes?.close(id); // an encrypted volume is unmounted and closed: the kernel forgets its key
-      await this.retainVolume(id, keepDays ?? keepDaysOf(undefined));
+      if (kept) {
+        this.kept.set(id, kept);
+        this.saveVolumes();
+      } else await this.retainVolume(id, keepDays ?? keepDaysOf(undefined));
     }
     rmSync(this.siteDir(id), { recursive: true, force: true });
   }

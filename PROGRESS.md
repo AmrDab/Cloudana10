@@ -908,6 +908,33 @@ that remained:
   constants, SHIP_CHECKLIST, TOKENOMICS_USD_PRICING (verdict line), V4_STORAGE_SPEC; dated decision at the top of
   DECISIONS_CONSENSUS. Not re-run: the 20-year sim and earlier review/simulation reports (they used 95 / 3 / 2).
 
+### 44 · Resume: start a stopped machine again; encrypted machines survive a node reboot (agent 1.14.0, 2026-12-04)
+- Why: docs/WORKSTATIONS.md §11.4 listed "node reboot → the machine fails" and "no resume, keepDays only delays the
+  erase". Both are now handled on the node that holds the volume.
+- API: `POST /v1/deployments/{id}/start` (wallet or a `deployments` key): a stopped workstation or machine (or a failed
+  one) whose volume its node still keeps (`stopped_at + volume.keepDays`, keepDays > 0, not purged, the stop confirmed,
+  the node still one placement would choose: bound, active, its pinned fleet, a verified fleet for trust verified, the
+  capabilities it needs; checked again with the owner's suspension in the re-assigning statement) goes back to
+  `assigned` on that same node; the first hour is held as at create (422 when short), the per-run fields reset. GET shows `resumableUntil` (ms or null). The start carries the sealed key
+  already stored for (id, node), so the agent reopens the same volume.
+- Marker: column `deployments.volume_node` (the node holding the volume), set by a resume and by a reboot reopen. Every
+  re-queue path (dead node, start timeout, unbind/evict/suspend, fleet moves, a "cannot serve" or GPU refusal) stops
+  such a row instead of moving it (volume kept, hold settled as for a stop, "start it again later").
+- Purge: `purge_pending` now stays 1 after the node confirms (it was reset to 0), so a purged volume is never resumed.
+- Reboot: agent 1.14.0 reports `failed` "volume locked: node restarted" for an encrypted workstation whose volume is
+  closed at boot (container removed, file kept ≥ 1 day). The API puts it back to `assigned` on the same node (billing
+  paused, hold kept), the next heartbeat re-sends the start with the key; at DEPLOY_START_ATTEMPTS such restarts in a
+  row it stops (volume kept). A kept volume a start uses leaves the kept list first, and a failed start (wrong key)
+  puts it back unchanged instead of resetting or erasing it.
+- Older agents (1.12–1.13) are safe to resume on: they already open an existing image with its key; they only lack the
+  reboot report (their reboot still ends the machine `failed`, which the owner can then start again).
+- Console: Run → Machines/Workstations detail, "Start again" with "volume kept until …" (confirm states the first hour
+  is held). CLI: `cloudana start <id>`.
+- Tests: API machines suite +8 (resume, refusals incl. fleet un-verified/revoked, capability gone, draining, and
+  races on the re-assigning statement; never re-placed; reboot reopen and its bound; unencrypted case);
+  agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
+  CLI +1.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |

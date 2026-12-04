@@ -231,7 +231,7 @@ CREATE TABLE IF NOT EXISTS deployments (
   workstation INTEGER NOT NULL DEFAULT 0,  -- 1 = workstation (kind stays 'container'; docs/WORKSTATIONS.md)
   ssh_endpoint TEXT,                      -- workstation sshd "host:port" reported by the node
   web_token TEXT,                         -- workstation web token not carried in the URL (owner-only)
-  purge_pending INTEGER NOT NULL DEFAULT 0, -- 1 = node owes a "purge" (container + volume removed)
+  purge_pending INTEGER NOT NULL DEFAULT 0, -- 1 = the owner asked to purge the volume: node owes a "purge" until stop_acked_at; stays 1 (never started again)
   probe_path TEXT, probe_hash TEXT,        -- static: file + sha256 the 60 s probe must match; endpoints: the health path
   relayed INTEGER NOT NULL DEFAULT 0,      -- 1 = served through the node's relay socket (no public endpoint)
   parent_id TEXT,                          -- GPU endpoint replica: the endpoint (parent) row it belongs to
@@ -240,7 +240,8 @@ CREATE TABLE IF NOT EXISTS deployments (
   last_ok_at INTEGER,                      -- last passing probe: an outage from here on is not charged
   probe_inconclusive INTEGER NOT NULL DEFAULT 0, -- inconclusive probes in a row; the third counts as a failure
   start_attempts INTEGER NOT NULL DEFAULT 0, -- start timeouts so far (assigned, never reported); DEPLOY_START_ATTEMPTS of them fail it
-  seal_timeouts INTEGER NOT NULL DEFAULT 0 -- endpoint replica re-queues for secrets never sealed; DEPLOY_START_ATTEMPTS abandon the endpoint
+  seal_timeouts INTEGER NOT NULL DEFAULT 0, -- endpoint replica re-queues for secrets never sealed; DEPLOY_START_ATTEMPTS abandon the endpoint
+  volume_node TEXT                         -- workstation started again on the node holding its volume: never re-placed elsewhere
 );
 CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deployments_node ON deployments(node, status);
