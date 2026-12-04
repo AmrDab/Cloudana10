@@ -93,8 +93,9 @@ methods="$(ssh -v -p 2201 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev
   root@127.0.0.1 true 2>&1 | tr -d '\r' | grep -m1 'Authentications that can continue' || true)"
 case "$methods" in *"continue: publickey") ;; *) fail "server offers more than publickey: $methods" ;; esac
 if [ "$runtime" = runsc ]; then
-  sshx 2201 root 'dmesg | head -1' | grep -q gVisor || fail "not running under gVisor"
-  echo "   sandbox: $(sshx 2201 root 'dmesg | head -1')"
+  # The kernel release names gVisor (dmesg needs CAP_SYSLOG in newer gVisor releases, which machines don't get).
+  sshx 2201 root 'uname -r' | grep -q gvisor || fail "not running under gVisor"
+  echo "   sandbox: kernel $(sshx 2201 root 'uname -r')"
 fi
 if sshx 2201 cloudana sudo -n true 2>"$work/sudo.err"; then fail "sudo worked as cloudana with no-new-privileges"; fi
 echo "   ok: ssh as root (key only), apt install, /root on the mount, cloudana is uid 1000, passwords refused"
