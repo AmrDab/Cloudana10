@@ -221,5 +221,8 @@ function usage(io: Io, why?: string): number {
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, "/")}`).href) {
-  run(process.argv.slice(2), { log: console.log, error: console.error }).then((code) => process.exit(code));
+  // exitCode, not process.exit(): exiting while a handle closes trips a libuv assertion on Windows (exit 127).
+  run(process.argv.slice(2), { log: console.log, error: console.error }).then((code) => {
+    process.exitCode = code;
+  });
 }

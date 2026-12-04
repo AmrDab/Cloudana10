@@ -577,10 +577,10 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
   if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
   const keepDays = specOf(row).volume?.keepDays ?? 0;
   if (keepDays <= 0) return { ok: false, code: "conflict", message: "its volume was not kept (keepDays 0): deploy a new one" };
+  if (row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
   if (volumeKeptUntil(row, now) === null) {
     return { ok: false, code: "conflict", message: `volume no longer kept: its node keeps it ${keepDays} ${keepDays === 1 ? "day" : "days"} after the stop` };
   }
-  if (row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
   const refused = await resumeRefusal(row);
   if (refused) return { ok: false, code: "conflict", message: refused };
   const price = row.price_ucld_per_hour;

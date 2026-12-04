@@ -9,7 +9,7 @@
 import type { Template } from "../types/template.js";
 
 /** The Cloudana machine image (images/machine): this tag is images/machine/VERSION. deployment-spec.ts isMachine. */
-export const MACHINE_IMAGE = "ghcr.io/amrdab/cloudana-machine:1.0.0";
+export const MACHINE_IMAGE = "ghcr.io/amrdab/cloudana-machine:1.0.1";
 
 export const WORKSTATIONS_TITLE = "Workstations";
 

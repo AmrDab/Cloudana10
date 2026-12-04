@@ -15,13 +15,22 @@ for user in root cloudana; do
   chmod 0644 "/etc/ssh/authorized_keys/$user"
 done
 
-# Host keys: generated once per container (they live in its writable layer and survive restarts of the container).
-ssh-keygen -A >/dev/null
-
 # /root is the volume's mount point: on a fresh volume, give it to root with the default dotfiles.
 if [ "$(stat -c %u /root)" != 0 ]; then chown 0:0 /root; fi
 chmod 0700 /root
 if [ ! -e /root/.profile ]; then cp -a /etc/skel/. /root/; fi
+
+# Host keys live on the (encrypted) volume, so a machine started again keeps its identity and known_hosts stays
+# valid; a fresh volume makes them once.
+hk=/root/.cloudana/ssh-host
+mkdir -p "$hk"
+chmod 0700 /root/.cloudana "$hk"
+if ls "$hk"/ssh_host_*_key >/dev/null 2>&1; then
+  cp -p "$hk"/ssh_host_* /etc/ssh/
+else
+  ssh-keygen -A >/dev/null
+  cp -p /etc/ssh/ssh_host_* "$hk"/
+fi
 
 mkdir -p /run/sshd
 exec /usr/sbin/sshd -D -e

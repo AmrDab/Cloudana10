@@ -334,6 +334,7 @@ describe("start again (resume)", () => {
     // The node has not confirmed the stop yet (a late "stopped" report would end the new run).
     await sql("UPDATE deployments SET stop_acked_at = NULL WHERE id = ?", id);
     await refused(bob.jwt, id, 409, /has not confirmed the stop/);
+    expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBeNull(); // nothing offered until it can be started
     await sql("UPDATE deployments SET stop_acked_at = 1 WHERE id = ?", id);
     // The keep period is over.
     await sql("UPDATE deployments SET stopped_at = stopped_at - ? WHERE id = ?", 86_400_000 + 1, id);
