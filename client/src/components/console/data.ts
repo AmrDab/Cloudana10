@@ -105,7 +105,50 @@ export type MyNode = {
   jobsDone: number;
   jobsFailed: number;
   earnedUcld: number;
+  // Provider dashboard (API ≥ 2026-11-30; read defensively while an older API is deployed).
+  deploymentsRunning?: number;
+  /** Share (0..1) of expected heartbeats; null without data. */
+  uptime?: { h24: number | null; d7: number | null; d30: number | null };
+  /** Last usage report (agents ≥ 1.13.0), every part optional. */
+  usage?: NodeUsage | null;
+  usageAt?: number | null;
+  agentVersion?: string | null;
 };
+export type NodeUsage = {
+  load1?: number;
+  threads?: number;
+  memUsedMb?: number;
+  memTotalMb?: number;
+  diskUsedGb?: number;
+  diskTotalGb?: number;
+  deployments?: { id: string; cpuPct: number; memMb: number }[];
+};
+/** GET /nodes/mine/{address}/stats: hours (hour = floor(ms / 3 600 000), 240 beats = a whole hour online). */
+export type NodeStats = {
+  hours: { hour: number; beats: number }[];
+  events: { at: number; level: string; message: string }[];
+  deployments: {
+    id: string;
+    kind: "machine" | "workstation" | "endpoint" | "container" | "static";
+    cpu: number;
+    memMb: number;
+    startedAt: number | null;
+    usage: { cpuPct: number; memMb: number } | null;
+    earningUcldPerHour: number;
+  }[];
+  earnings: { pendingUcld: number; closedUcld: number; postedUcld: number; settledUcld: number };
+};
+const NODE_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export function useNodeStats(address: string | null) {
+  const s = useSession();
+  return useQuery({
+    queryKey: ["cld", "node-stats", address],
+    // The address can come from the URL (/provide/nodes/:address): only a well-formed one ever reaches the API path.
+    queryFn: () => api<NodeStats>(`/nodes/mine/${encodeURIComponent(address!)}/stats`, { auth: true }),
+    enabled: !!s && !!address && NODE_ADDRESS.test(address),
+    ...poll(15_000),
+  });
+}
 export function useMyNodes() {
   const s = useSession();
   return useQuery({

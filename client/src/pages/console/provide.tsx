@@ -1,7 +1,7 @@
 // Console · Provide (docs/V2_BRIEF.md §4). Home node ports client/public/app/provide.html (same bind
 // message + POST /v1/nodes/bind); Datacenter fleet uses /v1/fleets (token shown once).
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearch } from "wouter";
+import { Link, useSearch } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -301,7 +301,7 @@ function NodeStatus({ className }: { className?: string }) {
       <PanelHeader
         title="Node status"
         kicker="Your nodes"
-        right={session && <><span className="font-mono text-[12px] tabular-nums text-faint">{q.data ? `${nodes.filter((n) => n.online).length} / ${nodes.length} online` : null}</span><Updated at={q.dataUpdatedAt || null} offline={q.isError} /></>}
+        right={session && <><span className="font-mono text-[12px] tabular-nums text-faint">{q.data ? `${nodes.filter((n) => n.online).length} / ${nodes.length} online` : null}</span><Updated at={q.dataUpdatedAt || null} offline={q.isError} />{nodes.length > 0 && <Link href="/provide/dashboard" className={cn(btn.ghost, btn.sm)}>Dashboard</Link>}</>}
       />
       {!session ? (
         <Empty icon={Wallet} title="Sign in to see the nodes bound to your wallet." action={<button className={btn.ghost} onClick={() => signInWithToast()}>Sign in</button>} />
@@ -347,6 +347,7 @@ function NodeCard({ n, fresh }: { n: MyNode; fresh: boolean }) {
           aria-label={n.online ? "online" : "offline"}
         />
         <Hash value={n.address} />
+        <Link href={`/provide/nodes/${n.address}`} className="font-mono text-[12px] text-faint hover:text-text hover:underline">Details →</Link>
         {n.fleetId && <Pill tone="chain">fleet</Pill>}
         {n.state === "draining" && <Pill tone="work"><Pause className="size-3" aria-hidden /> draining</Pill>}
         {n.state === "suspended" && <Pill tone="burn">suspended</Pill>}
@@ -410,7 +411,7 @@ function NodeCard({ n, fresh }: { n: MyNode; fresh: boolean }) {
 }
 
 /** Drain / resume (no new work; what runs keeps running) and unbind. A suspension is Cloudana's and is only shown. */
-function NodeActions({ n }: { n: MyNode }) {
+export function NodeActions({ n }: { n: MyNode }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   async function run(label: string, fn: () => Promise<unknown>, done: string, detail?: string) {

@@ -8,6 +8,7 @@ import NotFound from "@/pages/not-found";
 import OverviewPage from "@/pages/console/overview";
 import RunPage from "@/pages/console/run";
 import ProvidePage from "@/pages/console/provide";
+import { FleetDashboardPage, NodeDetailPage } from "@/pages/console/fleet-dashboard";
 import VerifyPage from "@/pages/console/verify";
 import ServicesPage from "@/pages/console/services";
 import EarningsPage from "@/pages/console/earnings";
@@ -51,6 +52,8 @@ function AppRouter() {
         <Route path="/" component={OverviewPage} />
         <Route path="/run" component={RunPage} />
         <Route path="/provide" component={ProvidePage} />
+        <Route path="/provide/dashboard" component={FleetDashboardPage} />
+        <Route path="/provide/nodes/:address" component={NodeDetailPage} />
         <Route path="/verify" component={VerifyPage} />
         <Route path="/services" component={ServicesPage} />
         <Route path="/earnings" component={EarningsPage} />
