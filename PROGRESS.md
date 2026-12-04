@@ -913,8 +913,9 @@ that remained:
   erase". Both are now handled on the node that holds the volume.
 - API: `POST /v1/deployments/{id}/start` (wallet or a `deployments` key): a stopped workstation or machine (or a failed
   one) whose volume its node still keeps (`stopped_at + volume.keepDays`, keepDays > 0, not purged, the stop confirmed,
-  the node bound and not suspended) goes back to `assigned` on that same node; the first hour is held as at create
-  (422 when short), the per-run fields reset. GET shows `resumableUntil` (ms or null). The start carries the sealed key
+  the node still one placement would choose: bound, active, its pinned fleet, a verified fleet for trust verified, the
+  capabilities it needs; checked again with the owner's suspension in the re-assigning statement) goes back to
+  `assigned` on that same node; the first hour is held as at create (422 when short), the per-run fields reset. GET shows `resumableUntil` (ms or null). The start carries the sealed key
   already stored for (id, node), so the agent reopens the same volume.
 - Marker: column `deployments.volume_node` (the node holding the volume), set by a resume and by a reboot reopen. Every
   re-queue path (dead node, start timeout, unbind/evict/suspend, fleet moves, a "cannot serve" or GPU refusal) stops
@@ -929,7 +930,8 @@ that remained:
   reboot report (their reboot still ends the machine `failed`, which the owner can then start again).
 - Console: Run → Machines/Workstations detail, "Start again" with "volume kept until …" (confirm states the first hour
   is held). CLI: `cloudana start <id>`.
-- Tests: API machines suite +6 (resume, refusals, never re-placed, reboot reopen and its bound, unencrypted case);
+- Tests: API machines suite +8 (resume, refusals incl. fleet un-verified/revoked, capability gone, draining, and
+  races on the re-assigning statement; never re-placed; reboot reopen and its bound; unencrypted case);
   agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
   CLI +1.
 

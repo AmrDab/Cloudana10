@@ -253,7 +253,11 @@ visible.
 - **Resume: on the same node, within `keepDays`** (2026-12-04). `POST /v1/deployments/{id}/start` (console "Start
   again", `cloudana start <id>`) starts a stopped machine or workstation (or a failed one) again on the node that keeps
   its volume, while `now < stopped_at + volume.keepDays` (`resumableUntil` on GET; keepDays 0 or a purge: never). The
-  stop must be confirmed by the node and the node still bound and not suspended. The first hour is held as at create.
+  stop must be confirmed by the node, and the node must still be one placement would choose: bound, active (not
+  draining or suspended), in the fleet the machine is pinned to, of a verified fleet for trust verified, announcing the
+  capabilities it needs (for a machine: encrypted-volumes, sandbox, relay, relay-streams). These and the owner's
+  suspension are checked again in the statement that re-assigns it (`startAgain`, sharing `nodeTakes` with `claim`). The
+  first hour is held as at create.
   The start carries the sealed key stored for (id, node), so the agent reopens the same volume; a kept volume leaves
   the agent's kept list before it is used, and a failed start (a wrong key) leaves it untouched. Such a deployment is
   pinned (`deployments.volume_node`): no re-queue moves it to another node — a dead node, a start timeout or a refusal

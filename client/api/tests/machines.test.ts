@@ -380,6 +380,58 @@ describe("start again (resume)", () => {
     await refused(bob.jwt, (await site.json()).id, 400, /only a workstation or machine/);
   });
 
+  it("refuses a node placement would no longer choose: fleet un-verified or revoked, a capability gone, draining", async () => {
+    const { id, n, bob, fleet } = await stoppedMachine();
+    const balance = await getBalanceUcld(bob.addr);
+    const addr = n.address.toLowerCase();
+    const refused = async (re: RegExp) => {
+      const res = await startAgain(bob.jwt, id);
+      expect(res.status, String(re)).toBe(409);
+      expect((await res.json()).error.message).toMatch(re);
+      expect(await getBalanceUcld(bob.addr)).toEqual(balance);
+      expect(await row(id)).toMatchObject({ status: "stopped", held_ucld: 0 });
+    };
+    await sql("UPDATE fleets SET verified_at = NULL WHERE id = ?", fleet.id);
+    await refused(/its node's fleet is no longer verified/);
+    await sql("UPDATE fleets SET verified_at = 1, revoked_at = 1 WHERE id = ?", fleet.id);
+    await refused(/its node's fleet is no longer verified/);
+    await sql("UPDATE fleets SET revoked_at = NULL WHERE id = ?", fleet.id);
+    for (const cap of ["encrypted-volumes", "sandbox", "relay-streams"]) {
+      await sql("UPDATE nodes SET work_types = ? WHERE address = ?", JSON.stringify(MACHINE_NODE.filter((c) => c !== cap)), addr);
+      await refused(new RegExp(`its node no longer announces ${cap}`));
+    }
+    await sql("UPDATE nodes SET work_types = ?, state = 'draining' WHERE address = ?", JSON.stringify(MACHINE_NODE), addr);
+    await refused(/its node is draining/);
+    await sql("UPDATE nodes SET state = 'active' WHERE address = ?", addr);
+    await sql("UPDATE nodes SET fleet_id = 'flt_elsewhere' WHERE address = ?", addr);
+    await refused(/its node's fleet is no longer verified/);
+    await sql("UPDATE nodes SET fleet_id = ? WHERE address = ?", fleet.id, addr);
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+  });
+
+  it("the statement that re-assigns it checks again: an un-verify or a suspension that lands after the checks is not raced in", async () => {
+    const { id, n, bob, fleet } = await stoppedMachine();
+    const balance = await getBalanceUcld(bob.addr);
+    // A trigger on the owner's hold (which runs between the checks and the write) lands the change at exactly that point.
+    const race = async (body: string, status: number, re: RegExp) => {
+      await sql(`CREATE TRIGGER race AFTER UPDATE OF held_ucld ON balances WHEN NEW.address = '${bob.addr}' AND NEW.held_ucld > OLD.held_ucld BEGIN ${body}; END`);
+      try {
+        const res = await startAgain(bob.jwt, id);
+        expect(res.status, String(re)).toBe(status);
+        expect((await res.json()).error.message).toMatch(re);
+      } finally {
+        await sql("DROP TRIGGER race");
+      }
+      expect(await getBalanceUcld(bob.addr)).toEqual(balance); // the hold went back
+      expect(await row(id)).toMatchObject({ status: "stopped", held_ucld: 0, node: n.address.toLowerCase() });
+    };
+    await race(`INSERT INTO account_suspensions (address, suspended_at, reason) VALUES ('${bob.addr}', 1, 'raced')`, 403, /suspended: raced/);
+    await sql("DELETE FROM account_suspensions WHERE address = ?", bob.addr);
+    await race(`UPDATE fleets SET verified_at = NULL WHERE id = '${fleet.id}'`, 409, /no longer verified/);
+    await sql("UPDATE fleets SET verified_at = 1 WHERE id = ?", fleet.id);
+    await race(`UPDATE nodes SET work_types = '${JSON.stringify(MACHINE_NODE.filter((c) => c !== "encrypted-volumes"))}' WHERE address = '${n.address.toLowerCase()}'`, 409, /no longer announces encrypted-volumes/);
+  });
+
   it("is never moved to another node: a dead node, a start timeout or a refusal stop it, volume kept, hold released", async () => {
     const { id, n, bob, fleet } = await stoppedMachine();
     const other = await node(MACHINE_NODE, fleet); // online, would fit

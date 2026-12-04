@@ -808,55 +808,6 @@ export async function stopDeployment(owner: string, id: string, purge = false): 
   return { ok: true };
 }
 
-export type StartResult =
-  | { ok: true }
-  | { ok: false; code: "not_found" | "conflict" | "validation_failed" | "unprocessable" | "forbidden"; message: string };
-
-/**
- * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped workstation (or a failed one whose volume is still kept) starts
- * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
- * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
- * sends `start` with the spec and, for an encrypted volume, the sealed key stored for (id, node): the same key, so the
- * agent reopens the same volume. The node must have confirmed the stop (its volume is closed and kept, and a late
- * "stopped" report cannot end the new run).
- */
-export async function startAgain(owner: string, id: string, now = Date.now()): Promise<StartResult> {
-  const row = await getOwnedRow(owner, id);
-  if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
-  const suspension = await accountSuspension(row.owner);
-  if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
-  if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
-  if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
-  if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
-  const keepDays = (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
-  if (keepDays <= 0) return { ok: false, code: "conflict", message: "its volume was not kept (keepDays 0): deploy a new one" };
-  if (volumeKeptUntil(row, now) === null) {
-    return { ok: false, code: "conflict", message: `volume no longer kept: its node keeps it ${keepDays} ${keepDays === 1 ? "day" : "days"} after the stop` };
-  }
-  if (row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
-  const node = await getNode(row.node);
-  if (!node?.payout) return { ok: false, code: "conflict", message: "its node left the network: the volume went with it" };
-  if (node.state === "suspended") return { ok: false, code: "conflict", message: "its node is suspended: it starts nothing until Cloudana lifts that" };
-  const price = row.price_ucld_per_hour;
-  if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
-  const r = await getD1()
-    .prepare(
-      "UPDATE deployments SET status = 'assigned', status_reason = NULL, assigned_at = ?, started_at = NULL, stopped_at = NULL, stop_acked_at = NULL, " +
-        "endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, probe_fail = 0, " +
-        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node " +
-        "WHERE id = ? AND status = ? AND node = ? AND purge_pending = 0 AND held_ucld = 0 AND stop_acked_at IS NOT NULL",
-    )
-    .bind(now, price, id, row.status, row.node)
-    .run();
-  if ((r.meta?.changes ?? 0) === 0) {
-    await release(row.owner, price);
-    return { ok: false, code: "conflict", message: "deployment changed while starting — retry" };
-  }
-  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held`, now);
-  return { ok: true };
-}
-
 /**
  * B-9: the fleet was checked before the insert; a revoke that ran in between found no row to fail. Re-read it after the
  * insert (one side always sees the other) and fail the new row at once, hold released. True when it was revoked.
@@ -1078,7 +1029,7 @@ export async function accountSuspension(owner: string): Promise<Suspension | nul
   return r ? { suspendedAt: r.suspended_at, reason: r.reason } : null;
 }
 
-const suspendedMessage = (reason: string) => `this account is suspended: ${reason}. It cannot create deployments until Cloudana lifts the suspension.`;
+export const suspendedMessage = (reason: string) => `this account is suspended: ${reason}. It cannot create deployments until Cloudana lifts the suspension.`;
 
 /** A stop that met a concurrent change is retried once from a fresh read (adminStop re-reads the row). */
 async function adminStopRetry(id: string, reason: string): Promise<Update> {

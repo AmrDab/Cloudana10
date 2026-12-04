@@ -40,12 +40,11 @@ import {
   revokeKey,
   setSealedEnv,
   sshTarget,
-  startAgain,
   stopDeployment,
   type DeploymentRow,
   type DeploymentEvent,
 } from "../../services/deployments.service.js";
-import { REPORTS_PER_DAY, reportProblem, requeueDeadNodeDeployments } from "../../services/deployment-duties.service.js";
+import { REPORTS_PER_DAY, reportProblem, requeueDeadNodeDeployments, startAgain } from "../../services/deployment-duties.service.js";
 import { log } from "../../lib/logger.js";
 import { requireInternalKey } from "./admin-epochs.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
@@ -471,7 +470,7 @@ const startRoute = createRoute({
     "Workstations and machines: start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
     "also a failed one whose volume is still kept). Holds the first hour as a create does (422 if short). It is never moved to " +
     "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
-    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, or its node left the network or is suspended.",
+    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone).",
   security: BEARER_AUTH,
   request: { params: IdParam },
   responses: responses(
