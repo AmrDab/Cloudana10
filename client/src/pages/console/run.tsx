@@ -7,7 +7,7 @@ import { BrainCircuit, Check, ChevronDown, ChevronsUpDown, Coins, Cpu, Download,
 import { cn } from "@/lib/utils";
 import { api, ApiError, cld, int, jobPriceUcld } from "@/lib/cld";
 import { useNetwork } from "@/hooks/useNetwork";
-import { SERVICES, type Service } from "@/lib/services";
+import { RUN_LINK, SERVICES, type Service } from "@/lib/services";
 import { StatusChip } from "@/components/cld/status-chip";
 import { openWaitlist } from "@/components/waitlist";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -128,25 +128,29 @@ function ServicePicker({ value }: { value: Service }) {
         <ul role="listbox" aria-label="Service">
           {SERVICES.map((s) => {
             const live = s.status === "live";
+            // Hosting, containers and inference are deployments, not compute jobs: each lives on its own Run tab.
+            const to = s.id === "compute" ? undefined : RUN_LINK[s.id];
             return (
               <li key={s.id}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={s.id === value.id}
-                  aria-disabled={!live}
+                  aria-disabled={!live && !to}
                   onClick={() => {
                     setOpen(false);
-                    // Hosting is live, but it is a deployment, not a compute job — it lives on the Deploy tab.
-                    if (s.id === "hosting") return navigate("/run?tab=deploy", { replace: true });
+                    if (to) return navigate(to.href, { replace: true });
                     if (!live) openWaitlist({ role: "use", interests: [s.id] });
                   }}
                   className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm hover:bg-panel"
                 >
                   <s.icon className={cn("size-4", live ? "text-ok" : "text-faint")} aria-hidden />
                   <span className={cn("flex-1", live ? "text-text" : "text-muted-foreground")}>{s.name}</span>
-                  {s.id === "hosting" ? (
-                    <span className="text-[11px] text-ok">Deploy tab →</span>
+                  {to ? (
+                    <span className="flex items-center gap-2">
+                      {!live && <StatusChip status={s.status} />}
+                      <span className="text-[11px] text-ok">{to.tab} tab →</span>
+                    </span>
                   ) : live ? (
                     s.id === value.id && <Check className="size-4 text-ok" />
                   ) : (

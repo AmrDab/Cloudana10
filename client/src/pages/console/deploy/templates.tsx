@@ -141,13 +141,15 @@ function RailItem({ label, count, active, onClick, icon: Icon }: { label: string
 }
 
 export function TemplateLogo({ t, className }: { t: ListedTemplate; className?: string }) {
-  const [broken, setBroken] = useState(false);
+  // Hot-linked logos (imported catalog entries) often fail (404, ORB): the category icon stands in. Keyed by URL, so a
+  // reused logo slot showing another template tries that template's own logo.
+  const [broken, setBroken] = useState<string | null>(null);
   const src = t.logoUrl || t.config?.logoUrl;
   const Icon = kindOf(t) === "static" ? FileCode2 : categoryIcon(t.category);
   return (
     <span className={cn("grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border border-line-2 bg-bg-2", className)}>
-      {src && !broken ? (
-        <img src={src} alt="" loading="lazy" className="size-7 object-contain" onError={() => setBroken(true)} />
+      {src && broken !== src ? (
+        <img src={src} alt="" loading="lazy" className="size-7 object-contain" onError={() => setBroken(src)} />
       ) : (
         <Icon className="size-[18px] text-faint" aria-hidden />
       )}

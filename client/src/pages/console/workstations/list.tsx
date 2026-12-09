@@ -1,9 +1,9 @@
-// Your workstations — table (cards under 640 px) with an expandable detail: hours, GPUs, Connect, Extend, Stop, Start again, events.
+// Your workstations — table (cards under 640 px) with an expandable detail: hours, GPUs, Connect, Extend, Stop, Start again, Delete volume, events.
 import { GPU_TIER_LABEL, perHour, tierOf, ucldToUsd, usd, usePrices } from "@/lib/prices";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, ChevronDown, ExternalLink, Loader2, MonitorPlay, Play, Plus, Square, Terminal, Wallet, X } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, Loader2, MonitorPlay, Play, Plus, Square, Terminal, Trash2, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/cld";
 import {
@@ -14,7 +14,7 @@ import {
   absTime, btn, Bone, Empty, Hash, MonoLabel, Panel, PanelHeader, Pill, RelTime, Unavailable, Updated, freshRow, useCopy, useDelayed, useFreshIds, useNow,
 } from "@/components/console/primitives";
 import {
-  extendWorkstation, isTerminal, isUnavailable, startWorkstationAgain, useSession, useWorkstation, useWorkstations, type Workstation, type WorkstationDetail,
+  extendWorkstation, isTerminal, isUnavailable, purgeWorkstationVolume, startWorkstationAgain, useSession, useWorkstation, useWorkstations, type Workstation, type WorkstationDetail,
 } from "@/components/console/data";
 import { errText, signInWithToast } from "@/components/console/actions";
 import { DeployChip } from "@/pages/console/deploy/deployments";
@@ -285,11 +285,12 @@ function Detail({ w }: { w: Workstation }) {
 
         <div className="flex flex-col gap-3">
           <MonoLabel>Connect</MonoLabel>
-          {web && running ? (
+          {/* SSH-only (every machine): there is no web access to open. */}
+          {w.spec.access.web && (web && running ? (
             <a href={web} target="_blank" rel="noopener noreferrer" className={btn.primary}><ExternalLink /> Open web</a>
           ) : (
             <button type="button" className={btn.primary} disabled><ExternalLink /> Open web</button>
-          )}
+          ))}
           <button type="button" className={cn(btn.ghost, "min-w-0")} disabled={!ssh || !running} onClick={() => ssh && copy(ssh)} aria-live="polite">
             {copied ? <Check className="text-ok" /> : <Terminal />} {copied ? "Copied" : "Copy SSH command"}
           </button>
@@ -314,6 +315,7 @@ function Detail({ w }: { w: Workstation }) {
             <>
               <div className="mt-2 border-t border-line pt-3"><MonoLabel>Start again</MonoLabel></div>
               <StartAgainButton w={w} until={w.resumableUntil} />
+              <DeleteVolumeButton w={w} />
             </>
           )}
         </div>
@@ -440,6 +442,49 @@ function StartAgainButton({ w, until }: { w: Workstation; until: number }) {
       </AlertDialog>
       <p className="text-[12px] leading-4 text-faint">Volume kept until {absTime(until)}</p>
     </>
+  );
+}
+
+/** The kept volume of a stopped one, erased now instead of at the end of its keep period (DELETE /deployments/{id}?purge=1). */
+function DeleteVolumeButton({ w }: { w: Workstation }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  async function purge() {
+    setBusy(true);
+    try {
+      await purgeWorkstationVolume(w.id);
+      toast.success("Volume deletion requested", { description: `${w.name} · its node erases the volume shortly` });
+      qc.invalidateQueries({ queryKey: ["cld", "deployments"] });
+      qc.invalidateQueries({ queryKey: ["cld", "deployment", w.id] });
+    } catch (e) {
+      toast.error("Couldn't delete the volume", { description: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const vol = w.spec.volume;
+  const noun = isMachine(w) ? "machine" : "workstation";
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <button type="button" className={cn(btn.ghost, "mt-1 border-burn/50 text-burn")} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" /> : <Trash2 />} Delete volume
+        </button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className="border-line-2 bg-panel">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-head text-text">Delete the volume of {w.name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {vol ? `The ${vol.sizeGb} GB${vol.encrypted ? " encrypted" : ""} volume` : "The volume"} is erased on its node now, with every file on it, and the {noun} can no
+            longer be started again. This cannot be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className={btn.ghost}>Keep volume</AlertDialogCancel>
+          <AlertDialogAction className={cn(btn.primary, "bg-burn text-white")} onClick={purge}>Delete volume</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

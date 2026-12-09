@@ -407,25 +407,49 @@ async function processCategories(
   return categories;
 }
 
-// Merge template categories (combine categories with same title)
-function mergeTemplateCategories(...categoriesArrays: TemplateCategory[][]): TemplateCategory[] {
+/**
+ * One category per topic: awesome-akash and the older stored seed name the same topics differently ("AI / ML",
+ * "Machine Learning", "Gaming", "Game Servers"…). Each alias lands in its canonical category; a canonical title that is
+ * not a curated one gets the description given here.
+ */
+const CATEGORY_GROUPS: { title: string; description?: string; aliases: string[] }[] = [
+  { title: "AI & ML", aliases: ["AI / ML", "Machine Learning"] },
+  { title: "Databases", aliases: ["Databases and Administration"] },
+  { title: "Web servers", aliases: ["Web Apps"] },
+  { title: "Apps & tools", aliases: ["Tools"] },
+  { title: "Games", description: "Game servers and browser games", aliases: ["Gaming", "Game Servers"] },
+  { title: "DevOps & CI/CD", description: "CI runners, monitoring and developer infrastructure", aliases: ["DevOps & Tools", "CI/CD, DevOps"] },
+];
+const CATEGORY_ALIAS = new Map(CATEGORY_GROUPS.flatMap((g) => [g.title, ...g.aliases].map((a) => [a.toLowerCase(), g] as const)));
+
+/** The canonical category for a title, with the description it carries (undefined: keep the category's own). */
+export function canonicalCategory(title: string): { title: string; description?: string } {
+  const g = CATEGORY_ALIAS.get(title.trim().toLowerCase());
+  return g ? { title: g.title, description: g.description } : { title };
+}
+
+// Merge template categories: same canonical title (case-insensitive, aliases applied) → one category, in first-seen
+// order, so the curated list passed first keeps its place and its descriptions.
+export function mergeTemplateCategories(...categoriesArrays: TemplateCategory[][]): TemplateCategory[] {
   const mergedCategories: TemplateCategory[] = [];
-  
+
   // Flatten all categories from all arrays
   const allCategories: TemplateCategory[] = ([] as TemplateCategory[]).concat(...categoriesArrays);
-  
+
   for (const category of allCategories) {
+    const canon = canonicalCategory(category.title);
+    const templates = category.templates.map((t) => (t.category !== undefined ? { ...t, category: canon.title } : t));
     const existingCategory = mergedCategories.find(
-      c => c.title.toLowerCase() === category.title.toLowerCase()
+      c => c.title.toLowerCase() === canon.title.toLowerCase()
     );
-    
+
     if (existingCategory) {
-      existingCategory.templates = existingCategory.templates.concat(category.templates);
+      existingCategory.templates = existingCategory.templates.concat(templates);
     } else {
-      mergedCategories.push(JSON.parse(JSON.stringify(category)));
+      mergedCategories.push(JSON.parse(JSON.stringify({ ...category, title: canon.title, description: canon.description ?? category.description, templates })));
     }
   }
-  
+
   return mergedCategories;
 }
 

@@ -14,6 +14,7 @@ import ServicesPage from "@/pages/console/services";
 import EarningsPage from "@/pages/console/earnings";
 import EconomicsPage from "@/pages/console/economics";
 import DocsPage from "@/pages/console/docs";
+import { useHashScroll } from "@/hooks/use-hash-scroll";
 
 /**
  * The v0 console under /legacy is gone (B-3, owner decision 2026-10-21). Its paths, and the older ones that led to it,
@@ -69,6 +70,8 @@ function AppRouter() {
 }
 
 export default function ConsoleApp() {
+  // Deep links such as /control/docs#security (the console is a lazy chunk, so the browser's own jump misses).
+  useHashScroll();
   return (
     <WouterRouter base="/control">
       <WalletProvider>

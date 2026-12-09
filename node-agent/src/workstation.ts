@@ -42,7 +42,8 @@ export const DEFAULT_WORKDIR = "/workspace";
 export const DEFAULT_KEEP_DAYS = 30;
 const DAY_MS = 86_400_000;
 
-const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3}( [^\r\n\0]*)?$/;
+// The key types the API accepts (shared/ssh-key.ts also checks the key data): a spec the API takes must never fail here.
+const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\r\n\0]*)?$/;
 const QUERY_KEY = /^[A-Za-z0-9_-]{1,32}$/;
 const WORKDIR = /^\/[A-Za-z0-9._/-]*$/;
 const WEB_PATH = /^\/[A-Za-z0-9._~/-]*$/;

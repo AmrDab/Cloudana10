@@ -16,6 +16,7 @@ import { errText, signInWithToast } from "@/components/console/actions";
 import { EnvironmentCards, hasSsh, hasWeb } from "./templates";
 import { FleetPin, placementOf, useFleetPin } from "@/pages/console/deploy/fleet";
 import { TrustPicker } from "@/pages/console/deploy/trust";
+import { sshKeyProblem } from "../../../../../shared/ssh-key";
 
 // ── Options ─────────────────────────────────────────────────────────────────
 const GPU_COUNTS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
@@ -38,7 +39,6 @@ function hourly(p: PriceTable, d: Draft): number {
   return hourlyUsd(p, "workstation", PRESETS[d.preset], { gpuCount: d.gpuCount, tier: d.gpuTier, volumeGb: d.volumeGb ?? 0, interruptible: d.tier === "interruptible" });
 }
 
-const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$/;
 const input = "h-10 w-full rounded-md border border-line-2 bg-bg-2 px-3 text-sm text-text placeholder:text-faint";
 
 export function SpecPicker({ onDone }: { onDone: (id: string) => void }) {
@@ -77,7 +77,7 @@ export function SpecPicker({ onDone }: { onDone: (id: string) => void }) {
   const key = sshKey.trim();
   const sshOk = hasSsh(tpl);
   const webOn = web && hasWeb(tpl);
-  const keyErr = key && !SSH_KEY.test(key) ? "A public key starts with ssh-ed25519, ssh-rsa or ecdsa-sha2-… followed by the key." : null;
+  const keyErr = key ? sshKeyProblem(key) : null;
   const err =
     !tpl ? "Pick an environment."
     : !name.trim() ? "Name is required."

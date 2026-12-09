@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { connectCommand, draftError, isMachine, isMachineImage, machineSpec, SIZES } from "./model";
 
-const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0 me@laptop";
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
 const IMAGE = "ghcr.io/amrdab/cloudana-machine:1.0.0";
 const ok = { name: "box", publicKey: KEY, hours: 6, volumeGb: 20, keepDays: 3, size: "M" as const };
 
@@ -29,6 +29,8 @@ describe("machines", () => {
     expect(draftError(ok)).toBeNull();
     expect(draftError({ ...ok, publicKey: "" })).toMatch(/only way in/);
     expect(draftError({ ...ok, publicKey: "hello" })).toMatch(/ssh-ed25519/);
+    // Looks like a key, is not one (the API refuses it with the same words: shared/ssh-key.ts).
+    expect(draftError({ ...ok, publicKey: "ssh-rsa notakey" })).toMatch(/not a ssh-rsa key/);
     expect(draftError({ ...ok, volumeGb: 9 })).toMatch(/10–100 GB/);
     expect(draftError({ ...ok, volumeGb: 101 })).toMatch(/10–100 GB/);
     expect(draftError({ ...ok, hours: 0 })).toMatch(/Duration/);

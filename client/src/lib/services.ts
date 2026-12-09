@@ -114,6 +114,18 @@ export const SERVICES = CATALOG.filter(isWaitlistId);
 /** The waitlist interest a service's "Request early access" sends. */
 export const interestOf = (s: Service): ServiceId => s.id;
 
+/**
+ * Where a service can be used today: its Run tab, early access or not. A service without an entry does not exist yet,
+ * and its "Request early access" opens the waitlist.
+ */
+export const RUN_LINK: Partial<Record<CatalogId, { href: string; label: string; tab: string }>> = {
+  compute: { href: "/run", label: "Run a job", tab: "Compute" },
+  hosting: { href: "/run?tab=deploy", label: "Deploy a site", tab: "Deploy" },
+  "ai-inference": { href: "/run?tab=endpoints", label: "Create an endpoint", tab: "Endpoints" },
+  containers: { href: "/run?tab=deploy", label: "Deploy a container", tab: "Deploy" },
+  workstations: { href: "/run?tab=workstations", label: "Rent a workstation", tab: "Workstations" },
+};
+
 export const STATUS_LABEL: Record<ServiceStatus, string> = {
   live: "Live · testnet",
   early: "Early access",
