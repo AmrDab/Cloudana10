@@ -54,7 +54,7 @@ runcmd:
   - runsc install
   - systemctl restart docker
   - docker pull ghcr.io/amrdab/cloudana-node-agent:1.14.0
-  - docker pull ghcr.io/amrdab/cloudana-machine:1.0.0
+  - docker pull ghcr.io/amrdab/cloudana-machine:1.0.1
   - systemctl daemon-reload
   - systemctl enable cloudana-node.service
   # Then, once: put CLOUDANA_FLEET_TOKEN=cft_... into /etc/cloudana/fleet.env (chmod 600) and

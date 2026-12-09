@@ -368,6 +368,17 @@ Containers on a fleet node additionally need Docker ≥ 28 on the host,
 (so the boot check can read the Docker root's mount options), `--user root --cap-add NET_ADMIN`
 (for the iptables rules) and, for GPUs, `--gpus all` so nvidia-smi can see them.
 
+Ubuntu 24.04 server (bare metal or VPS), one command: Docker on an xfs + pquota loop file, gVisor, cryptsetup and
+the agent as the `cloudana-node` systemd unit (`deploy/install-ubuntu.sh`; options at the top of the file). Then
+paste the fleet token on the server itself:
+
+```
+curl -fsSL https://raw.githubusercontent.com/AmrDab/Cloudana10/main/node-agent/deploy/install-ubuntu.sh | sudo bash
+sudo cloudana-set-token
+```
+
+A Windows or Mac PC runs the same thing in an Ubuntu VM: `deploy/multipass-cloud-init.yaml`.
+
 Kubernetes (one agent per machine; edit the image in the manifest first):
 
 ```
