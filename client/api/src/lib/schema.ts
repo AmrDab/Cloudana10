@@ -4,7 +4,9 @@
  * The same statements are appended to schema.sql for fresh databases.
  *
  * ensureSchema() runs once per isolate (the promise is cached on success) and is
- * idempotent: CREATE … IF NOT EXISTS, and ALTERs that tolerate "duplicate column".
+ * idempotent: CREATE … IF NOT EXISTS, and ALTERs that tolerate "duplicate column". A fingerprint of every statement is
+ * kept in schema_meta('schema_hash'): an isolate that finds it current runs one SELECT instead of ~120 sequential
+ * statements (the cold start stalled requests 5–20 s, 2026-12-08).
  */
 import { getD1 } from "./storage.js";
 import { getEnv } from "../config/env.js";
@@ -254,8 +256,26 @@ const MIGRATE_BALANCES =
 
 let ready: Promise<void> | null = null;
 
+/** FNV-1a over every schema statement: changes whenever a table, column or migration is added. */
+function fingerprint(statements: string[]): string {
+  let h = 0x811c9dc5;
+  for (const ch of statements.join("\n")) {
+    h ^= ch.codePointAt(0)!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${statements.length}-${h.toString(16)}`;
+}
+export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, MIGRATE_BALANCES]);
+
 async function run(): Promise<void> {
   const db = getD1();
+  // Up to date: only the two env-dependent migrations (one SELECT each when nothing changed).
+  const current = await db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_hash'").first<{ value: string }>().catch(() => null);
+  if (current?.value === SCHEMA_HASH) {
+    await migrateEpochs(db);
+    await migratePriceUnit(db);
+    return;
+  }
   for (const sql of V1_TABLES) await db.prepare(sql).run();
   for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS]) {
     try {
@@ -267,6 +287,10 @@ async function run(): Promise<void> {
   await db.prepare(MIGRATE_BALANCES).run();
   await migrateEpochs(db);
   await migratePriceUnit(db);
+  await db
+    .prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(SCHEMA_HASH)
+    .run();
 }
 
 /**
