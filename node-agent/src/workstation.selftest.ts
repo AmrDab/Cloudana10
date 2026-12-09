@@ -111,9 +111,6 @@ async function main() {
   throws(() => workstationRunArgs("ws2", ssh, sshEnv, {}, [0]), /host port for ssh/, "ssh without a host port");
   for (const k of ["ssh-ed25519 AAAA\nssh-rsa BBBB evil", "command=\"sh\" ssh-ed25519 AAAA", "not a key"])
     throws(() => workstationRunArgs("ws2", { ...ssh, access: { ssh: { publicKey: k } } }, {}, { ssh: 1 }, [0]), /ssh public key/, "bad key rejected");
-  // Every key type the API accepts (shared/ssh-key.ts), security keys included.
-  for (const t of ["sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"])
-    check(workstationRunArgs("ws2", { ...ssh, access: { ssh: { publicKey: `${t} AAAA yubikey` } } }, sshEnv, { ssh: 1 }, [0]).length > 0, `${t} accepted`);
   throws(() => workstationRunArgs("ws3", { ...base, access: {} }, {}, {}, [0]), /access\.web or access\.ssh/, "access required");
 
   // Env key validation

@@ -34,10 +34,10 @@ describe("ssh public keys", () => {
     for (const k of [ED25519, RSA_2048, ECDSA_256, ECDSA_384, ECDSA_521, ED25519.replace(/ me@laptop$/, "")]) expect(sshKeyProblem(k), k).toBeNull();
   });
 
-  it("accepts security-key (sk-) keys", () => {
-    expect(sshKeyProblem(`sk-ssh-ed25519@openssh.com ${blob("sk-ssh-ed25519@openssh.com", bytes32, "ssh:")} yubikey`)).toBeNull();
+  it("refuses security-key (sk-) keys until the node agent accepts them", () => {
+    expect(sshKeyProblem(`sk-ssh-ed25519@openssh.com ${blob("sk-ssh-ed25519@openssh.com", bytes32, "ssh:")} yubikey`)).not.toBeNull();
     const point = new Uint8Array(65).fill(4);
-    expect(sshKeyProblem(`sk-ecdsa-sha2-nistp256@openssh.com ${blob("sk-ecdsa-sha2-nistp256@openssh.com", "nistp256", point, "ssh:")}`)).toBeNull();
+    expect(sshKeyProblem(`sk-ecdsa-sha2-nistp256@openssh.com ${blob("sk-ecdsa-sha2-nistp256@openssh.com", "nistp256", point, "ssh:")}`)).not.toBeNull();
   });
 
   it("refuses lines that are not '<type> <base64> [comment]'", () => {

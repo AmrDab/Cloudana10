@@ -10,13 +10,12 @@ export const SSH_KEY_TYPES = [
   "ecdsa-sha2-nistp256",
   "ecdsa-sha2-nistp384",
   "ecdsa-sha2-nistp521",
-  "sk-ssh-ed25519@openssh.com",
-  "sk-ecdsa-sha2-nistp256@openssh.com",
+  // Security-key types (sk-…@openssh.com) wait for an agent release that accepts them (node-agent workstation.ts).
 ] as const;
 
 /** Printable ASCII only in the comment (the line becomes an env value on the node). */
 export const SSH_PUBLIC_KEY =
-  /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]+={0,3})( [ -~]{1,256})?$/;
+  /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,3})( [ -~]{1,256})?$/;
 
 export const RSA_MIN_BITS = 2048;
 
@@ -45,21 +44,19 @@ function bits(n: Uint8Array): number {
 
 const text = (b: Uint8Array) => String.fromCharCode(...b);
 
-/** Fields each type's blob holds: the type name first, then the key material (sk- keys add the application). */
+/** Fields each type's blob holds: the type name first, then the key material. */
 const FIELD_COUNT: Record<(typeof SSH_KEY_TYPES)[number], number> = {
   "ssh-ed25519": 2,
   "ssh-rsa": 3,
   "ecdsa-sha2-nistp256": 3,
   "ecdsa-sha2-nistp384": 3,
   "ecdsa-sha2-nistp521": 3,
-  "sk-ssh-ed25519@openssh.com": 3,
-  "sk-ecdsa-sha2-nistp256@openssh.com": 4,
 };
 
 /** What is wrong with an SSH public key line, in plain words (null = a usable key). */
 export function sshKeyProblem(line: string): string | null {
   const m = SSH_PUBLIC_KEY.exec(line);
-  if (!m) return "An SSH public key is '<type> <base64> [comment]', type ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521 or sk-…@openssh.com.";
+  if (!m) return "An SSH public key is '<type> <base64> [comment]', type ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256/384/521.";
   const type = m[1] as (typeof SSH_KEY_TYPES)[number];
   let blob: Uint8Array;
   try {
