@@ -2,18 +2,16 @@
 
 The source for the site, the console, the litepaper and every pitch. Earlier copy called Cloudana a "decentralized
 datacenter"; both words were wrong. **Distributed**, not decentralized: one orchestrator runs the network today.
-**Workload orchestrator**, not datacenter: Cloudana owns no hardware, it places work on hardware other people own.
+**Workload orchestration layer**, not datacenter: Cloudana owns no hardware, it places work on hardware other people own.
 
 ## The line
 
-> **Cloudana is a distributed workload orchestrator.**
-> Every machine is capacity. Cloudana turns home PCs, gaming GPUs and data-center racks into one cloud, and puts each
-> workload on the machine that fits it.
+> **Cloudana is a workload orchestration layer for distributed data infrastructures.**
 
-Short forms: "One cloud, made of everyone's machines." · "Run anything, on any machine, anywhere." · The compute-jobs
-line stays: "The proof is the work."
+The homepage headline stays "The proof is the work." (owner, 2026-12-09: keep the original site; change only
+"decentralized" to "distributed").
 
-Say: distributed, orchestrator, any hardware, one cloud, verified, encrypted, sandboxed, no open ports.
+Say: distributed, orchestration layer, any hardware, verified, encrypted, sandboxed, no open ports.
 Don't say: decentralized (until control is), datacenter (as our category), "AI cloud" (users bring their own models;
 Cloudana never runs, picks or brands one), anything about CLD's price or returns.
 

@@ -141,8 +141,8 @@
 }
 .pp-hero h1 {
   margin-top: 22px;
-  font-size: 96px;
-  line-height: 0.92;
+  font-size: 132px;
+  line-height: 0.9;
 }
 .pp-lede {
   margin-top: 28px;
@@ -280,125 +280,6 @@
   font-size: 15px;
   line-height: 1.5;
   color: #5a564f;
-}
-
-/* heterogeneous hardware */
-.pp-hw,
-.pp-layers,
-.pp-uses {
-  margin: 0 var(--pad);
-  padding: 120px 0 !important;
-  border-top: 1px solid var(--rule);
-}
-.pp-hw-row {
-  margin-top: 40px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 18px;
-}
-.pp-hw-row article {
-  height: 100%;
-  border: 1px solid var(--rule-2);
-  border-radius: 14px;
-  background: var(--paper-2);
-  padding: 22px 24px;
-}
-.pp-hw-row h3,
-.pp-hw-orch h3,
-.pp-layer-name h3,
-.pp-uses-grid h3 {
-  font: 400 30px/1.05 "Instrument Serif", serif;
-}
-.pp-hw-row h3 {
-  margin: 10px 0 6px;
-}
-.pp-hw-row p,
-.pp-hw-orch p,
-.pp-uses-grid p {
-  font-size: 15px;
-  line-height: 1.5;
-  color: #5a564f;
-}
-.pp-hw-arrow {
-  margin-top: 18px;
-  text-align: center;
-  font-size: 26px;
-  color: var(--teal);
-}
-.pp-hw-note {
-  text-align: center;
-  font: 400 12px "IBM Plex Mono", monospace;
-  color: var(--ink-3);
-}
-.pp-hw-orch {
-  margin-top: 18px;
-  border: 1px solid var(--ink);
-  border-radius: 14px;
-  padding: 24px 28px;
-  text-align: center;
-}
-.pp-hw-orch h3 {
-  font-size: 38px;
-}
-.pp-hw-orch p {
-  margin-top: 6px;
-}
-
-/* layers: now / next / vision */
-.pp-layers ol {
-  list-style: none;
-  margin-top: 40px;
-}
-.pp-layers li {
-  display: grid;
-  grid-template-columns: 240px repeat(3, 1fr);
-  gap: 28px;
-  padding: 22px 0;
-  border-top: 1px solid var(--rule);
-}
-.pp-layer-name span {
-  font: 400 13px "IBM Plex Mono", monospace;
-  color: var(--ink-4);
-}
-.pp-layers p {
-  margin-top: 8px;
-  font-size: 15px;
-  line-height: 1.5;
-  color: #5a564f;
-}
-.pp-chip {
-  display: inline-block;
-  font: 500 11px "IBM Plex Mono", monospace;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid;
-}
-.pp-chip.now {
-  color: var(--teal);
-}
-.pp-chip.next {
-  color: #9a6512;
-}
-.pp-chip.vision {
-  color: #3a5fa8;
-}
-
-/* use cases */
-.pp-uses-grid {
-  margin-top: 36px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border-top: 1px solid var(--rule);
-}
-.pp-uses-grid article {
-  padding: 26px 28px 28px 0;
-  border-bottom: 1px solid var(--rule);
-}
-.pp-uses-grid p {
-  margin-top: 6px;
-  max-width: 340px;
 }
 
 /* three ways in */
@@ -560,15 +441,6 @@
     grid-template-columns: 1fr;
     gap: 48px;
   }
-  .pp-layers li {
-    grid-template-columns: 1fr 1fr 1fr;
-  }
-  .pp-layer-name {
-    grid-column: 1 / -1;
-  }
-  .pp-uses-grid {
-    grid-template-columns: 1fr 1fr;
-  }
   .pp-cld {
     grid-template-columns: 1fr;
     gap: 48px;
@@ -604,19 +476,6 @@
   }
   .pp-hero h1 {
     font-size: 68px;
-  }
-  .pp-hw,
-  .pp-layers,
-  .pp-uses {
-    padding: 80px 0 !important;
-  }
-  .pp-hw-row,
-  .pp-layers li,
-  .pp-uses-grid {
-    grid-template-columns: 1fr;
-  }
-  .pp-layers li {
-    gap: 12px;
   }
   .pp-lede {
     font-size: 17px;

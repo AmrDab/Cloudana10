@@ -72,8 +72,8 @@ export default function DocsPage() {
         <article>
           <Doc id="how" title="How it works">
             <p>
-              Cloudana is a distributed workload orchestrator: home PCs, gaming GPUs and full racks joined under{" "}
-              <b>one orchestrator</b> that places every workload on a machine that can run it. It is not a marketplace. Users don't pick providers and providers don't bid — the orchestrator assigns the work
+              Cloudana is a workload orchestration layer for distributed data infrastructures: home PCs and full racks joined under <b>one orchestrator</b>. It is
+              not a marketplace. Users don't pick providers and providers don't bid — the orchestrator assigns the work
               and sets the price.
             </p>
             <p>

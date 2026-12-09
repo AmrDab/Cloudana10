@@ -1,6 +1,5 @@
 // The homepage, "Paper" (concept A, approved 2026-10-09): a light editorial page with a dotted world map, the job
-// loop, three ways in, the CLD split, security and the waitlist. Positioning (docs/POSITIONING.md, concept A picked
-// 2026-12-09): a distributed workload orchestrator — the hardware, layers (now / next / vision) and use cases sections. Copy comes from the old homepage graph; the numbers
+// loop, three ways in, the CLD split, security and the waitlist. Copy comes from the old homepage graph; the numbers
 // are live from the orchestrator. Smooth scroll via Lenis (off with reduced motion). docs/HOMEPAGE.md.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import Lenis from "lenis";
@@ -19,38 +18,11 @@ import "./paper.css";
 const PAPER = "#F3F1EC";
 
 const NAV = [
-  { label: "Layers", href: "#layers" },
-  { label: "Use cases", href: "#uses" },
   { label: "Run", href: "#run" },
   { label: "Provide", href: "#provide" },
+  { label: "Verify", href: "#verify" },
+  { label: "CLD", href: "#cld" },
   { label: "Litepaper", href: "/litepaper.html" },
-];
-
-/** Every node is different; each proves what it can run (docs/POSITIONING.md "Heterogeneous by design"). */
-const HARDWARE = [
-  { kind: "Home office", name: "Ryzen 7 VM · 6 threads · 12 GB", where: "A Windows PC, Hyper-V" },
-  { kind: "Rack", name: "Dell R440 · 32 threads · 32 GB", where: "Bare metal, Ubuntu" },
-  { kind: "Gaming rig", name: "RTX 4090 · 24 GB VRAM", where: "Idle evenings" },
-];
-
-/** The layers, now / next / vision. Every "now" is live on testnet; the rest is marked as such. */
-const LAYERS: [name: string, now: string, next: string, vision: string][] = [
-  ["Products", "Machines · containers · sites · AI endpoints · compute jobs", "Coder workspaces · Terraform · regions", "Anything a cloud runs, by the second"],
-  ["Access", "Console · CLI · API · HTTPS and SSH through the relay", "Custom domains", "Private networks between workloads"],
-  ["Orchestration", "Capability placement · trust tiers · failover · resume", "Regions · autostop · rolling updates", "Site clusters · multi-node jobs"],
-  ["Isolation", "gVisor sandbox · encrypted volumes · outbound blocks", "Exit gateways: tenant traffic off home IPs", "Confidential tier: encrypted memory"],
-  ["Verification", "Proof of useful work · sampled re-runs · probes", "Independent verifiers", "Verification anyone can run"],
-  ["Hardware", "Home PCs · Linux servers · 86% to providers", "Data-center fleets · GPU fleets", "Every idle machine on Earth"],
-  ["Settlement", "Ledger · burn and mint · 86 / 12 / 2", "Settlement contract on Base", "Mainnet CLD · on-chain claims"],
-];
-
-const USES = [
-  ["Dev machines & CI", "A Linux box in seconds. Stop it, start it again, disk intact."],
-  ["AI inference", "Your model behind an HTTPS endpoint, replicas included. Your weights stay yours."],
-  ["Batch & research", "Matrix and model jobs, checked before anyone is paid."],
-  ["Web apps & sites", "Containers and static sites on cloudana.run. No servers to babysit."],
-  ["Cloud dev environments", "Coder workspaces on Cloudana capacity. Next."],
-  ["Idle hardware", "Data centers and home providers keep 86% of fees, without opening a port."],
 ];
 
 const STEPS = [
@@ -188,19 +160,18 @@ export function Paper() {
       <main>
         <section className="pp-hero">
           <div className="pp-copy">
-            <p className="pp-eyebrow">Distributed workload orchestrator · Base Sepolia testnet</p>
+            <p className="pp-eyebrow">Workload orchestration for distributed data infrastructures · Base Sepolia testnet</p>
             <h1>
-              One cloud,
+              The proof
               <br />
-              <em>made of everyone's machines.</em>
+              <em>is the work.</em>
             </h1>
             <p className="pp-lede">
-              Home PCs, gaming GPUs and data-center racks become one cloud. Cloudana puts every workload on the machine that
-              fits it: sandboxed, encrypted, checked.
+              Send a job; the network picks the hardware and returns the result with its proof. Only checked work mints CLD.
             </p>
             <div className="pp-btns">
-              <a href="/control" className="pp-btn solid">Open the console</a>
-              <a href="/control/provide" className="pp-btn ghost">Bring your hardware</a>
+              <button type="button" onClick={() => openWaitlist()} className="pp-btn solid">Join the waitlist</button>
+              <a href="/litepaper.html" className="pp-btn ghost">Read the litepaper</a>
             </div>
           </div>
           <div className="pp-map">
@@ -212,73 +183,6 @@ export function Paper() {
             {/* The ledger total is minted on-chain only once an epoch has been settled; until then say what it is. */}
             <div><b>{minted}</b><span>{data?.lastSettledEpochAt ? "CLD minted · testnet" : "CLD earned · awaiting on-chain settlement"}</span></div>
             <p>{offline ? "Orchestrator offline. Numbers return when it does." : "Live from the orchestrator. Zero is zero."}</p>
-          </div>
-        </section>
-
-        <section id="hardware" className="pp-hw">
-          <Reveal>
-            <p className="pp-eyebrow">Heterogeneous by design</p>
-            <h2>
-              Any machine is a node.
-              <br />
-              <em>None of them are the same.</em>
-            </h2>
-          </Reveal>
-          <div className="pp-hw-row">
-            {HARDWARE.map((h, i) => (
-              <Reveal key={h.kind} delay={i * 0.05}>
-                <article>
-                  <span className="pp-eyebrow">{h.kind}</span>
-                  <h3>{h.name}</h3>
-                  <p>{h.where}</p>
-                </article>
-              </Reveal>
-            ))}
-          </div>
-          <p className="pp-hw-arrow" aria-hidden="true">↓</p>
-          <p className="pp-hw-note">Same agent · proves what it can run at boot · announces it</p>
-          <div className="pp-hw-orch">
-            <h3>One orchestrator</h3>
-            <p>It asks “which node can run this, safely, at the trust level you chose?” Never “which server?”</p>
-          </div>
-        </section>
-
-        <section id="layers" className="pp-layers">
-          <Reveal>
-            <p className="pp-eyebrow">The layers · now, next, vision</p>
-            <h2>
-              Seven layers.
-              <br />
-              <em>One orchestrator.</em>
-            </h2>
-          </Reveal>
-          <ol>
-            {LAYERS.map(([name, now, next, vision], i) => (
-              <li key={name}>
-                <div className="pp-layer-name">
-                  <span>{String(i + 1).padStart(2, "0")}</span>
-                  <h3>{name}</h3>
-                </div>
-                <div><span className="pp-chip now">Now</span><p>{now}</p></div>
-                <div><span className="pp-chip next">Next</span><p>{next}</p></div>
-                <div><span className="pp-chip vision">Vision</span><p>{vision}</p></div>
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        <section id="uses" className="pp-uses">
-          <Reveal>
-            <p className="pp-eyebrow">Use cases</p>
-            <h2>What runs on Cloudana.</h2>
-          </Reveal>
-          <div className="pp-uses-grid">
-            {USES.map(([title, text]) => (
-              <article key={title}>
-                <h3>{title}</h3>
-                <p>{text}</p>
-              </article>
-            ))}
           </div>
         </section>
 

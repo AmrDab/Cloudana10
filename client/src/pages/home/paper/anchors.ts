@@ -1,6 +1,6 @@
 // Section ids on the homepage, plus the old anchors (/#services …, still linked from the lab's nav) that map onto them.
 
-export const SECTIONS = ["network", "hardware", "layers", "uses", "how", "run", "provide", "verify", "cld", "security", "waitlist"] as const;
+export const SECTIONS = ["network", "how", "run", "provide", "verify", "cld", "security", "waitlist"] as const;
 
 const LEGACY: Record<string, (typeof SECTIONS)[number]> = {
   services: "run",
