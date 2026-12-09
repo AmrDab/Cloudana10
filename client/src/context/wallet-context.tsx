@@ -10,7 +10,7 @@ import { devLoggers } from '@/lib/logger';
 
 const metadata = {
   name: 'Cloudana',
-  description: 'Decentralized datacenter on Base Sepolia — the proof is the work',
+  description: 'Distributed workload orchestrator on Base Sepolia — one cloud, made of everyone's machines',
   url: typeof window !== 'undefined' ? window.location.origin : 'https://cloudana.app',
   icons: ['https://cloudana.app/icon.png']
 };

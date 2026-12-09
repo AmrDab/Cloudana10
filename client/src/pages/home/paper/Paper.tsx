@@ -160,7 +160,7 @@ export function Paper() {
       <main>
         <section className="pp-hero">
           <div className="pp-copy">
-            <p className="pp-eyebrow">Decentralized datacenter · Base Sepolia testnet</p>
+            <p className="pp-eyebrow">Distributed workload orchestrator · Base Sepolia testnet</p>
             <h1>
               The proof
               <br />
