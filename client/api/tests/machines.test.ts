@@ -24,7 +24,7 @@ import { MACHINE_IMAGE, WORKSTATION_TEMPLATES } from "../src/services/template-w
 import { sealV2, volumeKeyAad } from "../src/lib/sealed.js";
 
 const INTERNAL_KEY = "k".repeat(32);
-const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0 me@laptop";
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
 let app: ReturnType<typeof buildApp>;
 let seq = 0;
 
@@ -277,6 +277,8 @@ async function stoppedMachine(spec = MACHINE()) {
 describe("start again (resume)", () => {
   it("starts a stopped machine on the same node with the same sealed key; holds the first hour; resets the run", async () => {
     const { id, n, bob, key, price } = await stoppedMachine();
+    // SSH only, through the relay: never "web ready" (there is no web access to open).
+    expect(await messages(bob.jwt, id)).toContain("running (ssh ready)");
     const stopped = await row(id);
     expect((await detail(bob.jwt, id)).deployment.resumableUntil).toBe(stopped!.stopped_at + 86_400_000);
     const before = await getBalanceUcld(bob.addr);

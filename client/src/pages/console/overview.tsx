@@ -6,7 +6,7 @@ import { ArrowRight, Boxes, CheckCircle2, ChevronDown, Flame, Play, Server, Shie
 import { cn } from "@/lib/utils";
 import { cld, int } from "@/lib/cld";
 import { useNetwork } from "@/hooks/useNetwork";
-import { CATALOG, interestOf } from "@/lib/services";
+import { CATALOG, RUN_LINK, interestOf } from "@/lib/services";
 import { StatusChip } from "@/components/cld/status-chip";
 import { openWaitlist } from "@/components/waitlist";
 import {
@@ -290,7 +290,7 @@ function ServicesStrip() {
           <button
             key={s.id}
             type="button"
-            onClick={() => (s.status !== "live" ? openWaitlist({ role: "use", interests: [interestOf(s)] }) : go(s.id === "hosting" ? "/run?tab=deploy" : "/run"))}
+            onClick={() => (RUN_LINK[s.id] ? go(RUN_LINK[s.id]!.href) : openWaitlist({ role: "use", interests: [interestOf(s)] }))}
             className="group flex min-h-[112px] flex-col justify-between gap-3 rounded-lg border border-line-2 bg-panel p-4 text-left transition-colors duration-150 hover:bg-panel-2"
           >
             <div className="flex items-start justify-between gap-2">
@@ -302,7 +302,7 @@ function ServicesStrip() {
               <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-faint">{s.line}</div>
               <StatusChip status={s.status} className="mt-2 sm:hidden" />
             </div>
-            <span className="sr-only">{s.status === "live" ? "Open" : "Request early access"}</span>
+            <span className="sr-only">{RUN_LINK[s.id] ? "Open" : "Request early access"}</span>
           </button>
         ))}
         <Link

@@ -12,11 +12,13 @@ import { VerifyNow } from "@/pages/home/verify";
 import { Faq } from "@/pages/home/faq";
 import { SiteFooter } from "@/pages/home/footer";
 import { wrap } from "@/pages/home/parts";
+import { useHashScroll } from "@/hooks/use-hash-scroll";
 
 export default function LabPage() {
   useEffect(() => {
     document.title = "Lab · Cloudana";
   }, []);
+  useHashScroll();
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-dvh overflow-x-clip bg-bg text-text">

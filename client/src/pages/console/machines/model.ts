@@ -1,6 +1,7 @@
 // Machines (docs/WORKSTATIONS.md §11): sizes, the spec a machine is rented with, and how to connect. Pure, so it is
 // unit-tested (model.test.ts); the form and the list live beside it.
 import type { TrustTier, WorkstationSpec } from "@/components/console/data";
+import { sshKeyProblem } from "../../../../../shared/ssh-key";
 
 /** CPU sizes (GPU boxes are workstations). The container's own disk is fixed; the home directory is the volume. */
 export const SIZES = {
@@ -45,15 +46,14 @@ export function machineSpec(d: MachineDraft): WorkstationSpec {
   };
 }
 
-const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$/;
-
 /** The first thing wrong with a draft, in plain words (null = ready). */
 export function draftError(d: Omit<MachineDraft, "image" | "trust"> & { name: string }): string | null {
   const key = d.publicKey.trim();
   if (!d.name.trim()) return "Name is required.";
   if (d.name.trim().length > 40) return "Name: 40 characters at most.";
   if (!key) return "Paste your SSH public key: it is the only way in.";
-  if (!SSH_KEY.test(key)) return "A public key starts with ssh-ed25519, ssh-rsa or ecdsa-sha2-… followed by the key.";
+  const keyProblem = sshKeyProblem(key);
+  if (keyProblem) return keyProblem;
   if (!Number.isFinite(d.hours) || d.hours < 1 || d.hours > 720) return "Duration is 1 hour to 30 days.";
   if (!Number.isInteger(d.volumeGb) || d.volumeGb < VOLUME_GB.min || d.volumeGb > VOLUME_GB.max) return `The home volume is ${VOLUME_GB.min}–${VOLUME_GB.max} GB.`;
   if (!Number.isInteger(d.keepDays) || d.keepDays < 0 || d.keepDays > 30) return "Keep the volume 0–30 days.";

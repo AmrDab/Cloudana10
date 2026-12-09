@@ -55,7 +55,7 @@ async function fleetNode(streams: boolean): Promise<PrivateKeyAccount> {
 
 const WS_SPEC = {
   image: "lscr.io/linuxserver/openssh-server", ports: [], cpu: 500, memMb: 256, storageMb: 512, tier: "on-demand", maxHours: 1,
-  access: { ssh: { publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0 me@laptop" } }, gpu: { count: 0 },
+  access: { ssh: { publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop" } }, gpu: { count: 0 },
 };
 
 async function queueWorkstation(owner = OWNER): Promise<string> {

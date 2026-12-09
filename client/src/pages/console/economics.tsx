@@ -179,9 +179,9 @@ export default function EconomicsPage() {
       </div>
 
       <Panel className="mt-6">
-        <PanelHeader kicker="Assumptions" title="What the simulation takes as given" />
+        <PanelHeader kicker="Simulation inputs" title="What the simulation takes as given (run with the earlier 95 / 3 / 2 split)" />
         <ul className="grid gap-x-8 gap-y-2 px-5 py-4 text-sm text-muted-foreground md:grid-cols-2">
-          <Assumption k="Fee split">burn 100 % of F · mint {p.laneA * 100} % provider + {p.treasury * 100} % treasury (rounded up per job) · {Math.round(p.netBurn * 100)} % destroyed</Assumption>
+          <Assumption k="Fee split">burn 100 % of F · mint {p.laneA * 100} % provider + {p.treasury * 100} % treasury (rounded up per job) · {Math.round(p.netBurn * 100)} % destroyed. The earlier split: fees now mint 86 % provider + 12 % treasury</Assumption>
           <Assumption k="Subsidy">min(ρ·F, epoch budget), ρ = {p.rho}; per-operator gate: an operator above {p.clusterSCap * 100} % loses its own lane B; fewer than {p.clusterNMin} clusters, no lane B</Assumption>
           <Assumption k="Chain cap">{p.chainRate}</Assumption>
           <Assumption k="Budget">{p.budget}</Assumption>

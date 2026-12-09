@@ -15,6 +15,7 @@ import { getEnv } from "../config/env.js";
 import { WORKSTATION_TEMPLATES } from "./template-workstations.js";
 import { GPU_TIERS, requestTier, type GpuTier } from "../../../../shared/gpu-tier.js";
 import { STREAMS_CAPABILITY } from "../../../../shared/relay-protocol.js";
+import { sshKeyProblem } from "../../../../shared/ssh-key.js";
 
 export const STATIC_MAX_BYTES = 2 * 1024 * 1024;
 export const CONTAINER_SPEC_MAX_BYTES = 32 * 1024;
@@ -157,9 +158,6 @@ export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true }).exte
   auth: z.enum(["public", "key"]).default("key"),
 });
 
-/** ssh-ed25519 / ssh-rsa / ecdsa-sha2-nistp* <base64> [comment] — printable ASCII only (it becomes an env value). */
-export const SSH_PUBLIC_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3}( [ -~]{1,256})?$/;
-
 const WorkstationFields = z.object({
   tier: z.enum(["on-demand", "interruptible"]),
   maxHours: z.number().int().min(1).max(720),
@@ -173,7 +171,13 @@ const WorkstationFields = z.object({
       .optional(),
     ssh: z
       .object({
-        publicKey: z.string().max(8192).regex(SSH_PUBLIC_KEY, "ssh publicKey must be 'ssh-ed25519|ssh-rsa|ecdsa-sha2-… <base64> [comment]'"),
+        publicKey: z
+          .string()
+          .max(8192)
+          .superRefine((k, ctx) => {
+            const why = sshKeyProblem(k);
+            if (why) ctx.addIssue({ code: "custom", message: why });
+          }),
         /** Login user shown in the ssh command. Default "root". */
         user: z.string().regex(/^[a-z_][a-z0-9_.-]{0,31}$/).optional(),
       })

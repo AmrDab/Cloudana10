@@ -8,7 +8,7 @@ import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
-import { SSH_PUBLIC_KEY, checkSpec, priceUcldPerHour, type WorkstationSpec } from "../src/services/deployment-spec.js";
+import { checkSpec, priceUcldPerHour, type WorkstationSpec } from "../src/services/deployment-spec.js";
 import { gpuTier, gpusFit } from "../src/services/workstation.js";
 import { probeTarget } from "../src/services/deployment-duties.service.js";
 import { addEvent } from "../src/services/deployments.service.js";
@@ -132,15 +132,12 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("validation", () => {
-  it("accepts ed25519 / rsa / ecdsa keys and refuses anything else", () => {
-    for (const k of [KEY, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==", "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY= a b c"]) {
-      expect(SSH_PUBLIC_KEY.test(k), k).toBe(true);
-    }
-    for (const k of ["ssh-dss AAAAB3NzaC1kc3M=", "ssh-ed25519", "ssh-ed25519 not*base64", "AAAAC3NzaC1lZDI1NTE5", `${KEY}\nrm -rf /`]) {
-      expect(SSH_PUBLIC_KEY.test(k), k).toBe(false);
-    }
+  it("accepts real ssh keys and refuses anything else (key data checked in ssh-key.test.ts)", () => {
     expect(checkSpec("workstation", WS({ access: { ssh: { publicKey: "ssh-dss AAAA" } } })).ok).toBe(false);
     expect(checkSpec("workstation", WS({ access: { ssh: { publicKey: KEY } }, ports: [{ container: 22 }] })).ok).toBe(true);
+    const junk = checkSpec("workstation", WS({ access: { ssh: { publicKey: "ssh-rsa notakey" } }, ports: [{ container: 22 }] }));
+    expect(junk.ok).toBe(false);
+    expect(!junk.ok && junk.message).toMatch(/^spec\.access\.ssh\.publicKey: The SSH key data is not a ssh-rsa key/);
   });
 
   it("needs web or ssh access, a web port among ports, and bounded hours/volume/GPUs", async () => {
@@ -154,6 +151,7 @@ describe("validation", () => {
       [WS({ volume: { sizeGb: 10, keepDays: 31 } }), "spec.volume.keepDays"],
       [WS({ gpu: { count: 9 } }), "spec.gpu.count"],
       [{ ...WS(), tier: "spot" }, "spec.tier"],
+      [WS({ access: { ssh: { publicKey: "ssh-rsa notakey" } }, ports: [{ container: 22 }] }), "not a ssh-rsa key"],
     ];
     for (const [spec, msg] of bad) {
       const res = await create(u.jwt, spec);

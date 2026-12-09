@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { CATALOG, GROUPS, STATUS_LABEL, interestOf, type Service, type ServiceStatus } from "@/lib/services";
+import { CATALOG, GROUPS, RUN_LINK, STATUS_LABEL, interestOf, type Service, type ServiceStatus } from "@/lib/services";
 import { StatusChip } from "@/components/cld/status-chip";
 import { openWaitlist } from "@/components/waitlist";
 import { btn, MonoLabel, PageHeader } from "@/components/console/primitives";
@@ -48,8 +48,8 @@ function ServiceRow({ s }: { s: Service }) {
               </dd>
             </div>
           </dl>
-          {s.status === "live" ? (
-            <Link href={s.id === "hosting" ? "/run?tab=deploy" : "/run"} className={btn.primary}>{s.id === "hosting" ? "Deploy a site" : "Run a job"} <ArrowRight /></Link>
+          {RUN_LINK[s.id] ? (
+            <Link href={RUN_LINK[s.id]!.href} className={btn.primary}>{RUN_LINK[s.id]!.label} <ArrowRight /></Link>
           ) : (
             <button type="button" className={btn.ghost} onClick={() => openWaitlist({ role: "use", interests: [interestOf(s)] })}>
               Request early access

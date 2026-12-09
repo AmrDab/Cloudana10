@@ -423,6 +423,9 @@ export const extendWorkstation = (id: string, maxHours: number) =>
 /** `POST /deployments/{id}/start` — start a stopped workstation again on its node, with its kept volume (first hour held). */
 export const startWorkstationAgain = (id: string) => api(`/deployments/${id}/start`, { method: "POST", auth: true });
 
+/** `DELETE /deployments/{id}?purge=1` — on a stopped workstation, erase its kept volume now (it can no longer start again). */
+export const purgeWorkstationVolume = (id: string) => api(`/deployments/${id}?purge=1`, { method: "DELETE", auth: true });
+
 // ── GPU endpoints (docs/V4_ENDPOINTS_CONTRACT.md) ───────────────────────────
 export type EndpointSpec = {
   image: string;

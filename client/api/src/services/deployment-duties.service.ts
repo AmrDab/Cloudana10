@@ -1445,8 +1445,10 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
         .run();
       // A workstation's web URL carries its access token and its SSH host:port is its shell: the event log (which an
       // API key may read, unlike `connect`) names neither. Plain deployments log their public endpoint as before.
+      // Readiness follows the access the spec asked for: a relayed SSH-only machine is "ssh ready", never "web ready".
+      const access = row.workstation ? specOf(row).access : undefined;
       const at = row.workstation
-        ? [(report.endpoint || row.relayed) && "web ready", report.sshEndpoint && "ssh ready"].filter(Boolean).join(" · ")
+        ? [access?.web && (report.endpoint || row.relayed) && "web ready", access?.ssh && (report.sshEndpoint || row.relayed) && "ssh ready"].filter(Boolean).join(" · ")
         : [report.endpoint ?? (row.relayed ? "the relay" : null), report.sshEndpoint && `ssh ${report.sshEndpoint}`].filter(Boolean).join(" · ");
       const where = at ? (row.workstation ? ` (${at})` : ` at ${at}`) : "";
       if ((r.meta?.changes ?? 0) > 0) await addEvent(id, "info", `running${where}${report.message ? ` — ${redactSecrets(report.message)}` : ""}`, now);

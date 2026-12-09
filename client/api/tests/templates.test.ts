@@ -81,6 +81,40 @@ describe("templates", () => {
     expect((await (await call("/v1/templates/static-landing-page")).json()).data.files[0].path).toBe("index.html");
   });
 
+  it("refresh merges same-topic categories under one title, curated categories first", async () => {
+    const readme = ["AI / ML", "Machine Learning", "Gaming", "Game Servers", "Databases and Administration", "CI/CD, DevOps", "Blockchain"]
+      .map((title, i) => `### ${title}\n\n- [App ${i}](app-${i})\n`)
+      .join("\n");
+    const files: Record<string, string> = { "README.md": readme };
+    for (let i = 0; i < 7; i++) {
+      files[`app-${i}/README.md`] = `# App ${i}\n\nA test app.\n`;
+      files[`app-${i}/deploy.yaml`] = `---\nversion: "2.0"\nservices:\n  web:\n    image: test/app-${i}:1\n`;
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const m = /awesome-akash\/master\/(.+)$/.exec(String(url));
+        return m && files[m[1]] ? new Response(files[m[1]]) : new Response("not found", { status: 404 });
+      }),
+    );
+    expect((await call("/v1/admin/templates/refresh", { method: "POST", headers: { "X-Internal-Key": KEY } })).status).toBe(200);
+    const data = (await (await call("/v1/templates")).json()).data as { title: string; description?: string; templates: (T & { category?: string })[] }[];
+    const titles = data.map((c) => c.title);
+    expect(new Set(titles).size).toBe(titles.length);
+    for (const gone of ["AI / ML", "Machine Learning", "Gaming", "Game Servers", "Databases and Administration", "CI/CD, DevOps"]) expect(titles).not.toContain(gone);
+    // Curated categories keep their place; imported ones join them (curated templates first) or follow.
+    expect(titles.slice(0, 7)).toEqual(["Static sites", "Workstations", "Web servers", "Runtimes", "Databases", "AI & ML", "Apps & tools"]);
+    expect(titles.slice(7)).toEqual(["Games", "DevOps & CI/CD", "Blockchain"]);
+    const cat = (t: string) => data.find((c) => c.title === t)!;
+    const imported = (t: string) => cat(t).templates.filter((x) => !x.curated).map((x) => x.id.replace("akash-network-awesome-akash-", ""));
+    expect(imported("AI & ML")).toEqual(["app-0", "app-1"]);
+    expect(cat("AI & ML").templates[0].curated).toBe(true);
+    expect(imported("Games")).toEqual(["app-2", "app-3"]);
+    expect(cat("Games").description).toBe("Game servers and browser games");
+    expect(imported("Databases")).toEqual(["app-4"]);
+    expect(cat("AI & ML").templates.find((x) => x.id.endsWith("app-1"))!.category).toBe("AI & ML");
+  });
+
   it("refresh still stores the curated list when GitHub is unreachable", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     const body = await (await call("/v1/admin/templates/refresh", { method: "POST", headers: { "X-Internal-Key": KEY } })).json();
