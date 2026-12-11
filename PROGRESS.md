@@ -1252,3 +1252,21 @@ a real load test exists → wallet-stack and Hardhat-toolchain majors (SECURITY_
   (sites, containers with secrets, keys, nodes) but not endpoints, workstations or a wallet extension
   (`TEST_EVIDENCE.md` §4, §4b).
 - No pull request opened: not requested.
+
+### 58 · Node slicing: host reserve and container cap scale with the node (2026-12-11)
+- **Problem / root cause.** Every node kept a flat 1 GB and no CPU for itself, and `NODE_CAPACITY.container` capped
+  every node at 5 containers whatever its size: the first datacenter node (32 threads, 32 GB) would have taken five
+  customers.
+- **Files.** `client/api/src/services/deployment-duties.service.ts` (`hostReserve`, `containerCap`,
+  `MAX_CONTAINERS_PER_NODE`, `NodeState.containerCap`), `client/api/tests/node-slicing.test.ts` (new),
+  `client/api/tests/workstations.test.ts`, `docs/NODE_SLICING.md` (new), `docs/DATACENTER_DAY_ONE.md` §7,
+  `ARCHITECTURE.md`, `SECURITY_AUDIT.md`.
+- **Why this shape.** RAM is the resource that runs out and is never overcommitted, so the cap follows it (one per
+  2 GB of tenant RAM); the old 5 stays as a floor so home nodes are unchanged; the reserve grows with the node because
+  gVisor sandboxes and Docker use more on a busy server.
+- **Tests / results.** 7 unit tests and 2 placement tests (a 32-thread, 32 GB node takes 14, not 5; the host's 2
+  threads are never offered); the old 5-cap test now runs on an 8 GB node.
+- **Remaining risk.** No disk IO or bandwidth limits per tenant, disk not counted in placement, 16 relay TCP streams
+  per node (docs/NODE_SLICING.md §5).
+- **Deployment.** API only. Nodes with more than 8 threads offer 1 or 2 fewer threads than before; running work is
+  never moved.
