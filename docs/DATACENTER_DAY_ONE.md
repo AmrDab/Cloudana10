@@ -63,9 +63,9 @@ systemctl restart cloudana-node
 docker logs -f cloudana-node
 ```
 
-The log must show, in this order: `Joined fleet <id> — earnings go to <payout wallet>`, `auto-update: on`,
-`capabilities: …` including `sandbox`, `egress-v2`, `egress-log`, `encrypted-volumes`, `any-image` and
-`auto-update`, then `relay: connected to …`. A capability missing from that line names the check that failed a few
+The log must show `auto-update: on`, a `capabilities: …` line that includes `container`, `sandbox`, `egress-v2`,
+`egress-log`, `encrypted-volumes`, `any-image` and `auto-update`, `Joined fleet <id> — earnings go to <payout
+wallet>`, and `relay: connected to …`. A capability missing from that line names the check that failed a few
 lines above it.
 
 ## 3. Make it a verified us-east node (owner, 5 min)
