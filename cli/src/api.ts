@@ -24,6 +24,17 @@ export interface Deployment {
   logs?: string;
   /** Workstations: the spec as created (`cloudana ssh` reads the SSH user from it). */
   spec?: { access?: { ssh?: { user?: string } } };
+  /** The node that holds it (secrets are sealed to its key), and the template it was made from. */
+  node?: string | null;
+  templateId?: string | null;
+  /** True while its start waits for PATCH /deployments/{id}/secrets. */
+  awaitingSecrets?: boolean;
+}
+
+/** A payload sealed to one node (secrets.ts sealFor). */
+export interface Sealed {
+  sealedEnv: string;
+  node: string;
 }
 
 export interface Created {
@@ -36,10 +47,15 @@ export interface Created {
 export interface Client {
   create(body: { name: string; kind: "static"; spec: { files: { path: string; contentBase64: string }[] } }): Promise<Created>;
   list(): Promise<Deployment[]>;
-  get(id: string): Promise<{ deployment: Deployment; events: { at: number; level: string; message: string }[] }>;
+  /** nodePubkey: the assigned node's key, once there is one. */
+  get(id: string): Promise<{ deployment: Deployment; events: { at: number; level: string; message: string }[]; nodePubkey?: string }>;
   stop(id: string): Promise<void>;
-  /** A stopped workstation or machine, again on its node with its kept volume (POST /deployments/{id}/start). */
-  start(id: string): Promise<void>;
+  /** A stopped workstation or machine, again on its node with its kept volume (POST /deployments/{id}/start); `sealed` replaces its secrets. */
+  start(id: string, sealed?: Sealed): Promise<void>;
+  /** PATCH /deployments/{id}/secrets: the payload its start waits for. */
+  setSecrets(id: string, sealed: Sealed): Promise<void>;
+  /** GET /templates/{id}: the env keys it takes sealed (secretEnv). */
+  templateSecretEnv(id: string): Promise<string[]>;
 }
 
 export function client(api: string, apiKey: string, fetchFn: typeof fetch = fetch): Client {
@@ -66,8 +82,12 @@ export function client(api: string, apiKey: string, fetchFn: typeof fetch = fetc
     stop: async (id) => {
       await call("DELETE", `/deployments/${encodeURIComponent(id)}`);
     },
-    start: async (id) => {
-      await call("POST", `/deployments/${encodeURIComponent(id)}/start`);
+    start: async (id, sealed) => {
+      await call("POST", `/deployments/${encodeURIComponent(id)}/start`, sealed);
     },
+    setSecrets: async (id, sealed) => {
+      await call("PATCH", `/deployments/${encodeURIComponent(id)}/secrets`, sealed);
+    },
+    templateSecretEnv: async (id) => (await call<{ data: { secretEnv?: string[] } }>("GET", `/templates/${encodeURIComponent(id)}`)).data.secretEnv ?? [],
   };
 }

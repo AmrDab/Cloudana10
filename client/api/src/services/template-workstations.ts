@@ -9,7 +9,7 @@
 import type { Template } from "../types/template.js";
 
 /** The Cloudana machine image (images/machine): this tag is images/machine/VERSION. deployment-spec.ts isMachine. */
-export const MACHINE_IMAGE = "ghcr.io/amrdab/cloudana-machine:1.0.1";
+export const MACHINE_IMAGE = "ghcr.io/amrdab/cloudana-machine:1.1.0";
 
 export const WORKSTATIONS_TITLE = "Workstations";
 
@@ -28,6 +28,9 @@ interface W {
   sshPort?: number;
   tokenEnv?: string;
   tokenQuery?: string;
+  /** Sealed to the node (createDeployment holds the start for them); plain env keys the spec must set. */
+  secretEnv?: string[];
+  requiredEnv?: string[];
   logo: string | null;
   notes: string;
 }
@@ -104,6 +107,20 @@ const ITEMS: W[] = [
     workdir: "/root", sshPort: 22, logo: "ubuntu",
     notes: "SSH only: paste your public key, then `cloudana ssh <id>`. Login root (key only); cloudana is the unprivileged user. Only /root is on the encrypted volume.",
   },
+  {
+    // The machine image's Coder mode (images/machine/entrypoint.sh): the agent dials out to the Coder deployment, so
+    // nothing listens. A machine like machine-ubuntu (checkSpec: encrypted volume, root login); not on Run → Machines.
+    id: "coder-workspace", name: "Coder workspace", summary: "A Coder workspace on a Cloudana machine: the Coder agent dials out to your Coder deployment.",
+    image: MACHINE_IMAGE, ports: [22], cpu: 1000, memMb: 2048, storageMb: 10240,
+    gpu: { count: 0 }, access: { ssh: true },
+    workdir: "/root", sshPort: 22, logo: "coder",
+    secretEnv: ["CODER_AGENT_TOKEN"], requiredEnv: ["CODER_AGENT_URL"],
+    notes:
+      "For a Coder admin (docs/CODER.md): 1. add the Cloudana Terraform from docs/CODER.md to a Coder template; " +
+      "2. give the Coder provisioner CLOUDANA_API_KEY (a key with scopes read and deployments) and the `cloudana` CLI; " +
+      "3. create workspaces from it. Each start seals the workspace's new agent token to the node " +
+      "(`cloudana start <id> --secret-env CODER_AGENT_TOKEN`); the agent runs as cloudana with its home on the encrypted volume.",
+  },
 ];
 
 export const WORKSTATION_TEMPLATES: Template[] = ITEMS.map((w) => ({
@@ -112,7 +129,9 @@ export const WORKSTATION_TEMPLATES: Template[] = ITEMS.map((w) => ({
   path: w.id,
   readme:
     `# ${w.name}\n\n${w.summary}\n\nImage: \`${w.image}\` · ${w.gpu.count ? `${w.gpu.count} GPU` : "CPU only"} · ` +
-    `files in \`${w.workdir}\` are kept on a volume.\n\n${w.notes}`,
+    `files in \`${w.workdir}\` are kept on a volume.\n\n${w.notes}` +
+    (w.requiredEnv?.length ? `\n\nRequired env: ${w.requiredEnv.map((k) => `\`${k}\``).join(", ")}.` : "") +
+    (w.secretEnv?.length ? `\n\nRequired secrets: ${w.secretEnv.map((k) => `\`${k}\``).join(", ")} (sealed to the node).` : ""),
   summary: w.summary,
   logoUrl: w.logo ? `https://cdn.simpleicons.org/${w.logo}` : null,
   deploy: "",
@@ -128,8 +147,9 @@ export const WORKSTATION_TEMPLATES: Template[] = ITEMS.map((w) => ({
   cpu: w.cpu,
   memMb: w.memMb,
   storageMb: w.storageMb,
-  secretEnv: [],
+  secretEnv: w.secretEnv ?? [],
   env: {},
+  ...(w.requiredEnv && { requiredEnv: w.requiredEnv }),
   files: [],
   gpu: w.gpu,
   access: w.access,

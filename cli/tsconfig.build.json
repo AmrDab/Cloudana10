@@ -1,5 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": false, "outDir": "dist", "declaration": false },
+  // rootDir "..": the build includes ../shared/sealed.ts, so the CLI lands at dist/cli/src/cli.js beside dist/shared.
+  "compilerOptions": { "noEmit": false, "rootDir": "..", "outDir": "dist", "declaration": false },
   "include": ["src/**/*.ts"]
 }

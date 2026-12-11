@@ -510,7 +510,10 @@ export async function createDeployment(input: {
   // The abuse switch (docs/TRUST_TIERS.md §4): a suspended wallet creates nothing.
   const suspension = await accountSuspension(input.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
-  const checked = checkSpec(input.kind, input.spec);
+  // A workstation template is read first: one that declares secretEnv lets its spec expect sealed secrets.
+  const wsTemplate = input.kind === "workstation" && input.templateId ? await new TemplateService().getTemplateById(input.templateId) : null;
+  const templateSecrets = wsTemplate?.kind === "workstation" && !!wsTemplate.secretEnv?.length;
+  const checked = checkSpec(input.kind, input.spec, { templateSecrets });
   if (!checked.ok) return checked;
   // The dollar price, converted to µCLD at the reference rate now and fixed for this deployment.
   const usd = priceUsdPerHour(input.kind, checked.spec);
@@ -522,17 +525,19 @@ export async function createDeployment(input: {
     const t = await new TemplateService().getTemplateById(input.templateId);
     if (t?.secretEnv?.length) (checked.spec as ContainerSpec).expectsSecrets = true;
   }
-  if (input.kind === "workstation" && input.templateId) {
+  if (wsTemplate?.kind === "workstation") {
     // The node agent reads these from the spec; the template is their source when the console leaves them out.
-    const t = await new TemplateService().getTemplateById(input.templateId);
+    const t = wsTemplate;
     const w = checked.spec as WorkstationSpec;
-    if (t?.kind === "workstation") {
-      w.workdir ??= t.workdir;
-      w.sshPort ??= t.sshPort;
-      w.tokenEnv ??= t.tokenEnv;
-      w.tokenQuery ??= t.tokenQuery;
-      for (const k of ["workdir", "sshPort", "tokenEnv", "tokenQuery"] as const) if (w[k] === undefined) delete w[k];
-    }
+    w.workdir ??= t.workdir;
+    w.sshPort ??= t.sshPort;
+    w.tokenEnv ??= t.tokenEnv;
+    w.tokenQuery ??= t.tokenQuery;
+    for (const k of ["workdir", "sshPort", "tokenEnv", "tokenQuery"] as const) if (w[k] === undefined) delete w[k];
+    const missing = (t.requiredEnv ?? []).find((k) => !w.env?.[k]?.trim());
+    if (missing) return { ok: false, code: "validation_failed", message: `spec.env.${missing}: the ${t.id} template needs it` };
+    // Its secrets are sealed in the client after assignment, as for containers (an explicit false is honoured).
+    if (templateSecrets) w.expectsSecrets ??= true;
   }
   // B-9: a pin names a live fleet — the owner's own or a partner's (whose owner is never revealed).
   const pin = input.kind === "static" ? undefined : (checked.spec as ContainerSpec).placement?.fleetId;
@@ -632,15 +637,20 @@ export type Update = { ok: true } | { ok: false; code: "not_found" | "conflict" 
  * after the start went out would be reported as applied while the container runs the old one; for the same reason
  * a container created without expectsSecrets (its start goes out on the first heartbeat, without a payload) takes
  * none. The start-timeout clock restarts at that first seal: no start could go out before the secrets existed.
- * Workstations take no sealed env at all — their access token is issued by the node (tokenEnv); a `deployments`-
+ * Workstations take sealed env only when their template declares secretEnv (expectsSecrets set at create) — otherwise
+ * their access token is issued by the node (tokenEnv) and nothing else is injected; a `deployments`-
  * scoped key must not be able to inject environment into a workstation it is not allowed to connect to.
  */
 export async function setSealedEnv(owner: string, id: string, sealedEnv: string, sealedFor: string, now = Date.now()): Promise<Update> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
   if (row.kind !== "container") return { ok: false, code: "validation_failed", message: "sealed secrets are for containers only" };
-  if (row.workstation) {
-    return { ok: false, code: "validation_failed", message: "workstations take no sealed secrets: the node issues the access token (tokenEnv) and nothing else is injected" };
+  if (row.workstation && (JSON.parse(row.spec_json) as WorkstationSpec).expectsSecrets !== true) {
+    return {
+      ok: false,
+      code: "validation_failed",
+      message: "this workstation takes no sealed secrets (its template declares none): the node issues the access token (tokenEnv) and nothing else is injected",
+    };
   }
   if (isEndpoint(row)) return { ok: false, code: "validation_failed", message: "seal secrets per replica (each is sealed to its node): PATCH /deployments/{replicaId}/secrets" };
   if (!isSealedV2(sealedEnv)) {
