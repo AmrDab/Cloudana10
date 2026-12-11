@@ -539,3 +539,9 @@ gated by advertised capabilities.
 ### Later (not in this plan)
 Firecracker VM tier · exit relays · confidential tier · Stripe live (owner activates the account; Terms + AUP first) ·
 provider USD payouts · community hosting opens (owner decision, TRUST_TIERS §3 rule 5) · browser desktops.
+
+## User controls for competitive pricing (2026-12-11)
+- [x] Monthly hosting spend cap: API, checks at create / restart / hourly re-hold, tests, docs/SPEND_CAPS.md (B-27)
+- [ ] Spend cap in the console and alerts at 80% / 100%
+- [ ] Bandwidth metering and a free allowance (B-28)
+- [ ] One-click data export (B-29)
