@@ -24,6 +24,7 @@ import { endpointAllowed } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
 import { agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
+import { requestRegion } from "../../services/regions.js";
 import { getEnv } from "../../config/env.js";
 import { issueTicket } from "../../../../../shared/relay-ticket.js";
 import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
@@ -161,7 +162,11 @@ nodesRouter.openapi(announceRoute, async (c) => {
     agentVersion: body.agentVersion,
   });
   const quotaMb = workTypes.includes(STORAGE_CAPABILITY) ? Math.floor((body.storageGb ?? 0) * 1024) : 0;
-  await getD1().prepare("UPDATE nodes SET storage_quota_mb = ? WHERE address = ?").bind(quotaMb, node.address).run();
+  // The region Cloudflare places the request in (docs/REGIONS.md); kept as it was off Cloudflare (no request.cf).
+  await getD1()
+    .prepare("UPDATE nodes SET storage_quota_mb = ?, region = COALESCE(?, region) WHERE address = ?")
+    .bind(quotaMb, requestRegion(c.req.raw), node.address)
+    .run();
   await recordNodeNetwork(node.address, trustedClientIp(c), cfAsn(c));
   // The owner's event log, for bound nodes only: an unbound agent re-announces every few beats and no one reads its log.
   const logAnnounce = () => {
@@ -314,6 +319,9 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   // The row as the write left it (the fields the duties below read), without reading it again.
   const row = before && { ...before, last_seen: now, relay_at: body.relay === true ? now : before.relay_at, agent_version: reported ?? before.agent_version };
   if (row) await recordNodeNetwork(node, trustedClientIp(c), cfAsn(c), row);
+  // A node that moved (or announced before regions existed) gets its region here; written only when it changed.
+  const region = requestRegion(c.req.raw);
+  if (row && region && region !== row.region) await getD1().prepare("UPDATE nodes SET region = ? WHERE address = ?").bind(region, node).run();
   const version = reported ?? row?.agent_version ?? null;
   const allowed = agentVersionAllowed(version);
   // One statement says what this node has to do; idle nodes skip every scan (deployment-duties B-5).

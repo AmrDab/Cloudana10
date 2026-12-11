@@ -28,7 +28,12 @@ export type NetworkStats = {
   deploymentsRunning?: number;
   gpusOnline?: number;
   workstationsRunning?: number;
+  /** Regions with bound nodes (docs/REGIONS.md); absent on an API older than regions. */
+  regions?: NetworkRegion[];
 };
+
+/** A region as GET /network lists it: free capacity only when its online nodes reported usage. */
+export type NetworkRegion = { id: string; label: string; nodesOnline: number; threadsFree?: number; memFreeMb?: number };
 
 type State = { data: NetworkStats | null; offline: boolean; updatedAt: number | null };
 

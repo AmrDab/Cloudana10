@@ -175,6 +175,7 @@ exports[`matmul golden snapshot (responses + rows) > records every response and 
         "payout": "0x7777777777777777777777777777777777777777",
         "pubkey": null,
         "public_host": null,
+        "region": null,
         "relay_at": null,
         "state": "suspended",
         "state_at": 1790861400000,

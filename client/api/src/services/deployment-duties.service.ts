@@ -10,7 +10,7 @@
  *
  * Per-node duties run inside that node's heartbeat (runDeploymentDuties):
  *   N1. auto-stop this node's workstations past maxHours
- *   N2. assign queued deployments this node can run (capability + fleet + trust tier + resource fit; GPUs for workstations)
+ *   N2. assign queued deployments this node can run (capability + fleet + trust tier + region + resource fit; GPUs for workstations)
  *   N3. probe this node's running/unreachable deployments that are due (content hash when the row has one)
  *   N4. bill this node's running deployments for each full hour since last_billed_at
  *   N5. return the node's instructions: "start" for assigned, "stop" for stopped-but-unconfirmed
@@ -50,6 +50,7 @@ export const opensSealedV2 = (agentVersion: string | null | undefined): boolean 
 /** Capability of a node that runs images outside the curated list (agent: CLOUDANA_ANY_IMAGE=1). */
 export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
+import { effectiveRegionSql, regionLabel } from "./regions.js";
 import { COMMUNITY_CAPABILITIES, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
@@ -450,18 +451,21 @@ function addUsage(n: NodeState, r: Pick<DeploymentRow, "workstation" | "spec_jso
 
 /**
  * The SQL condition (and its binds) that `node` may take `q` now, for the statement that places it: the node is active,
- * in the fleet `q` is pinned to (B-9), in a verified, unrevoked fleet when `q` is trust "verified" (TRUST_TIERS §3), and
- * announces every one of `caps`. Shared by claim() and startAgain().
+ * in the fleet `q` is pinned to (B-9), in a verified, unrevoked fleet when `q` is trust "verified" (TRUST_TIERS §3), in
+ * the region `q` asks for (its fleet's override, else its own; docs/REGIONS.md), and announces every one of `caps`.
+ * Shared by claim() and startAgain().
  */
 function nodeTakes(node: string, q: Pick<DeploymentRow, "kind" | "spec_json">, caps: string[] = []): [string, unknown[]] {
   const pin = q.kind === "container" ? specOf(q).placement?.fleetId ?? null : null;
+  const region = q.kind === "container" ? specOf(q).placement?.region ?? null : null;
   const verified = q.kind === "container" && trustOf(specOf(q)) === "verified" ? 1 : 0;
   return [
     "EXISTS (SELECT 1 FROM nodes WHERE address = ? AND COALESCE(state, 'active') = 'active' AND (? IS NULL OR fleet_id = ?) " +
-      "AND (? = 0 OR EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL))" +
+      "AND (? = 0 OR EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL)) " +
+      `AND (? IS NULL OR ${effectiveRegionSql("nodes")} = ?)` +
       caps.map(() => " AND EXISTS (SELECT 1 FROM json_each(nodes.work_types) c WHERE c.value = ?)").join("") +
       ")",
-    [node, pin, pin, verified, ...caps],
+    [node, pin, pin, verified, region, region, ...caps],
   ];
 }
 
@@ -504,6 +508,22 @@ const fleetAllows = (q: Pick<Queued, "spec_json">, fleetId: string | null) => {
   return !pin || pin === fleetId;
 };
 /**
+ * The region rule (docs/REGIONS.md), shared by assign(), preemptForOnDemand() and resume (claim() and startAgain() check
+ * it again in their statements): a deployment with spec.placement.region runs only on a node whose effective region
+ * (its fleet's override, else its own) is that one.
+ */
+const regionAllows = (q: Pick<Queued, "spec_json">, region: string | null) => {
+  const want = specOf(q).placement?.region;
+  return !want || want === region;
+};
+
+/** A node's effective region (docs/REGIONS.md): its fleet's override, else the region derived from its requests. */
+async function nodeRegion(node: string): Promise<string | null> {
+  const r = await getD1().prepare(`SELECT ${effectiveRegionSql("nodes")} AS region FROM nodes WHERE address = ?`).bind(node).first<{ region: string | null }>();
+  return r?.region ?? null;
+}
+
+/**
  * The trust-tier rule (docs/TRUST_TIERS.md §3), shared by assign() and preemptForOnDemand() (claim() checks the fleet
  * again in its statement): verified runs only on a node of a verified, unrevoked fleet; community only on a node that
  * advertises every COMMUNITY_CAPABILITIES, and never with GPUs (the sandbox covers non-GPU containers only; create
@@ -545,6 +565,8 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
   const state = n.state ?? "active";
   if (state !== "active") return `its node is ${state}: it takes no work now`;
   if (!fleetAllows(row, n.fleet_id)) return "its node is no longer in the fleet it is pinned to";
+  const want = specOf(row).placement?.region;
+  if (want && !regionAllows(row, await nodeRegion(row.node!))) return `its node is no longer in region ${regionLabel(want) ?? want}`;
   const caps = JSON.parse(n.work_types ?? "[]") as string[];
   if (!tierAllows(row, !!n.fleet_id && (await isFleetVerified(n.fleet_id)), caps)) {
     return trustOf(specOf(row)) === "verified"
@@ -615,7 +637,7 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
  * N2. Static sites go to any bound hosting node. Containers and workstations go only to nodes that announced
  * `container` AND belong to a fleet (testnet: home nodes do compute + static hosting only). While the relay runs, a
  * node off the relay takes workstations only. A deployment pinned to a fleet (B-9) goes only to that fleet's nodes.
- * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows).
+ * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows). A deployment with a region goes only to nodes in it (regionAllows).
  */
 async function assign(
   node: string,
@@ -661,6 +683,7 @@ async function assign(
     .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 ORDER BY created_at LIMIT 50`)
     .all<Queued & Pick<DeploymentRow, "status_reason">>();
   const fleetVerified = (queued.results?.length ?? 0) > 0 && (await isFleetVerified(fleetId));
+  const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
     if (state.containers >= NODE_CAPACITY.container) break;
     if (q.status_reason === gpuRefusalReason(node) || q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
@@ -669,6 +692,7 @@ async function assign(
     if (!reachableFor(q, relayed)) continue; // sites and containers are served through the relay
     if (!fleetAllows(q, fleetId)) continue; // pinned to another fleet
     if (!tierAllows(q, fleetVerified, capabilities)) continue; // its trust tier needs a verified fleet or a sandboxed node
+    if (!regionAllows(q, region)) continue; // it asks for another region
     if (carriesSecrets(q) && !opensSealedV2(agentVersion)) continue; // its secrets are bound to the deployment; this agent cannot open them
     if (q.parent_id && !(await replicaFits(node, q, relayed, capabilities))) continue;
     if (fits(q, state) && (await claim(node, q, now, relayed, capabilities.includes(STREAMS_CAPABILITY)))) addUsage(state, q, 1);
@@ -709,7 +733,8 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
   const nodes = await db
     .prepare(
       "SELECT n.address, n.work_types, n.manifest_json, n.public_host, n.agent_version, n.fleet_id, " +
-        "(f.verified_at IS NOT NULL AND f.revoked_at IS NULL) AS fleet_verified FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+        `(f.verified_at IS NOT NULL AND f.revoked_at IS NULL) AS fleet_verified, ${effectiveRegionSql("n")} AS region ` +
+        "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
         "WHERE n.payout IS NOT NULL AND n.fleet_id IS NOT NULL AND n.state = 'active' AND n.last_seen >= ?",
     )
     .bind(now - getEnv().NODE_ACTIVE_SECONDS * 1000)
@@ -721,8 +746,9 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       agent_version: string | null;
       fleet_id: string;
       fleet_verified: number | null;
+      region: string | null;
     }>();
-  type Candidate = NodeState & { victims: DeploymentRow[]; publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string; fleetVerified: boolean };
+  type Candidate = NodeState & { victims: DeploymentRow[]; publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string; fleetVerified: boolean; region: string | null };
   const states = new Map<string, Candidate>();
   for (const n of nodes.results ?? []) {
     const caps = JSON.parse(n.work_types ?? "[]") as string[];
@@ -736,17 +762,20 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       streams: caps.includes("relay") && caps.includes(STREAMS_CAPABILITY),
       fleetId: n.fleet_id,
       fleetVerified: !!n.fleet_verified,
+      region: n.region,
     });
   }
   // Same rules as assign(): workstations only on a verified public host or a relay-streams node; secrets only on an agent that opens them;
   // while the relay runs, a node off it serves workstations only; a pinned deployment only on its fleet's nodes; its
-  // trust tier only on a verified fleet or a sandboxed node (so nothing is preempted for work the node cannot take).
+  // trust tier only on a verified fleet or a sandboxed node; its region only on a node there (so nothing is preempted
+  // for work the node cannot take).
   const canTake = (q: Queued, s: Candidate) =>
     (!q.workstation || s.publicHost || s.streams) &&
     (!carriesSecrets(q) || s.sealedV2) &&
     reachableFor(q, s.relayed) &&
     fleetAllows(q, s.fleetId) &&
-    tierAllows(q, s.fleetVerified, s.caps);
+    tierAllows(q, s.fleetVerified, s.caps) &&
+    regionAllows(q, s.region);
   const live = await db.prepare(`SELECT * FROM deployments WHERE kind = 'container' AND status IN ${LIVE}`).all<DeploymentRow>();
   for (const r of live.results ?? []) {
     const s = r.node ? states.get(r.node) : undefined;

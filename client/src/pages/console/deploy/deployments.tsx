@@ -337,7 +337,8 @@ function Detail({ d }: { d: Deployment }) {
             <dt className="text-faint">Id</dt><dd><Hash value={d.id} head={8} tail={4} className="text-[12px]" /></dd>
             <dt className="text-faint">Status</dt><dd className="text-text">{d.status}{d.statusReason ? <span className="text-muted-foreground"> · {d.statusReason}</span> : null}</dd>
             <dt className="text-faint">Node</dt><dd><Hash value={d.node} className="text-[12px]" /><FleetTag fleet={d.nodeFleet} /></dd>
-            {d.placement && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {d.placement.fleetId}</dd></>)}
+            {d.placement?.fleetId && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {d.placement.fleetId}</dd></>)}
+            {d.placement?.region && (<><dt className="text-faint">Region</dt><dd className="text-text">{d.placement.region}</dd></>)}
             {d.trust && (<><dt className="text-faint">Trust</dt><dd className="text-text">{d.trust}</dd></>)}
             <dt className="text-faint">Started</dt><dd><RelTime ms={d.startedAt} className="text-[12px]" /></dd>
             {d.stoppedAt && (<><dt className="text-faint">Stopped</dt><dd><RelTime ms={d.stoppedAt} className="text-[12px]" /></dd></>)}

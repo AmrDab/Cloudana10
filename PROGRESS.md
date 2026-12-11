@@ -935,6 +935,24 @@ that remained:
   agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
   CLI +1.
 
+### 45 · Regions: choose where a workload runs (2026-12-10)
+- Why: launch plan step 1 — users pick where a machine, workstation, container or endpoint runs ("US East · Virginia"
+  for the first rented server). `docs/REGIONS.md` has the list, the mapping and the VPN caveat.
+- API: `services/regions.ts` — 13 regions and `regionFromCf` (Cloudflare's country / US state / continent → region,
+  unknown → `other`). Columns `nodes.region` (set at announce, refreshed by heartbeats when it changes; kept off
+  Cloudflare) and `fleets.region_override` (admin: `POST`/`DELETE /v1/admin/fleets/{id}/region`, X-Internal-Key; it
+  wins for every node of the fleet). `spec.placement.region` (containers, workstations/machines, endpoints; static
+  refused; unknown id 400), enforced in `nodeTakes` so claim and resume both honour it, and pre-checked in assign,
+  preemption and the resume refusal; a "waiting for a node in region …" event when none is online. `GET /v1/network`
+  adds `regions` (bound regions, nodes online, free threads/memory from the usage reports when present).
+- Console: a Region select ("Anywhere" + regions with nodes online and their free capacity) under Trust on the machine,
+  workstation, container and endpoint forms, sent as `placement.region`; detail views show it.
+- Not done: the node agent is unchanged (the region comes from the request, not the agent); running work does not move
+  when a fleet's region changes.
+- Tests: API `regions.test.ts` (mapping table, derivation and refresh, admin override and its auth, claim
+  refuses/accepts, pin + region, endpoint replicas, static/unknown refused, resume, network output); matmul golden
+  snapshot gains `region: null` on node rows. Console: `region.test.ts`, machine spec carries the region.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
