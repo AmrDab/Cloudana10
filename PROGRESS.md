@@ -1084,6 +1084,22 @@ that remained:
 - Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
   follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
 
+### 50 · Agent image release: no false failures on merges that leave the image unchanged (2026-12-11)
+- Why: "Build & push node agent image" failed on main for #134 (Dec 9), #143 and #144 (Dec 10) with "1.16.0 is already
+  published". Nothing was wrong with the release: those merges touched files the workflow's path filter watches
+  (`node-agent/deploy/*`, new `shared/ssh-key.ts`, `shared/image-ref.ts`) but that are not in the image, so there was
+  nothing new to publish. Published 1.16.0 (#142) is the current agent; no node is missing a change. The red runs hid
+  the one case that matters: an agent change merged without a version bump.
+- `node-agent/scripts/image-changed.sh <base> [<head>]`: lists the image inputs that changed: the Dockerfile and its
+  dockerignore, the agent's package and tsconfig files, `pouw/package.json`, and every repo file
+  `tsc -p node-agent/tsconfig.build.json` compiles (the agent's sources plus the pouw/ and shared/ modules they import).
+- Workflow: the `check` job runs it against the PR base (or the previous main commit) and exposes
+  `image_changed` = yes / no / unknown. On a PR, an image change with `node-agent/package.json` at the base's version
+  fails with the list of changed files. On main, an already-published version with no image change skips the publish,
+  sign and SBOM steps with a notice (green); with an image change, or a manual run, it still fails as before.
+- Tests: the script against real history: #142 → `package.json`, `auto-update.ts`, `deployments.ts`, `index.ts`;
+  #143, #144, #145 → nothing. The workflow change itself runs on this PR (it touches only the workflow and a script
+  outside the image, so `image_changed` = no and the check passes without a version bump).
 ### 51 · `cloudana-set-token` keeps the node's other settings (2026-12-11)
 - Why: the helper rewrote `/etc/cloudana/fleet.env` with the token alone, so a token change on a server silently
   dropped `CLOUDANA_ANY_IMAGE=1` (the data-center server's any-image service, docs/SERVICES.md) and
