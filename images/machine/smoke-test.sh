@@ -108,8 +108,8 @@ if [ "$runtime" = runsc ]; then
 fi
 if sshx 2201 cloudana sudo -n true 2>"$work/sudo.err"; then fail "sudo worked as cloudana with no-new-privileges"; fi
 # No Coder variables: nothing of Coder mode happens (1.0.x behaviour).
-sshx 2201 root 'test ! -e /usr/local/bin/coder && test "$(stat -c %a /root)" = 700 && test "$(getent passwd cloudana | cut -d: -f6)" = /home/cloudana' \
-  || fail "without CODER_* the box is not the plain machine"
+plain="$(sshx 2201 root 'echo "agent:$(test -e /usr/local/bin/coder && echo yes || echo no) root:$(stat -c %a /root) home:$(getent passwd cloudana | cut -d: -f6)"')"
+[ "$plain" = "agent:no root:700 home:/home/cloudana" ] || fail "without CODER_* the box is not the plain machine: $plain"
 if docker logs m-ok 2>&1 | grep -qi coder; then fail "Coder output without CODER_* set"; fi
 echo "   ok: ssh as root (key only), apt install, /root on the mount, cloudana is uid 1000, passwords refused, no Coder mode"
 echo "   sudo as cloudana refused, as expected: $(tail -1 "$work/sudo.err")"
