@@ -223,3 +223,7 @@ Node routes and the polled read buckets already count per isolate.
 3. Direct node mode (B-13): **relay by default; direct only for GPU workstations** until the relay tunnels WebSockets.
 4. Lane-B pool: **per epoch (one hour), as built**; no contract change before the v2 deploy.
 5. Verification (B-6): **1-in-10 sampled re-execution, 24 h pay hold, claw on a failed check.**
+
+**B-30 · Per-tenant disk IO and bandwidth limits.** Nothing stops one container from saturating the disk or the uplink. cgroup v2 `io.max` via `--device-read-bps`/`--device-write-bps` on the Docker xfs device, and tc shaping per veth, sized per slice (docs/NODE_SLICING.md §5). Also: count disk in placement, and raise or apportion the 16 relay TCP streams per node.
+
+**B-31 · microVM tier (Kata Containers).** A stronger tier with a guest kernel per tenant for KVM-capable bare-metal nodes, plugged in as a Docker runtime so placement, volumes and the relay stay the same; per-tenant tap + nftables + tc (docs/NODE_SLICING.md §4). Needs `/dev/kvm`.

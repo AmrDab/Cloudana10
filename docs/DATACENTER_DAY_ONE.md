@@ -124,7 +124,7 @@ There is no paging yet. Until there is:
 
 ## 7. Capacity
 
-RAM runs out first: 32 GB holds about seven L machines (8 GB) or fourteen M (4 GB), less what the host and Docker use.
+RAM runs out first. The node keeps 2 threads and 4 GB for itself, which leaves 28 GB: fourteen S machines (2 GB), seven M (4 GB) or three L (8 GB), at most 14 containers in all (docs/NODE_SLICING.md).
 Disk is the Docker xfs file plus encrypted machine volumes in `/var/lib/cloudana/volumes` (20 GB each, kept up to 30
 days after a stop).
 
