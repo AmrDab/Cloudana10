@@ -1100,6 +1100,16 @@ that remained:
 - Tests: the script against real history: #142 → `package.json`, `auto-update.ts`, `deployments.ts`, `index.ts`;
   #143, #144, #145 → nothing. The workflow change itself runs on this PR (it touches only the workflow and a script
   outside the image, so `image_changed` = no and the check passes without a version bump).
+### 51 · `cloudana-set-token` keeps the node's other settings (2026-12-11)
+- Why: the helper rewrote `/etc/cloudana/fleet.env` with the token alone, so a token change on a server silently
+  dropped `CLOUDANA_ANY_IMAGE=1` (the data-center server's any-image service, docs/SERVICES.md) and
+  `CLOUDANA_AUTO_UPDATE=0`.
+- `deploy/install-ubuntu.sh`: the helper now replaces only the `CLOUDANA_FLEET_TOKEN=` line (written to a temp file in
+  /etc/cloudana and moved into place, mode 600); a malformed token still changes nothing. node-agent README
+  "Automatic updates" updated. Not an image input, so no agent version bump.
+- Tests: the helper extracted from the installer and run against a temp directory with a stub systemctl: fresh file
+  (token only, 600), token change with two other settings (both kept, token replaced), malformed token (exit 1,
+  file unchanged). `bash -n` on the installer. Not in CI (as for entry 49's unit helper).
 
 ## Evidence summary
 
