@@ -5,11 +5,14 @@ const PositiveAmountUsd = z
   .number({ invalid_type_error: "amountUsd must be a positive number" })
   .positive("amountUsd must be a positive number");
 
+// `metadata` is accepted for backward compatibility but ignored: the session's metadata is the record the
+// webhook credits from, so only the server writes it. successUrl/cancelUrl must be on APP_URL's origin
+// (checked in the route), so the Stripe-hosted page cannot be used as an open redirect.
 export const CheckoutRequestSchema = z.object({
   amountUsd: PositiveAmountUsd,
   metadata: z.record(z.string()).optional(),
-  successUrl: z.string().optional(),
-  cancelUrl: z.string().optional(),
+  successUrl: z.string().url().max(2048).optional(),
+  cancelUrl: z.string().url().max(2048).optional(),
 });
 
 export const CheckoutResponseSchema = successSchema({
