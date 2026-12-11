@@ -1084,6 +1084,19 @@ that remained:
 - Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
   follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
 
+### 54 · Security updates for the API, gateway, relay and keeper lockfiles (2026-12-11)
+- **Problem.** Dependabot reported known advisories in the API's and the three Workers' locked dependencies
+  (hono, vite, vitest, ws, wrangler/workerd and their transitive packages).
+- **Files.** `client/api/package-lock.json`, `client/api/yarn.lock`, `gateway/package-lock.json`,
+  `relay/package-lock.json`, `keeper/package-lock.json`. Lockfiles only, from `npm audit fix --package-lock-only`;
+  no `package.json` range changed.
+- **Results.** `npm audit`: API 11 → 5, gateway → 0, relay → 0, keeper → 4 moderate. The root (console) lockfile
+  was left out on purpose: its fix pulls `@solana/*` 5 → 8 and other wallet-stack majors, which belong with the
+  wallet-stack upgrade in SECURITY_AUDIT §3b, not a lockfile refresh.
+- **Tests.** `client/api`: `npm ci --legacy-peer-deps && npm run type-check && npm test`, 69 files, 632 tests pass.
+  `gateway`, `relay`, `keeper`: `npm ci && npx tsc --noEmit && npx vitest run`, 40, 34 and 30 tests pass.
+- **Deploy.** None. The Workers pick up the new wrangler only at their next deploy.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
