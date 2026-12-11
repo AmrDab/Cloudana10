@@ -256,7 +256,7 @@ function Choice({ label, id, options, value, onChange }: { label: string; id: st
 
 function Success({ joined, compact }: { joined: Joined; compact: boolean }) {
   const link = `${window.location.origin}/?r=${joined.refCode}`;
-  const tweet = `https://twitter.com/intent/tweet?text=${encodeURIComponent(`I joined the Cloudana waitlist — a decentralized datacenter where the proof is the work. ${link}`)}`;
+  const tweet = `https://twitter.com/intent/tweet?text=${encodeURIComponent(`I joined the Cloudana waitlist — a workload orchestration layer for distributed data infrastructures, where the proof is the work. ${link}`)}`;
   const contact = joined.role === "datacenter" || joined.role === "partner";
   return (
     <div className="animate-in fade-in-0 duration-400" role="status">

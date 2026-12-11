@@ -48,7 +48,7 @@ export function SiteFooter() {
       <div className={`${wrap} grid gap-10 py-16 md:grid-cols-[1.4fr_1fr_1fr_1fr]`}>
         <div>
           <Logo />
-          <p className="mt-4 max-w-[34ch] text-sm leading-[1.55] text-faint">A decentralized datacenter where the proof is the work.</p>
+          <p className="mt-4 max-w-[34ch] text-sm leading-[1.55] text-faint">A workload orchestration layer for distributed data infrastructures, where the proof is the work.</p>
         </div>
         {COLS.map((c) => (
           <nav key={c.title} aria-label={c.title}>
