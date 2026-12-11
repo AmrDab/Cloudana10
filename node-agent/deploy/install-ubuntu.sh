@@ -22,7 +22,7 @@
 set -euo pipefail
 
 AGENT_VERSION="${CLOUDANA_AGENT_VERSION:-1.16.0}"
-MACHINE_IMAGE="ghcr.io/amrdab/cloudana-machine:1.0.1"
+MACHINE_IMAGE="ghcr.io/amrdab/cloudana-machine:1.1.0"
 export DEBIAN_FRONTEND=noninteractive
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
