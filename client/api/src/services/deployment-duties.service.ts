@@ -23,6 +23,7 @@ import { getEnv } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { hold, release } from "./balance.service.js";
+import { spendCapRefusal } from "./spend-caps.service.js";
 import {
   HOUR_MS,
   SEALED_V2_MIN_AGENT,
@@ -640,6 +641,8 @@ export async function startAgain(owner: string, id: string, secrets?: { sealedEn
   const refused = await resumeRefusal(row);
   if (refused) return { ok: false, code: "conflict", message: refused };
   const price = row.price_ucld_per_hour;
+  const capped = await spendCapRefusal(row.owner, price, now);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
   const [takes, binds] = nodeTakes(row.node, row, resumeCapabilities(row));
   const r = await getD1()
@@ -1166,6 +1169,13 @@ async function bill(node: string, now: number): Promise<void> {
       }
       const paid = await chargeHour(row, fee, now);
       await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
+      // The owner's monthly cap (docs/SPEND_CAPS.md): the hour just served is billed; the next is not held, and the
+      // row ends from a fresh read exactly as when credits run out.
+      const capped = await spendCapRefusal(row.owner, fee, now);
+      if (capped) {
+        await endFresh(row.id, "monthly spend cap reached", now);
+        break;
+      }
       if (await hold(row.owner, fee)) {
         // Onto the row only while it is still live: a stop that landed since the claim found nothing to settle
         // (held 0), and the hour just held would otherwise sit on a stopped row for ever.

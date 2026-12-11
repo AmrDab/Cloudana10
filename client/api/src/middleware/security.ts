@@ -63,6 +63,8 @@ export function applySecurity(app: AnyHono): void {
   // ── v1 work pipeline ──────────────────────────────────────────────────────
   // Users (JWT).
   app.use("/v1/account", requireAuth);
+  // Spend cap (docs/SPEND_CAPS.md): GET with a read key; PUT and DELETE wallet session only (scopeFor).
+  app.use("/v1/account/*", requireAuth);
   app.use("/v1/jobs", requireAuth);
   app.use("/v1/jobs/*", requireAuth);
   app.use("/v1/dev/credits", requireAuth);
