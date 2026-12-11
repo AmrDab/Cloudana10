@@ -13,6 +13,7 @@ import { getEnv } from "../config/env.js";
 import { log } from "./logger.js";
 import { HOSTING_MIGRATIONS } from "../db/migrations-hosting.js";
 import { NODE_SECURITY_MIGRATIONS } from "../db/migrations-node-security.js";
+import { EGRESS_MIGRATIONS } from "../db/migrations-egress.js";
 
 export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS nodes (
@@ -246,6 +247,10 @@ const BALANCE_COLUMNS = [
   // (the owner's POST /deployments/{id}/start, or reopening an encrypted volume after the node restarted). While set,
   // no re-queue moves it to another node: if it cannot start on this one it goes back to stopped.
   "ALTER TABLE deployments ADD COLUMN volume_node TEXT",
+  // Regions (docs/REGIONS.md): the node's region as Cloudflare places its requests, and an admin-set region per fleet
+  // that wins for all of its nodes. spec.placement.region runs only where they match.
+  "ALTER TABLE nodes ADD COLUMN region TEXT",
+  "ALTER TABLE fleets ADD COLUMN region_override TEXT",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
@@ -265,7 +270,7 @@ function fingerprint(statements: string[]): string {
   }
   return `${statements.length}-${h.toString(16)}`;
 }
-export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, MIGRATE_BALANCES]);
+export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, MIGRATE_BALANCES]);
 
 async function run(): Promise<void> {
   const db = getD1();
@@ -277,7 +282,7 @@ async function run(): Promise<void> {
     return;
   }
   for (const sql of V1_TABLES) await db.prepare(sql).run();
-  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS]) {
+  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS]) {
     try {
       await db.prepare(sql).run();
     } catch (err) {

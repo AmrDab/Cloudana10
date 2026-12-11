@@ -16,6 +16,7 @@ import { errText, signInWithToast } from "@/components/console/actions";
 import { EnvironmentCards, hasSsh, hasWeb } from "./templates";
 import { FleetPin, placementOf, useFleetPin } from "@/pages/console/deploy/fleet";
 import { TrustPicker } from "@/pages/console/deploy/trust";
+import { RegionSelect } from "@/pages/console/deploy/region";
 import { sshKeyProblem } from "../../../../../shared/ssh-key";
 
 // ── Options ─────────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ export function SpecPicker({ onDone }: { onDone: (id: string) => void }) {
   const [keepDays, setKeepDays] = useState(3);
   const pin = useFleetPin();
   const [trust, setTrust] = useState<TrustTier>("verified");
+  const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -114,7 +116,7 @@ export function SpecPicker({ onDone }: { onDone: (id: string) => void }) {
       maxHours: Math.round(hours),
       access: { ...(webOn ? { web: tpl.access!.web! } : {}), ...(useSsh ? { ssh: { publicKey: key } } : {}) },
       ...(volumeOn ? { volume: { sizeGb: volumeGb, keepDays } } : {}),
-      ...placementOf(pin),
+      ...placementOf(pin, region),
       trust,
     };
     try {
@@ -274,6 +276,10 @@ export function SpecPicker({ onDone }: { onDone: (id: string) => void }) {
 
           <Section label="Trust">
             <div className="max-w-md"><TrustPicker value={trust} onChange={setTrust} /></div>
+          </Section>
+
+          <Section label="Region">
+            <div className="max-w-md"><RegionSelect id="ws-region" value={region} onChange={setRegion} /></div>
           </Section>
 
           <Section label="Run only on a fleet">

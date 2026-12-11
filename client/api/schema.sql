@@ -127,7 +127,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   -- Node state model (ENGINEERING_BACKLOG B-8): active | draining (owner: no new work) | suspended (admin: no work,
   -- live deployments re-queued, no relay ticket)
   state TEXT NOT NULL DEFAULT 'active', state_reason TEXT, state_at INTEGER,
-  usage_json TEXT, usage_at INTEGER -- last heartbeat usage report (load, memory, disk, per-deployment CPU/memory)
+  usage_json TEXT, usage_at INTEGER, -- last heartbeat usage report (load, memory, disk, per-deployment CPU/memory)
+  region TEXT -- derived from request.cf at announce / heartbeat (docs/REGIONS.md); a fleet's region_override wins
 );
 
 CREATE TABLE IF NOT EXISTS work_jobs (
@@ -170,10 +171,12 @@ CREATE INDEX IF NOT EXISTS idx_reward_claws_job ON reward_claws(job_id);
 -- Datacenter fleets. token_hash = sha256(token); the token is shown once at creation.
 -- floor_ucld_per_mmac is stored for the owner but not yet used by placement.
 -- verified_at: set by an admin (docs/TRUST_TIERS.md §3 rule 3); only verified fleets take trust "verified" deployments.
+-- region_override: set by an admin (docs/REGIONS.md); the region of every node of the fleet, whatever their requests say.
 CREATE TABLE IF NOT EXISTS fleets (
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT, token_hash TEXT UNIQUE NOT NULL,
   floor_ucld_per_mmac INTEGER, created_at INTEGER, revoked_at INTEGER,
-  verified_at INTEGER
+  verified_at INTEGER,
+  region_override TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_fleets_owner ON fleets(owner, created_at);
 
@@ -336,3 +339,9 @@ CREATE TABLE IF NOT EXISTS deployment_volume_keys (
 CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour));
 CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at);
+-- Egress queries (docs/ABUSE.md §1): which tenant deployment on a node connected where; answered by the node.
+CREATE TABLE IF NOT EXISTS egress_queries (
+  id TEXT PRIMARY KEY, node TEXT NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dst TEXT, dport INTEGER,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, answered_at INTEGER, matches_json TEXT, truncated INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_egress_queries_pending ON egress_queries(node, expires_at) WHERE answered_at IS NULL;

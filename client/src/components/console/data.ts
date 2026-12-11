@@ -293,8 +293,8 @@ export type Deployment = {
   lastProbeAt: number | null;
   probeOk: boolean | null;
   spec: unknown;
-  /** Pinned (spec.placement, B-9): only nodes of this fleet run it. */
-  placement?: { fleetId: string };
+  /** spec.placement: only nodes of this fleet (B-9), and/or only nodes in this region (docs/REGIONS.md), run it. */
+  placement?: { fleetId?: string; region?: string };
   /** Containers, workstations and endpoints: the lowest host tier it runs on (docs/TRUST_TIERS.md). */
   trust?: TrustTier;
   /** Once on a node: that node's fleet (null = a node in no fleet), shown beside the node before secrets are sealed. */
@@ -356,7 +356,7 @@ export type WorkstationSpec = {
   volume?: { sizeGb: number; keepDays: number; encrypted?: boolean };
   workdir?: string;
   sshPort?: number;
-  placement?: { fleetId: string };
+  placement?: { fleetId?: string; region?: string };
   trust?: TrustTier;
 };
 
@@ -439,7 +439,7 @@ export type EndpointSpec = {
   health?: { path?: string; startupGraceSec?: number };
   replicas: number;
   auth: "public" | "key";
-  placement?: { fleetId: string };
+  placement?: { fleetId?: string; region?: string };
   trust?: TrustTier;
 };
 export type Replica = {

@@ -30,10 +30,30 @@ Reports name either a **URL** or an **IP address and a time**.
 The lookup is read-only and prints the deployment, its owner wallet, the node, other live deployments of that wallet
 and the latest events. It needs `npx wrangler login` on the Cloudflare account.
 
-**Limit (2026-12):** tenant traffic leaves from the node's IP, and outbound connections are not yet logged per
-container. When several tenants ran on a node at the reported time, the lookup lists all of them; decide from the
-report's details (ports, destinations, content). Per-container connection logging (destination, port, time — never
-content) is the next build item, and it is what Computus asked to see before agreeing to the exit gateway.
+**Which tenant made the connection (egress log).** Tenant traffic leaves from the node's IP. Nodes on agent ≥ 1.15.0
+(capability `egress-log`) record every new outbound connection their tenant containers open, so a report naming a
+destination (the reporter's IP, optionally a port) is traced to the exact deployment:
+
+`CLOUDANA_INTERNAL_KEY=… node scripts/abuse/lookup.mjs --node <0x node address> --at <ISO time> --dst <ip>[:port]`
+
+The script asks the node (POST `/v1/admin/nodes/{address}/egress-query`, window `--at` ± 5 minutes); the node's next
+heartbeat carries the query, signed, and the node answers from its own log, usually within 15–30 seconds (the query
+expires after 10 minutes if the node is offline). It prints each deployment that connected to that destination, how
+often and when, in two groups:
+
+- **Verified:** Cloudana's own records agree. The deployment's run was on that node at that time, within 60 s of
+  clock skew. Only these are actionable; their details are printed as above.
+- **Unverified:** the node's claim only. A faulty or dishonest node could name any deployment. A deployment that was
+  re-placed or resumed since also lands here, because only its current run is on record. Check its events before acting.
+
+It then always lists the deployments Cloudana's records show on that node in the window. Without the key, or when the
+node has no log or does not answer, it lists every deployment running at that time; decide from the report's details.
+
+What is recorded, per connection: the time it opened, the deployment id, the protocol, the destination IP and port.
+Not recorded: content, byte counts, inbound traffic, DNS names, the tenant's identity (the deployment id leads to the
+owner wallet only through Cloudana's database), and connections the node's egress rules drop (private ranges, mail
+ports: those never left). The log stays on the node (30 days, at most 200 MB, oldest day deleted first) and is read
+only to answer such a query; answers are kept by the API for 30 days.
 
 ## 2. Decide
 

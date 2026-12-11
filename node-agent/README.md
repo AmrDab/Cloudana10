@@ -282,6 +282,18 @@ relay client forwards to, like storage checks) and is answered from `docker logs
 agent runs; anything else is 404. Nothing is written to disk and nothing is sent unasked. Direct (public-IP) nodes
 have no relay socket and therefore serve no logs.
 
+## Egress log (agents ≥ 1.15.0)
+
+So an abuse report about this machine's IP can be traced to one tenant deployment (docs/ABUSE.md §1), a container node
+records every new outbound connection its tenant containers open (`src/egress-log.ts`): `conntrack -E -e NEW` on the
+host (the image ships `conntrack`; the agent runs with `--network host --privileged`), kept to sources in the
+`cld-tenant` subnet, the source IP mapped to the deployment through `docker network inspect cld-tenant`. One JSON line
+per connection — `{ t, dep, proto, dst, dport }` — in `.data/egress/YYYY-MM-DD.jsonl` (the persisted volume): no
+content, no byte counts, no inbound traffic. Kept 30 days and at most 200 MB (oldest day deleted first). Nothing is
+sent unasked: the API's signed heartbeat key `egress` asks for a time window (optionally a destination IP and port) and
+the agent posts at most 500 matches to `POST /v1/nodes/egress-result`. Without a usable `conntrack` (or with containers
+off) the boot log says why and the node does not announce `egress-log`; a conntrack stream that ends is restarted.
+
 ## GPU workstations
 
 Nodes announce `gpu` when Docker answers **and** `nvidia-smi
@@ -400,5 +412,6 @@ and pre-start check against a fake docker/iptables (range and mail-port rules,
 `runsc` detection, refusals when a rule or the runtime is missing); drives the relay
 client against a local hub (the `ws` package viem installs) and a local upstream:
 ticket/legacy handling, forwarding, flow control, batching, cancel, every error
-code and reconnect, plus relay-mode listeners and reports — no Docker or GPU
+code and reconnect, plus relay-mode listeners and reports; parses conntrack events and attributes,
+writes, rotates, caps and searches the egress log — no Docker or GPU
 needed.

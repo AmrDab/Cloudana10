@@ -18,6 +18,7 @@ import {
 import type { ListedTemplate } from "./templates";
 import { FleetPin, placementOf, useFleetPin } from "./fleet";
 import { TrustPicker } from "./trust";
+import { RegionSelect } from "./region";
 
 type EnvRow = { key: string; value: string; secret: boolean };
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -47,6 +48,7 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
   const [size, setSize] = useState<Size>(() => sizeFor(d));
   const pin = useFleetPin();
   const [trust, setTrust] = useState<TrustTier>("verified");
+  const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -114,7 +116,7 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
             expectsSecrets: Object.keys(secrets).length > 0,
             ports: portList.map((p) => ({ container: p, protocol: "tcp" as const })),
             ...SIZES[size],
-            ...placementOf(pin),
+            ...placementOf(pin, region),
             trust,
           };
     try {
@@ -255,6 +257,9 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
           </Field>
           <Field label="Trust">
             <TrustPicker value={trust} onChange={setTrust} />
+          </Field>
+          <Field label="Region" htmlFor="dep-region">
+            <RegionSelect id="dep-region" value={region} onChange={setRegion} />
           </Field>
           <Field label="Run only on a fleet" htmlFor="dep-fleet">
             <FleetPin pin={pin} id="dep-fleet" showError={touched} />

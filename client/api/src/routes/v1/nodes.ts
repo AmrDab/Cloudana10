@@ -24,6 +24,9 @@ import { endpointAllowed } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
 import { agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
+import { EGRESS_CAPABILITY, egressInstructions } from "../../services/egress-log.service.js";
+import { EgressQueryOpSchema } from "./egress-log.js";
+import { requestRegion } from "../../services/regions.js";
 import { getEnv } from "../../config/env.js";
 import { issueTicket } from "../../../../../shared/relay-ticket.js";
 import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
@@ -38,7 +41,8 @@ const TAGS = ["Nodes"];
 /** "any-image": runs images outside the curated list (CLOUDANA_ANY_IMAGE=1; endpoint replicas need it). */
 /** "sandbox" (non-GPU containers under gVisor) and "egress-v2" (mail ports blocked): trust "community" needs both (docs/TRUST_TIERS.md). */
 /** "encrypted-volumes" (LUKS workstation volumes, agents ≥ 1.12.0): machines need it (docs/WORKSTATIONS.md §11). */
-const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes"];
+/** "egress-log" (agents ≥ 1.15.0): tenant connection metadata kept on the node, answered to egress queries (docs/ABUSE.md). */
+const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY];
 const NODE_SIGNED =
   "Node-signed: X-Node, X-Node-Timestamp (ms, ±60 s), X-Nonce (16 bytes hex, single use within 120 s), " +
   "X-Node-Signature = personal_sign(\"<METHOD> <path> <timestamp> <sha256(body) hex> <nonce>\").";
@@ -161,7 +165,11 @@ nodesRouter.openapi(announceRoute, async (c) => {
     agentVersion: body.agentVersion,
   });
   const quotaMb = workTypes.includes(STORAGE_CAPABILITY) ? Math.floor((body.storageGb ?? 0) * 1024) : 0;
-  await getD1().prepare("UPDATE nodes SET storage_quota_mb = ? WHERE address = ?").bind(quotaMb, node.address).run();
+  // The region Cloudflare places the request in (docs/REGIONS.md); kept as it was off Cloudflare (no request.cf).
+  await getD1()
+    .prepare("UPDATE nodes SET storage_quota_mb = ?, region = COALESCE(?, region) WHERE address = ?")
+    .bind(quotaMb, requestRegion(c.req.raw), node.address)
+    .run();
   await recordNodeNetwork(node.address, trustedClientIp(c), cfAsn(c));
   // The owner's event log, for bound nodes only: an unbound agent re-announces every few beats and no one reads its log.
   const logAnnounce = () => {
@@ -252,6 +260,8 @@ const HeartbeatResponseSchema = z.object({
   deployments: z.array(NodeDeploymentSchema),
   /** Storage-capable nodes only (docs/V4_STORAGE_PHASE1_CONTRACT.md): signed with assignment and deployments. */
   storage: z.array(StorageOpSchema).optional(),
+  /** `egress-log` nodes, only while an egress query for them is pending (docs/ABUSE.md): signed with the rest. */
+  egress: z.array(EgressQueryOpSchema).optional(),
   /** Signature over { nodeAddress, ts, nonce, body: { assignment, deployments } } — see GET /v1/nodes/instruction-key. Absent only when the API has no signing key. */
   sig: z.string().optional(),
   ts: z.number().optional(),
@@ -314,6 +324,9 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   // The row as the write left it (the fields the duties below read), without reading it again.
   const row = before && { ...before, last_seen: now, relay_at: body.relay === true ? now : before.relay_at, agent_version: reported ?? before.agent_version };
   if (row) await recordNodeNetwork(node, trustedClientIp(c), cfAsn(c), row);
+  // A node that moved (or announced before regions existed) gets its region here; written only when it changed.
+  const region = requestRegion(c.req.raw);
+  if (row && region && region !== row.region) await getD1().prepare("UPDATE nodes SET region = ? WHERE address = ?").bind(region, node).run();
   const version = reported ?? row?.agent_version ?? null;
   const allowed = agentVersionAllowed(version);
   // One statement says what this node has to do; idle nodes skip every scan (deployment-duties B-5).
@@ -335,6 +348,8 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   if (!allowed || suspended) deployments = deployments.filter((d) => d.action !== "start");
   // Storage-capable nodes get a third signed key; others keep the exact { assignment, deployments } body 1.3.x verifies.
   const storage = row ? await storageInstructions(node, row.work_types ?? null, allowed && !suspended).catch(() => null) : null;
+  // Egress queries (abuse tracing) reach suspended and outdated nodes too: answering one is not work.
+  const egress = row ? await egressInstructions(node, row.work_types ?? null, now).catch(() => null) : null;
   const instructions = {
     assignment:
       allowed && !suspended && activity && activity.assignedJobs > 0
@@ -345,6 +360,7 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
         : null,
     deployments,
     ...(storage ? { storage } : {}),
+    ...(egress ? { egress } : {}),
   };
   const envelope = await signInstruction(node, instructions);
   if (!envelope) log.api.warn("[nodes] INSTRUCTION_SIGNING_KEY is not set — heartbeat instructions go out unsigned (agents ignore them)");

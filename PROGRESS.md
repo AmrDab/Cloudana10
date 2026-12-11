@@ -935,7 +935,60 @@ that remained:
   agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
   CLI +1.
 
-### 45 · Machine image 1.1.0: Coder mode (Coder workspaces, part 1 of 2, 2026-12-10)
+### 45 · Regions: choose where a workload runs (2026-12-10)
+- Why: launch plan step 1 — users pick where a machine, workstation, container or endpoint runs ("US East · Virginia"
+  for the first rented server). `docs/REGIONS.md` has the list, the mapping and the VPN caveat.
+- API: `services/regions.ts` — 13 regions and `regionFromCf` (Cloudflare's country / US state / continent → region,
+  unknown → `other`). Columns `nodes.region` (set at announce, refreshed by heartbeats when it changes; kept off
+  Cloudflare) and `fleets.region_override` (admin: `POST`/`DELETE /v1/admin/fleets/{id}/region`, X-Internal-Key; it
+  wins for every node of the fleet). `spec.placement.region` (containers, workstations/machines, endpoints; static
+  refused; unknown id 400), enforced in `nodeTakes` so claim and resume both honour it, and pre-checked in assign,
+  preemption and the resume refusal; a "waiting for a node in region …" event when none is online. `GET /v1/network`
+  adds `regions` (bound regions, nodes online, free threads/memory from the usage reports when present).
+- Console: a Region select ("Anywhere" + regions with nodes online and their free capacity) under Trust on the machine,
+  workstation, container and endpoint forms, sent as `placement.region`; detail views show it.
+- Not done: the node agent is unchanged (the region comes from the request, not the agent); running work does not move
+  when a fleet's region changes.
+- Tests: API `regions.test.ts` (mapping table, derivation and refresh, admin override and its auth, claim
+  refuses/accepts, pin + region, endpoint replicas, static/unknown refused, resume, network output); matmul golden
+  snapshot gains `region: null` on node rows. Console: `region.test.ts`, machine spec carries the region.
+
+### 46 · Per-tenant egress log: abuse reports about a node's IP traced to one deployment (agent 1.15.0, 2026-12-10)
+- Why: tenant traffic leaves from the provider's IP; Computus (the first data-center partner) wants tenant traffic
+  "filtered, logged and traced" and abuse answered within 2 business days. Until now `lookup.mjs --node --at` could
+  only list every tenant running at the reported time (docs/ABUSE.md "Limit (2026-12)").
+- Agent 1.15.0 (`node-agent/src/egress-log.ts`): on container nodes, `conntrack -E -e NEW -o timestamp` (Debian
+  `conntrack` added to the image), kept to sources in the `cld-tenant` subnet; source IP → deployment from
+  `docker network inspect cld-tenant` (cld-<uuid> containers), read again when a connection is newer than the map and
+  the IP is unknown, the cached deployment no longer runs here (IP reuse) or the map is a minute old. One JSON line per
+  connection `{ t, dep, proto, dst, dport }` in `.data/egress/YYYY-MM-DD.jsonl`; 30 days, ≤ 200 MB (oldest day first;
+  today alone at the cap → new lines dropped, logged once a day). Fail-soft: no conntrack (or tenant network) → boot
+  log says why, `egress-log` not announced; a dead stream restarts with a backoff (5 s … 5 min).
+- Query path (node stays outbound-only): `POST /v1/admin/nodes/{address}/egress-query { from, to ≤ 24 h, dst?, dport? }`
+  (X-Internal-Key; 409 for a node without `egress-log`) stores a row in the new `egress_queries` table; that node's
+  heartbeats carry it as the signed key `egress` (only while pending, so other bodies are unchanged and older agents,
+  which never announce `egress-log`, never see it) until the node posts `POST /v1/nodes/egress-result` (node-signed,
+  ≤ 500 matches, once, only the node asked, before the 10-minute expiry) and `GET /v1/admin/egress-queries/{id}`
+  returns `state` (pending / answered / expired) and the matches oldest first. Rows older than 30 days are deleted
+  when a query is made. Suspended and outdated nodes still get queries (answering is not work).
+- The node's attributions are its claim: on receipt each match gets `verified` = the deployment's current run is on the
+  answering node and covers t ± 60 s (`deployments.node / started_at / stopped_at`). Unverified matches are kept and
+  shown, not dropped. Limit: started_at / node are reset when a deployment is re-queued or a machine resumed, so an
+  earlier run's connections show as unverified.
+- `scripts/abuse/lookup.mjs --node … --at … --dst <ip>[:port]`: with `CLOUDANA_INTERNAL_KEY` it asks the node (± 5 min),
+  polls, prints verified (actionable) and unverified attributions separately, details of the verified ones, and always
+  the deployments Cloudana's records show on the node in the window; without the key (or no answer) today's listing.
+- Docs: ABUSE.md (the "Limit" paragraph replaced: how to use it, what is and is not recorded), TRUST_TIERS.md §4,
+  node-agent README "Egress log".
+- Cost: an `egress-log` node's heartbeat runs one more indexed SELECT (pending queries; the partial index holds only
+  unanswered rows). Nodes without the capability are unchanged (heartbeat-cost test untouched).
+- Tests: agent `egress-log.selftest.ts` (66 checks: conntrack lines incl. garbage, subnet matching, IP → deployment
+  incl. new and reused IPs, retention, size cap, search by window / destination / port, 500 cap, fail-soft);
+  API `tests/egress-log.test.ts` (4: lifecycle with the agent's own verifier, attribution verified only for a run on
+  the answering node at that time (other node, stopped, never started, unknown → false; skew edge → true), expiry,
+  refusals and the 500 cap).
+
+### 47 · Machine image 1.1.0: Coder mode (Coder workspaces, part 1 of 2, 2026-12-10)
 - Why: companies running Coder can put workspaces on Cloudana machines. The Coder agent dials out to the Coder
   deployment (`CODER_AGENT_URL` + `CODER_AGENT_TOKEN`), which fits the relay-only model: no inbound port.
 - Image (`images/machine`, VERSION 1.1.0, same image name so the agent's `MACHINE_IMAGE` rule and `MACHINE_CAPS`

@@ -242,7 +242,8 @@ function Detail({ e }: { e: Endpoint }) {
             <dt className="text-faint">Image</dt><dd className="min-w-0 truncate text-text" title={d.spec.image}>{d.spec.image}</dd>
             <dt className="text-faint">Health</dt><dd className="text-text">GET {d.spec.health?.path ?? "/"} on port {d.spec.port}</dd>
             <dt className="text-faint">Cost</dt><dd className="text-text"><Cost e={d} /></dd>
-            {d.placement && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {d.placement.fleetId}</dd></>)}
+            {d.placement?.fleetId && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {d.placement.fleetId}</dd></>)}
+            {d.placement?.region && (<><dt className="text-faint">Region</dt><dd className="text-text">{d.placement.region}</dd></>)}
             {d.trust && (<><dt className="text-faint">Trust</dt><dd className="text-text">{d.trust}</dd></>)}
             <dt className="text-faint">Check</dt><dd className="text-muted-foreground">probed every minute; a failing replica is replaced</dd>
           </dl>
