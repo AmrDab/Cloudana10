@@ -336,3 +336,9 @@ CREATE TABLE IF NOT EXISTS deployment_volume_keys (
 CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour));
 CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at);
+-- Egress queries (docs/ABUSE.md §1): which tenant deployment on a node connected where; answered by the node.
+CREATE TABLE IF NOT EXISTS egress_queries (
+  id TEXT PRIMARY KEY, node TEXT NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dst TEXT, dport INTEGER,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, answered_at INTEGER, matches_json TEXT, truncated INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_egress_queries_pending ON egress_queries(node, expires_at) WHERE answered_at IS NULL;

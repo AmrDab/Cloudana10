@@ -6,11 +6,16 @@
 //       e.g. https://3e74ea69-f576-4317-8686-3c5f34b560f4.cloudana.run/phish.html
 //   node scripts/abuse/lookup.mjs --node <node address> --at <ISO time, e.g. 2026-12-10T14:05:00Z>
 //       which tenant deployments were running on that node then (for reports about the node's IP address)
+//   CLOUDANA_INTERNAL_KEY=… node scripts/abuse/lookup.mjs --node <address> --at <ISO time> --dst <ip>[:port]
+//       which deployment on that node connected to that destination within 5 minutes of that time: the node answers
+//       from its egress log (agent ≥ 1.15.0; POST /v1/admin/nodes/{address}/egress-query). Without the key (the API's
+//       INTERNAL_API_KEY, read from the environment only and never printed) it lists every deployment running then.
 //
-// It prints the deployment(s), the owner wallet, the node and the latest events. Nothing is changed; stopping a
-// deployment is scripts/abuse/stop.mjs.
+// It prints the deployment(s), the owner wallet, the node and the latest events. Nothing is changed (an egress query
+// only reads the node's log); stopping a deployment is scripts/abuse/stop.mjs.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,7 +25,7 @@ const ADDR = /^0x[0-9a-fA-F]{40}$/;
 
 function usage(msg) {
   if (msg) console.error(msg);
-  console.error("usage: lookup.mjs <url | host | deployment id>\n       lookup.mjs --node <0x… node address> --at <ISO time>");
+  console.error("usage: lookup.mjs <url | host | deployment id>\n       lookup.mjs --node <0x… node address> --at <ISO time> [--dst <ip>[:port]]");
   process.exit(2);
 }
 
@@ -62,11 +67,77 @@ function show(id) {
   }
 }
 
+/** "1.2.3.4", "1.2.3.4:25", "2001:db8::1" or "[2001:db8::1]:443" → { ip, port? }; null when it is none of those. */
+function parseDst(s) {
+  const m = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(s) ?? (isIP(s) ? [s, s] : /^([^:]+):(\d{1,5})$/.exec(s));
+  if (!m || !isIP(m[1]) || (m[2] !== undefined && Number(m[2]) > 65535)) return null;
+  return { ip: m[1].toLowerCase(), ...(m[2] !== undefined && { port: Number(m[2]) }) };
+}
+
+/** Exact attribution: ask the node's egress log (window at ± 5 min) and wait for its answer. null = no answer. */
+async function egressLookup(node, at, dst, key) {
+  const API = process.env.CLOUDANA_API ?? "https://api.cloudana.io";
+  const headers = { "content-type": "application/json", "x-internal-key": key };
+  const res = await fetch(`${API}/v1/admin/nodes/${node}/egress-query`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ from: at - 5 * 60_000, to: at + 5 * 60_000, dst: dst.ip, ...(dst.port !== undefined && { dport: dst.port }) }),
+  });
+  const created = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.log(`egress query refused (${res.status}): ${created?.error?.message ?? "no message"}`);
+    return null;
+  }
+  process.stdout.write(`egress query ${created.id}: waiting for the node's answer (its next heartbeats, up to 10 min) `);
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 5_000));
+    const q = await (await fetch(`${API}/v1/admin/egress-queries/${created.id}`, { headers })).json().catch(() => ({}));
+    if (q.state === "pending") {
+      process.stdout.write(".");
+      continue;
+    }
+    console.log("");
+    if (q.state !== "answered") {
+      console.log(`no answer (${q.state ?? q?.error?.message ?? "unknown"}): the node was offline or failed`);
+      return null;
+    }
+    return q;
+  }
+}
+
 const argv = process.argv.slice(2);
 if (argv[0] === "--node") {
   const node = (argv[1] ?? "").toLowerCase();
   const at = Date.parse(argv[argv.indexOf("--at") + 1] ?? "");
   if (!ADDR.test(node) || argv.indexOf("--at") < 0 || Number.isNaN(at)) usage("--node needs a 0x address and --at an ISO time");
+  const dst = argv.includes("--dst") ? parseDst(argv[argv.indexOf("--dst") + 1] ?? "") : undefined;
+  if (dst === null) usage("--dst needs an IP address, optionally with :port (IPv6 as [addr]:port)");
+  const key = process.env.CLOUDANA_INTERNAL_KEY;
+  if (dst && key) {
+    const target = `${dst.ip}${dst.port !== undefined ? ` port ${dst.port}` : ""}`;
+    const q = await egressLookup(node, at, dst, key);
+    if (q) {
+      const NONE = "(a container that is not a deployment)";
+      const byDep = new Map();
+      for (const m of q.matches) {
+        const k = m.dep ?? NONE;
+        const e = byDep.get(k) ?? { n: 0, first: m.t, last: m.t, ports: new Set() };
+        e.n++;
+        e.first = Math.min(e.first, m.t);
+        e.last = Math.max(e.last, m.t);
+        e.ports.add(`${m.proto}/${m.dport}`);
+        byDep.set(k, e);
+      }
+      const deps = [...byDep.keys()].filter((d) => d !== NONE);
+      console.log(`${deps.length} deployment(s) on ${node} connected to ${target} between ${when(q.from)} and ${when(q.to)}${q.truncated ? " (first 500 connections only)" : ""}`);
+      for (const [dep, e] of byDep) console.log(`  ${dep}: ${e.n} connection(s), ${when(e.first)} – ${when(e.last)}, ${[...e.ports].join(", ")}`);
+      for (const dep of deps) show(dep);
+      if (deps.length > 0) process.exit(0);
+      console.log("Nothing in the egress log for that destination then. Every deployment running at that time:");
+    } else console.log("Falling back to every deployment running at that time:");
+  } else if (dst) {
+    console.log("CLOUDANA_INTERNAL_KEY is not set: listing every deployment running then. With the key, the node's egress log names the exact deployment.");
+  }
   // Running then: started before `at` and not stopped before it.
   const rows = query(
     `SELECT id FROM deployments WHERE node = '${node}' AND started_at IS NOT NULL AND started_at <= ${at} ` +

@@ -935,6 +935,34 @@ that remained:
   agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
   CLI +1.
 
+### 45 · Per-tenant egress log: abuse reports about a node's IP traced to one deployment (agent 1.15.0, 2026-12-10)
+- Why: tenant traffic leaves from the provider's IP; Computus (the first data-center partner) wants tenant traffic
+  "filtered, logged and traced" and abuse answered within 2 business days. Until now `lookup.mjs --node --at` could
+  only list every tenant running at the reported time (docs/ABUSE.md "Limit (2026-12)").
+- Agent 1.15.0 (`node-agent/src/egress-log.ts`): on container nodes, `conntrack -E -e NEW -o timestamp` (Debian
+  `conntrack` added to the image), kept to sources in the `cld-tenant` subnet; source IP → deployment from
+  `docker network inspect cld-tenant` (cld-<uuid> containers), read again when a connection is newer than the map and
+  the IP is unknown, the cached deployment no longer runs here (IP reuse) or the map is a minute old. One JSON line per
+  connection `{ t, dep, proto, dst, dport }` in `.data/egress/YYYY-MM-DD.jsonl`; 30 days, ≤ 200 MB (oldest day first;
+  today alone at the cap → new lines dropped, logged once a day). Fail-soft: no conntrack (or tenant network) → boot
+  log says why, `egress-log` not announced; a dead stream restarts with a backoff (5 s … 5 min).
+- Query path (node stays outbound-only): `POST /v1/admin/nodes/{address}/egress-query { from, to ≤ 24 h, dst?, dport? }`
+  (X-Internal-Key; 409 for a node without `egress-log`) stores a row in the new `egress_queries` table; that node's
+  heartbeats carry it as the signed key `egress` (only while pending, so other bodies are unchanged and older agents,
+  which never announce `egress-log`, never see it) until the node posts `POST /v1/nodes/egress-result` (node-signed,
+  ≤ 500 matches, once, only the node asked, before the 10-minute expiry) and `GET /v1/admin/egress-queries/{id}`
+  returns `state` (pending / answered / expired) and the matches oldest first. Rows older than 30 days are deleted
+  when a query is made. Suspended and outdated nodes still get queries (answering is not work).
+- `scripts/abuse/lookup.mjs --node … --at … --dst <ip>[:port]`: with `CLOUDANA_INTERNAL_KEY` it asks the node (± 5 min),
+  polls, prints which deployment(s) connected there and their details; without the key (or no answer) today's listing.
+- Docs: ABUSE.md (the "Limit" paragraph replaced: how to use it, what is and is not recorded), TRUST_TIERS.md §4,
+  node-agent README "Egress log".
+- Cost: an `egress-log` node's heartbeat runs one more indexed SELECT (pending queries; the partial index holds only
+  unanswered rows). Nodes without the capability are unchanged (heartbeat-cost test untouched).
+- Tests: agent `egress-log.selftest.ts` (66 checks: conntrack lines incl. garbage, subnet matching, IP → deployment
+  incl. new and reused IPs, retention, size cap, search by window / destination / port, 500 cap, fail-soft);
+  API `tests/egress-log.test.ts` (3: lifecycle with the agent's own verifier, expiry, refusals and the 500 cap).
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
