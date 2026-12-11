@@ -118,3 +118,9 @@ placed only on GPUs of that tier, so an H100 owner is never paid the standard pr
 - Vast.ai: [getdeploying.com](https://getdeploying.com/gpus/nvidia-rtx-4090), [SynpixCloud](https://www.synpixcloud.com/blog/vast-ai-vs-runpod-rtx-4090-pricing)
 - AWS Fargate: [AWS](https://aws.amazon.com/fargate/pricing/), [Cloudchipr](https://cloudchipr.com/blog/aws-fargate-pricing)
 - Akash and H100 market: [Akash](https://akash.network/the-bid/h100-rental-price-2026-cost-per-hour/), [computeprices.com](https://computeprices.com/providers/akash/gpus/h100)
+
+## Spend caps
+
+An owner can cap hosting spend per UTC month (`PUT /v1/account/spend-cap`, in dollars or µCLD). A create or restart
+that would pass it is refused; a running deployment is billed for the hour it served and then stopped. See
+`docs/SPEND_CAPS.md`.

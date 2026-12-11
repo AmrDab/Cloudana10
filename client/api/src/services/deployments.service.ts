@@ -21,6 +21,7 @@ import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { getEnv } from "../config/env.js";
 import { capture, hold, release } from "./balance.service.js";
+import { spendCapRefusal } from "./spend-caps.service.js";
 import { recordHostingRewards } from "./ledger.service.js";
 import {
   checkSpec,
@@ -547,6 +548,8 @@ export async function createDeployment(input: {
   if (pin && !fleet) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
   const owner = normalizeAddress(input.owner);
   const replicas = input.kind === "endpoint" ? (checked.spec as EndpointSpec).replicas : 1;
+  const capped = await spendCapRefusal(owner, price * replicas);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(owner, price * replicas))) {
     const what = replicas > 1 ? `${replicas} replicas cost ${price * replicas} µCLD for the first hour` : `the first hour costs ${price} µCLD`;
     return { ok: false, code: "unprocessable", message: `Insufficient credits: ${what}` };

@@ -151,6 +151,10 @@ export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour))`,
   `CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at)`,
+  // Spend caps (docs/SPEND_CAPS.md): one monthly hosting cap per owner in µCLD; month-to-date spend is summed from
+  // deployment_bills by owner since the start of the UTC month.
+  `CREATE TABLE IF NOT EXISTS spend_caps (owner TEXT PRIMARY KEY, monthly_cap_ucld INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_deployment_bills_owner ON deployment_bills(owner, billed_at)`,
 ];
 
 const BALANCE_COLUMNS = [

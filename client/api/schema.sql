@@ -345,3 +345,7 @@ CREATE TABLE IF NOT EXISTS egress_queries (
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, answered_at INTEGER, matches_json TEXT, truncated INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_egress_queries_pending ON egress_queries(node, expires_at) WHERE answered_at IS NULL;
+-- Spend caps (docs/SPEND_CAPS.md): one monthly hosting cap per owner in µCLD; month-to-date spend is summed from
+-- deployment_bills by owner since the start of the UTC month.
+CREATE TABLE IF NOT EXISTS spend_caps (owner TEXT PRIMARY KEY, monthly_cap_ucld INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_deployment_bills_owner ON deployment_bills(owner, billed_at);

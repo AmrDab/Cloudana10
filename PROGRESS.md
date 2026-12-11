@@ -1084,7 +1084,100 @@ that remained:
 - Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
   follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
 
-### 51 · Price revision: vCPU $0.007, RAM $0.002, container disk $0.00005 per hour (proposed 2026-12-11)
+### 50 · Agent image release: no false failures on merges that leave the image unchanged (2026-12-11)
+- Why: "Build & push node agent image" failed on main for #134 (Dec 9), #143 and #144 (Dec 10) with "1.16.0 is already
+  published". Nothing was wrong with the release: those merges touched files the workflow's path filter watches
+  (`node-agent/deploy/*`, new `shared/ssh-key.ts`, `shared/image-ref.ts`) but that are not in the image, so there was
+  nothing new to publish. Published 1.16.0 (#142) is the current agent; no node is missing a change. The red runs hid
+  the one case that matters: an agent change merged without a version bump.
+- `node-agent/scripts/image-changed.sh <base> [<head>]`: lists the image inputs that changed: the Dockerfile and its
+  dockerignore, the agent's package and tsconfig files, `pouw/package.json`, and every repo file
+  `tsc -p node-agent/tsconfig.build.json` compiles (the agent's sources plus the pouw/ and shared/ modules they import).
+- Workflow: the `check` job runs it against the PR base (or the previous main commit) and exposes
+  `image_changed` = yes / no / unknown. On a PR, an image change with `node-agent/package.json` at the base's version
+  fails with the list of changed files. On main, an already-published version with no image change skips the publish,
+  sign and SBOM steps with a notice (green); with an image change, or a manual run, it still fails as before.
+- Tests: the script against real history: #142 → `package.json`, `auto-update.ts`, `deployments.ts`, `index.ts`;
+  #143, #144, #145 → nothing. The workflow change itself runs on this PR (it touches only the workflow and a script
+  outside the image, so `image_changed` = no and the check passes without a version bump).
+### 51 · `cloudana-set-token` keeps the node's other settings (2026-12-11)
+- Why: the helper rewrote `/etc/cloudana/fleet.env` with the token alone, so a token change on a server silently
+  dropped `CLOUDANA_ANY_IMAGE=1` (the data-center server's any-image service, docs/SERVICES.md) and
+  `CLOUDANA_AUTO_UPDATE=0`.
+- `deploy/install-ubuntu.sh`: the helper now replaces only the `CLOUDANA_FLEET_TOKEN=` line (written to a temp file in
+  /etc/cloudana and moved into place, mode 600); a malformed token still changes nothing. node-agent README
+  "Automatic updates" updated. Not an image input, so no agent version bump.
+- Tests: the helper extracted from the installer and run against a temp directory with a stub systemctl: fresh file
+  (token only, 600), token change with two other settings (both kept, token replaced), malformed token (exit 1,
+  file unchanged). `bash -n` on the installer. Not in CI (as for entry 49's unit helper).
+### 52 · Day-one runbook for the Computus R440 (docs, 2026-12-11)
+- `docs/DATACENTER_DAY_ONE.md`: before the hand-over (abuse mailbox test, fleet token, recommended agent version,
+  out-of-band console), first login (time sync, SSH passwords off, addresses recorded), the installer with the
+  firewall on, `CLOUDANA_ANY_IMAGE=1`, the log lines that prove each capability, verifying the fleet and setting
+  `us-east`, smoke tests (machine, any-image container, CPU endpoint, mail ports and private ranges blocked, egress
+  trace, abuse switch drill), abuse handling, monitoring until there is paging, capacity.
+- Tests: none (documentation). Every command and route in it was checked against the code on `main`.
+- **Day-one check.** `node-agent/deploy/check-node.sh` (run as root on the server, read-only but for two throwaway
+  test containers): Docker ≥ 28, overlay2, runsc, xfs + pquota, gVisor kernel, the unit, `fleet.env` mode and token,
+  agent tag, the boot log's capabilities / fleet / relay lines, SSH passwords off, ufw, and from a gVisor container
+  on `cld-tenant`: mail ports 25 and 587 and 169.254.169.254 blocked, HTTPS works. Tested with stubbed commands: a
+  healthy node (0 failed, exit 0), a node with password SSH, ext4, open mail ports, a group-readable token file and
+  no NTP (each a FAIL, exit 1), gVisor returning the host kernel (FAIL), and the agent down with no log (FAIL).
+### 53 · Contract toolchain: the critical handlebars advisories and other non-breaking fixes (2026-12-11)
+- Why: GitHub's 4 critical alerts were handlebars ≤ 4.7.9 (JavaScript injection in compile) in `contract/`'s lockfiles,
+  pulled in by the Hardhat toolchain (dev only; nothing ships to users). Dependabot's #24 for it was 260 commits behind.
+- `npm audit fix --package-lock-only` in `contract/` (no `--force`, so no major bumps; npm also rewrote `yarn.lock`):
+  handlebars 4.7.10; `npm audit` 62 → 50 (critical 1 → 0, high 20 → 9). What is left needs a major change of the
+  Hardhat toolbox, ethers v6 typechain or `ws` (SECURITY_AUDIT §3b), not done here.
+- Tests: CI's `npx hardhat compile && npx hardhat test` (this sandbox cannot download solc).
+### 54 · Security updates for the API, gateway, relay and keeper lockfiles (2026-12-11)
+- **Problem.** Dependabot reported known advisories in the API's and the three Workers' locked dependencies
+  (hono, vite, vitest, ws, wrangler/workerd and their transitive packages).
+- **Files.** `client/api/package-lock.json`, `client/api/yarn.lock`, `gateway/package-lock.json`,
+  `relay/package-lock.json`, `keeper/package-lock.json`. Lockfiles only, from `npm audit fix --package-lock-only`;
+  no `package.json` range changed.
+- **Results.** `npm audit`: API 11 → 5, gateway → 0, relay → 0, keeper → 4 moderate. The root (console) lockfile
+  was left out on purpose: its fix pulls `@solana/*` 5 → 8 and other wallet-stack majors, which belong with the
+  wallet-stack upgrade in SECURITY_AUDIT §3b, not a lockfile refresh.
+- **Tests.** `client/api`: `npm ci --legacy-peer-deps && npm run type-check && npm test`, 69 files, 632 tests pass.
+  `gateway`, `relay`, `keeper`: `npm ci && npx tsc --noEmit && npx vitest run`, 40, 34 and 30 tests pass.
+- **Deploy.** None. The Workers pick up the new wrangler only at their next deploy.
+### 55 · Uptime alert: a scheduled check that a region has a node online (2026-12-11)
+- **Problem.** Nothing alerted when the API or a region's nodes went offline (gap 3 in the data-center readiness
+  review); the day-one runbook only suggested an external keyword monitor.
+- **Files.** `scripts/monitor/check.mjs`, `scripts/monitor/check.test.mjs`, `.github/workflows/uptime.yml` (every 15
+  min, `MONITOR_REGIONS` / `MONITOR_MIN_NODES` repository variables), `.github/workflows/ci.yml` (new "Scripts —
+  node --test" job), `docs/MONITORING.md`.
+- **Why this shape.** A failed scheduled run emails the owner with no new account or service; the region rule
+  reads the public `/v1/network` regions list, so it needs no key. Two tries 20 s apart so one dropped request
+  is not an alert.
+- **Tests.** `node --test scripts/monitor/check.test.mjs`: 7 pass. `check.mjs` end to end against a local fake API:
+  healthy (exit 0, "us-east: 1"), a watched region with no node (exit 1, error line), API unreachable (exit 1).
+- **Deploy.** None. Turning on the region check is setting `MONITOR_REGIONS=us-east` once the server is online
+  (docs/MONITORING.md).
+### 56 · Monthly spend caps: an owner's hosting spend cannot pass the ceiling they set (2026-12-11)
+- Why: users comparing Cloudana with Cloudflare, Hetzner or DigitalOcean want to know the most a month can cost them.
+  No cap existed: an owner with credits kept paying for whatever ran.
+- API:
+  - New table `spend_caps (owner, monthly_cap_ucld, updated_at)` and index `idx_deployment_bills_owner` (schema.sql
+    and the V1_TABLES list; no column changed, nothing reordered).
+  - `services/spend-caps.service.ts`: month-to-date spend = this UTC month's `deployment_bills` by owner plus what is
+    held now on the owner's deployments; `spendCapRefusal(owner, adding)` refuses a hold that would pass the cap.
+  - Checked before the hold at create (`deployments.service`), at restart (`startAgain`) and at the hourly re-hold in
+    `bill()` (N4). At the re-hold the hour served is billed first; over the cap the row ends from a fresh read as
+    `monthly spend cap reached`, the same shape as out of credits, so no hold is stranded.
+  - `GET/PUT/DELETE /v1/account/spend-cap` (USD or µCLD in). `/v1/account/*` now goes through `requireAuth`; writes
+    are wallet only (an API key gets 403).
+- Money paths: no change to `hold`, `capture`, `release`, `chargeHour` or `settleHold`; a refused create holds
+  nothing; the billing test checks both hours served are billed once, the owner's held total is 0 and the free
+  balance moved by exactly one hour.
+- Tests: `tests/spend-caps.test.ts` (6): set/read/remove in dollars and µCLD; validation; a key can read but not raise
+  or remove; month-to-date counts this month only and allows spend equal to the cap; create refused with nothing
+  held; hourly re-hold ends the row after billing the hour served. Full API suite 638/638, `tsc` clean.
+- Not done: compute jobs are not counted (each has `maxPriceUcld`); no alert before the stop; no console control
+  (B-27). Bandwidth metering (B-28) and one-click export (B-29) logged as the next user controls.
+- Deploy: API only (the table is created on the next cold start by the schema fingerprint). No agent change.
+### 57 · Price revision: vCPU $0.007, RAM $0.002, container disk $0.00005 per hour (proposed 2026-12-11)
 - Why: Cloudana is now compared with general-purpose clouds for always-on CPU boxes. vCPU was overpriced and RAM
   underpriced, while RAM is what a server sells out of first. Machines drop about 12% (S $9.86, M $17.89, L $33.95);
   a 4 vCPU / 8 GB / 160 GB container is $37.96 a month, under DigitalOcean ($48), Lightsail ($84) and Cloudflare
