@@ -30,8 +30,10 @@ CI (`.github/workflows/ci.yml`) runs all of the above on every PR. A PR is merge
    rewrite or reorder existing entries; never drop columns.
 3. **Agent versions.** Never change `CURRENT_AGENT_VERSION` or the `MIN_AGENT_VERSION` default in
    `client/api/src/services/instruction-signing.service.ts`: older agents would lose all work. Gate a new agent
-   feature with its own minimum (see `INPUT_FETCH_AGENT`, `wt.minAgent`). Any change under `node-agent/` must bump
-   `node-agent/package.json` `version` (the image workflow publishes by version and fails otherwise).
+   feature with its own minimum (see `INPUT_FETCH_AGENT`, `wt.minAgent`). Any change to what the agent image is built
+   from must bump `node-agent/package.json` `version`: the image workflow publishes by version, and its PR check fails
+   when `node-agent/scripts/image-changed.sh` lists a changed input at an unchanged version. Deploy scripts, the
+   README and `shared/*.ts` modules the agent does not import are not inputs and need no bump.
 4. **Money paths** (`ledger.service.ts`, `jobs.service.ts` submit/claw, `balance.service.ts`, the v2 contract, the
    keeper) keep their invariants: nothing minted without a verified job or a captured fee; lane A + treasury ≤ fees
    burned; lane B ≤ the epoch budget and the chain allowance; claws are wallet-wide within the hold. Add a test for any
