@@ -545,9 +545,13 @@ provider USD payouts · community hosting opens (owner decision, TRUST_TIERS §3
 - [ ] Spend cap in the console and alerts at 80% / 100%
 - [ ] Bandwidth metering and a free allowance (B-28)
 - [ ] One-click data export (B-29)
+## Price revision (2026-12-11)
+- [x] vCPU $0.007, RAM $0.002, container disk $0.00005 per hour in API and console defaults, docs and the price test
+- [ ] Owner merges; API and console deploy together
+
 
 ### Node slicing (2026-12-11)
-- [x] host reserve scales with the node (RAM ⅛, 1–4 GB; 2 threads at 16+, 1 at 8+); container cap = one per 2 GB of tenant RAM, floor 5, ceiling 32 (PROGRESS 57)
+- [x] host reserve scales with the node (RAM ⅛, 1–4 GB; 2 threads at 16+, 1 at 8+); container cap = one per 2 GB of tenant RAM, floor 5, ceiling 32 (PROGRESS 58)
 - [x] docs/NODE_SLICING.md: what is enforced today, R440 slice counts, overcommit policy, microVM tier, gaps
 - [ ] day one on the R440: `systemd-detect-virt`, `/dev/kvm`, vmx flags (decides whether the microVM tier is possible)
 - [ ] B-30 disk IO and bandwidth limits; B-31 microVM tier
