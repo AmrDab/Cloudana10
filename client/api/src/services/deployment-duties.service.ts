@@ -36,6 +36,7 @@ import {
   getDeploymentRow,
   getOwnedRow,
   accountSuspension,
+  isSealedV2,
   suspendedMessage,
   volumeKeptUntil,
   type DeploymentRow,
@@ -587,8 +588,13 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
  * agent reopens the same volume. The node must have confirmed the stop (its volume is closed and kept, and a late
  * "stopped" report cannot end the new run), and must still be one placement would choose (resumeRefusal) — checked
  * again in the statement that re-assigns it, with the owner's suspension, so neither can be raced in.
+ *
+ * `secrets`: a workstation whose template declares secretEnv (expectsSecrets) may carry a new sealed payload for this
+ * run — sealed to its node with the deployment-bound aad, as PATCH /secrets takes it — which replaces the stored one in
+ * the same statement (a Coder workspace's agent token is new on every start). Without it the stored payload, sealed to
+ * the same node, goes out again; a row that has none waits for PATCH /secrets as at create.
  */
-export async function startAgain(owner: string, id: string, now = Date.now()): Promise<StartResult> {
+export async function startAgain(owner: string, id: string, secrets?: { sealedEnv: string; node?: string }, now = Date.now()): Promise<StartResult> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
   if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
@@ -603,6 +609,22 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
   if (volumeKeptUntil(row, now) === null) {
     return { ok: false, code: "conflict", message: `volume no longer kept: its node keeps it ${keepDays} ${keepDays === 1 ? "day" : "days"} after the stop` };
   }
+  if (secrets) {
+    if (specOf(row).expectsSecrets !== true) {
+      return { ok: false, code: "validation_failed", message: "sealedEnv: this workstation takes no sealed secrets (its template declares none)" };
+    }
+    if (!isSealedV2(secrets.sealedEnv)) {
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: "sealedEnv must be a v2 payload bound to this deployment (shared/sealed.ts seal(pubkey, plaintext, sealedEnvAad(id)))",
+      };
+    }
+    if (!secrets.node) return { ok: false, code: "validation_failed", message: "node: name the node the payload was sealed to" };
+    if (normalizeAddress(secrets.node) !== row.node) {
+      return { ok: false, code: "conflict", message: `its volume is kept on node ${row.node}, not ${normalizeAddress(secrets.node)}: seal to that node's key (nodePubkey on GET /deployments/{id})` };
+    }
+  }
   const refused = await resumeRefusal(row);
   if (refused) return { ok: false, code: "conflict", message: refused };
   const price = row.price_ucld_per_hour;
@@ -612,14 +634,14 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
     .prepare(
       "UPDATE deployments SET status = 'assigned', status_reason = NULL, assigned_at = ?, started_at = NULL, stopped_at = NULL, stop_acked_at = NULL, " +
         "endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, probe_fail = 0, " +
-        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node " +
+        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node, sealed_env = COALESCE(?, sealed_env) " +
         "WHERE id = ? AND status = ? AND node = ? AND purge_pending = 0 AND held_ucld = 0 AND stop_acked_at IS NOT NULL " +
         // The placement rules and the owner's standing, in the same statement: a fleet un-verified or revoked, a node
         // drained, unbound or stripped of a capability, or a suspension since the checks above cannot be raced in.
         `AND ${takes} AND EXISTS (SELECT 1 FROM nodes WHERE address = ? AND payout IS NOT NULL) ` +
         "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
     )
-    .bind(now, price, id, row.status, row.node, ...binds, row.node, row.owner)
+    .bind(now, price, secrets?.sealedEnv ?? null, id, row.status, row.node, ...binds, row.node, row.owner)
     .run();
   if ((r.meta?.changes ?? 0) === 0) {
     await release(row.owner, price);
@@ -629,7 +651,7 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
     const why = fresh && fresh.status === row.status ? await resumeRefusal(fresh) : null;
     return { ok: false, code: "conflict", message: why ?? "deployment changed while starting — retry" };
   }
-  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held`, now);
+  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held${secrets ? "; sealed secrets replaced for this run" : ""}`, now);
   return { ok: true };
 }
 

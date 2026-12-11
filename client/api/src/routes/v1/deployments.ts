@@ -6,7 +6,8 @@
  *   PATCH  /v1/deployments/:id           — workstations: extend maxHours while assigned|running
  *   PATCH  /v1/deployments/:id/secrets   — set sealedEnv while queued|assigned (containers)
  *   DELETE /v1/deployments/:id[?purge=1]  — stop now (purge: workstation volume too); the node confirms on its next heartbeat
- *   POST   /v1/deployments/:id/start     — workstations: start a stopped one again on its node (volume kept); holds the first hour
+ *   POST   /v1/deployments/:id/start     — workstations: start a stopped one again on its node (volume kept); holds the first hour;
+ *                                           optional sealedEnv replaces its secrets for the run (templates with secretEnv)
  *   POST/GET /v1/deployments/:id/keys, DELETE …/keys/:keyId — endpoint visitor keys (docs/V4_ENDPOINTS_CONTRACT.md)
  * Another owner's deployment answers 404, the same as a missing one.
  * The GETs first re-queue the caller's deployments whose node went offline (as heartbeats do for all).
@@ -389,7 +390,8 @@ const secretsRoute = createRoute({
   tags: TAGS,
   description:
     "sealedEnv = base64(ephemeralPubkey(65) ‖ nonce(24) ‖ ciphertext) sealed to nodePubkey (V3 §6). Containers and endpoint replicas (per replica id) created with expectsSecrets only; " +
-    "never workstations (400). Accepted once a node is assigned (nodePubkey on GET) and only once: after the start went out with a payload it cannot be replaced (409) — stop and redeploy.",
+    "workstations only when their template declares secretEnv (400 otherwise). Accepted once a node is assigned (nodePubkey on GET) and only once: after the start went out with a payload it cannot be replaced (409) — stop and redeploy " +
+    "(a workstation: stop, then POST /deployments/{id}/start with a new sealedEnv).",
   security: BEARER_AUTH,
   request: {
     params: IdParam,
@@ -474,9 +476,24 @@ const startRoute = createRoute({
     "Workstations and machines: start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
     "also a failed one whose volume is still kept). Holds the first hour as a create does (422 if short). It is never moved to " +
     "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
-    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone, no longer in its region).",
+    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone, no longer in its region). " +
+    "A workstation whose template declares secretEnv may send `sealedEnv` (sealed to its node's key with the deployment-bound aad, as for PATCH /deployments/{id}/secrets) " +
+    "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again.",
   security: BEARER_AUTH,
-  request: { params: IdParam },
+  request: {
+    params: IdParam,
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: z.object({
+            sealedEnv: z.string().min(1).max(16_384).regex(/^[A-Za-z0-9+/]*={0,2}$/, "sealedEnv must be base64").optional(),
+            node: EthAddressSchema.optional().openapi({ description: "The node the payload was sealed to: the one that keeps the volume (`node` on GET)" }),
+          }),
+        },
+      },
+    },
+  },
   responses: responses(
     { 200: json(z.object({ status: z.literal("success"), deploymentStatus: z.literal("assigned") }), "Assigned to its node again") },
     400,
@@ -490,7 +507,15 @@ const startRoute = createRoute({
 });
 
 deploymentsRouter.openapi(startRoute, async (c) => {
-  const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id);
+  let body: { sealedEnv?: string; node?: string } = {};
+  try {
+    body = (c.req.valid("json") as typeof body | undefined) ?? {};
+  } catch {
+    body = {};
+  }
+  if (body.node && !body.sealedEnv) return fail(c, "validation_failed", "node: send it with sealedEnv (the node the payload was sealed to)");
+  const secrets = body.sealedEnv ? { sealedEnv: body.sealedEnv, node: body.node } : undefined;
+  const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id, secrets);
   return r.ok ? ok(c, { deploymentStatus: "assigned" as const }) : fail(c, r.code, r.message);
 });
 

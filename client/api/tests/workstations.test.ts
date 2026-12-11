@@ -436,11 +436,14 @@ describe("connect and hours", () => {
     expect(JSON.stringify((await detail(u.jwt, web)).events)).toContain("t0k-2"); // the owner's session still sees it
   });
 
-  it("a workstation spec refuses expectsSecrets (a start held for a seal that can never land); false is dropped", async () => {
+  it("a workstation spec refuses expectsSecrets unless its template declares secrets (a start held for a seal nothing asks for); false is dropped", async () => {
     const u = await user();
     const res = await create(u.jwt, WS({ gpu: { count: 0 }, expectsSecrets: true } as Partial<WorkstationSpec>));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toMatch(/workstations take no sealed secrets/);
+    expect((await res.json()).error.message).toMatch(/only when its template declares them/);
+    // A template without secretEnv does not lift it.
+    const viaTemplate = await create(u.jwt, WS({ gpu: { count: 0 }, expectsSecrets: true } as Partial<WorkstationSpec>), { templateId: "ws-code-server" });
+    expect(viaTemplate.status).toBe(400);
     const id = await createId(u.jwt, WS({ gpu: { count: 0 }, expectsSecrets: false } as Partial<WorkstationSpec>));
     expect(JSON.parse((await row(id))!.spec_json)).not.toHaveProperty("expectsSecrets");
   });
@@ -461,7 +464,7 @@ describe("connect and hours", () => {
     expect((await authed(u.jwt, "GET", `/v1/deployments/${web}/logs`)).status).not.toBe(403);
   });
 
-  it("PATCH /secrets refuses workstations, for the owner and for a deployments-scoped key: nothing is injected into one", async () => {
+  it("PATCH /secrets refuses a workstation whose template declares no secrets, for the owner and for a deployments-scoped key: nothing is injected into one", async () => {
     const u = await user();
     const node = await boundNode(GPU_CAPS, [RTX4090]);
     const id = await createId(u.jwt, WS({ gpu: { count: 0 } }));
@@ -469,7 +472,7 @@ describe("connect and hours", () => {
     const sealed = Buffer.concat([Buffer.from([2, 4]), Buffer.alloc(64 + 24 + 16, 1), Buffer.from("ws")]).toString("base64");
     const own = await authed(u.jwt, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealed, node: node.address });
     expect(own.status).toBe(400);
-    expect((await own.json()).error.message).toMatch(/workstations take no sealed secrets/);
+    expect((await own.json()).error.message).toMatch(/takes no sealed secrets \(its template declares none\)/);
     const key = (await (await authed(u.jwt, "POST", "/v1/keys", { name: "deployer", scopes: ["deployments"] })).json()).key.token as string;
     expect((await authed(key, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealed, node: node.address })).status).toBe(400);
     expect((await row(id))!.sealed_env).toBeNull();
@@ -533,13 +536,13 @@ describe("network and templates", () => {
     expect(after.workstationsRunning - before.workstationsRunning).toBe(1);
   });
 
-  it("serves the 8 workstation templates and the machine right after Static sites; create fills run fields from the template", async () => {
+  it("serves the 8 workstation templates and the machines right after Static sites; create fills run fields from the template", async () => {
     const body = await (await call("/v1/templates")).json();
     expect(body.data.map((c: { title: string }) => c.title).slice(0, 2)).toEqual(["Static sites", "Workstations"]);
     const ws = body.data[1].templates as Record<string, any>[];
     expect(ws.map((t) => t.id)).toEqual([
       "ws-jupyter-cuda", "ws-code-server", "ws-linux-desktop", "ws-pytorch-ssh", "ws-comfyui", "ws-sd-webui", "ws-ollama-webui", "ws-blender",
-      "machine-ubuntu",
+      "machine-ubuntu", "coder-workspace",
     ]);
     for (const t of ws) {
       expect(t, t.id).toMatchObject({ kind: "workstation", curated: true, image: expect.any(String), gpu: expect.any(Object), workdir: expect.any(String) });

@@ -247,8 +247,11 @@ export type SpecCheck =
   | { ok: true; spec: StaticSpec | ContainerSpec | WorkstationSpec | EndpointSpec }
   | { ok: false; code: "validation_failed" | "payload_too_large"; message: string; details?: unknown };
 
-/** Validate a spec for its kind (shape, index.html, size limits). */
-export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
+/**
+ * Validate a spec for its kind (shape, index.html, size limits). `templateSecrets`: the workstation's template declares
+ * secretEnv (createDeployment knows), so its spec may expect sealed secrets.
+ */
+export function checkSpec(kind: ApiKind, raw: unknown, opts: { templateSecrets?: boolean } = {}): SpecCheck {
   if (kind === "static") {
     // The static schema would strip it silently, and the owner would believe the site pinned.
     if (raw && typeof raw === "object" && "placement" in raw) {
@@ -288,11 +291,15 @@ export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
   if (parsed.data.trust === "community" && (parsed.data.gpu?.count ?? 0) > 0) {
     return { ok: false, code: "validation_failed", message: 'spec.trust: GPU work runs on verified fleets only (GPU containers are not sandboxed); use trust "verified" or remove the GPU' };
   }
-  // Workstations take no sealed secrets (the node issues their access token): a start held for a seal that can never
-  // land would wait a day, pin the slot and fail — refuse the flag outright.
-  if (kind === "workstation" && (parsed.data as { expectsSecrets?: boolean }).expectsSecrets !== undefined) {
+  // A workstation takes sealed secrets only when its template declares them (coder-workspace's agent token): any other
+  // start held for a seal that nothing asks for would wait a day, pin the slot and fail — refuse the flag outright.
+  if (kind === "workstation" && !opts.templateSecrets && (parsed.data as { expectsSecrets?: boolean }).expectsSecrets !== undefined) {
     if ((parsed.data as { expectsSecrets?: boolean }).expectsSecrets === true) {
-      return { ok: false, code: "validation_failed", message: "spec.expectsSecrets: workstations take no sealed secrets (the node issues the access token); remove it" };
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: "spec.expectsSecrets: a workstation takes sealed secrets only when its template declares them (secretEnv); remove it",
+      };
     }
     delete (parsed.data as { expectsSecrets?: boolean }).expectsSecrets;
   }
@@ -404,7 +411,8 @@ let curatedImages: Set<string> | null = null;
 /** Curated images (workstation templates) plus IMAGE_ALLOWLIST (comma-separated regexes, optional env). */
 export function imageAllowed(image: string): boolean {
   curatedImages ??= new Set(WORKSTATION_TEMPLATES.map((t) => t.image).filter((i): i is string => !!i));
-  if (curatedImages.has(image)) return true;
+  // Every published machine version, not only the one the templates pin: a machine made on an older one starts again.
+  if (curatedImages.has(image) || isMachine({ image })) return true;
   const extra = process.env.IMAGE_ALLOWLIST?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
   return extra.some((re) => {
     try {

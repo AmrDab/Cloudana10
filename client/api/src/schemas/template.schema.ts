@@ -30,6 +30,7 @@ export const TemplateSchema = z.object({
   storageMb: z.number().int().optional(),
   secretEnv: z.array(z.string()).optional().openapi({ description: "env keys to supply sealed" }),
   env: z.record(z.string()).optional(),
+  requiredEnv: z.array(z.string()).optional().openapi({ description: "plain env keys the spec must set" }),
   files: z.array(z.object({ path: z.string(), contentBase64: z.string() })).optional(),
   // Workstation templates only (docs/WORKSTATIONS.md §6)
   gpu: z

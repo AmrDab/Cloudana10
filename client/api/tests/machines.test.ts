@@ -19,7 +19,7 @@ import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
 import { runDutiesCron } from "../src/services/deployment-duties.service.js";
-import { imageAllowed, requiredCapabilities } from "../src/services/deployment-spec.js";
+import { checkSpec, imageAllowed, requiredCapabilities } from "../src/services/deployment-spec.js";
 import { MACHINE_IMAGE, WORKSTATION_TEMPLATES } from "../src/services/template-workstations.js";
 import { sealV2, volumeKeyAad } from "../src/lib/sealed.js";
 
@@ -526,5 +526,142 @@ describe("sealing", () => {
     );
     expect(openV2("0x" + "11".repeat(32), golden, volumeKeyAad("golden"))).toBe("ab".repeat(32));
     expect(() => volumeKeyAad("../x")).toThrow();
+  });
+});
+
+// ── Coder workspaces (docs/CODER.md): the coder-workspace template, sealed secrets on a workstation, sealedEnv on start ──
+describe("coder-workspace", () => {
+  const URL = "https://coder.example.com";
+  const CODER = (o: Record<string, unknown> = {}) => MACHINE({ env: { CODER_AGENT_URL: URL }, ...o });
+  const createCoder = (jwt: string, spec: unknown) =>
+    authed(jwt, "POST", "/v1/deployments", { templateId: "coder-workspace", name: "ws", kind: "workstation", spec });
+  /** What the client seals: JSON env, bound to the deployment (shared/sealed.ts sealedEnvAad). */
+  const aad = (id: string) => `cloudana-deployment:${id}`;
+  const sealToken = (nodePubkey: string, id: string, token: string) => sealV2(nodePubkey, JSON.stringify({ CODER_AGENT_TOKEN: token }), aad(id));
+  const pubOf = (n: PrivateKeyAccount) => n.publicKey.slice(2);
+
+  it("is a machine template: the agent token sealed, its URL required, the machine image and sizes", () => {
+    const t = WORKSTATION_TEMPLATES.find((x) => x.id === "coder-workspace")!;
+    expect(t).toMatchObject({
+      kind: "workstation", image: MACHINE_IMAGE, cpu: 1000, memMb: 2048, gpu: { count: 0 }, access: { ssh: true }, workdir: "/root", sshPort: 22,
+      secretEnv: ["CODER_AGENT_TOKEN"], requiredEnv: ["CODER_AGENT_URL"],
+    });
+    expect(MACHINE_IMAGE).toBe("ghcr.io/amrdab/cloudana-machine:1.1.0");
+    expect(t.readme).toMatch(/Required env: `CODER_AGENT_URL`/);
+    expect(t.readme).toMatch(/Required secrets: `CODER_AGENT_TOKEN`/);
+    // checkSpec: expectsSecrets only with a template that declares secrets; the machine rules still apply.
+    const ok = checkSpec("workstation", CODER({ expectsSecrets: true }), { templateSecrets: true });
+    expect(ok.ok && ok.spec).toMatchObject({ expectsSecrets: true, volume: { encrypted: true }, access: { ssh: { user: "root" } } });
+    expect(checkSpec("workstation", CODER({ expectsSecrets: true })).ok).toBe(false);
+    for (const bad of [{ gpu: { count: 1 } }, { access: { ssh: { publicKey: KEY }, web: { port: 22 } } }, { volume: { sizeGb: 10, keepDays: 1, encrypted: false } }]) {
+      expect(checkSpec("workstation", CODER({ expectsSecrets: true, ...bad }), { templateSecrets: true }).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("create needs CODER_AGENT_URL, holds the start for the sealed token, and the start carries it bound to the deployment", async () => {
+    const fleet = await verifiedFleet(op);
+    const bob = await user();
+    const { n, priv } = await node(MACHINE_NODE, fleet);
+    for (const env of [undefined, {}, { CODER_AGENT_URL: " " }]) {
+      const res = await createCoder(bob.jwt, MACHINE(env ? { env } : {}));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.message).toBe("spec.env.CODER_AGENT_URL: the coder-workspace template needs it");
+    }
+    const res = await createCoder(bob.jwt, CODER());
+    expect(res.status).toBe(201);
+    const id = (await res.json()).id as string;
+    expect(JSON.parse((await row(id))!.spec_json)).toMatchObject({ expectsSecrets: true, env: { CODER_AGENT_URL: URL } });
+    expect((await beat(n)).map((d) => d.id)).not.toContain(id); // assigned, waiting for the token
+    const got = await detail(bob.jwt, id);
+    expect(got.deployment.awaitingSecrets).toBe(true);
+    expect(got.nodePubkey).toBe(pubOf(n));
+
+    // A deployments-scoped key (what a Coder provisioner holds) seals it.
+    const key = (await (await authed(bob.jwt, "POST", "/v1/keys", { name: "coder", scopes: ["read", "deployments"] })).json()).key.token as string;
+    const sealed = sealToken(got.nodePubkey, id, "tok-1");
+    expect((await authed(key, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealed, node: n.address })).status).toBe(200);
+    const start = (await beat(n)).find((d) => d.id === id) as Instruction & { sealedEnv?: string };
+    expect(start).toMatchObject({ action: "start", sealedEnv: sealed, volumeKey: expect.any(String), spec: { env: { CODER_AGENT_URL: URL } } });
+    expect(JSON.parse(openV2(priv, start.sealedEnv!, aad(id)))).toEqual({ CODER_AGENT_TOKEN: "tok-1" });
+    // Bound to this deployment: under another deployment's aad it does not open (the agent opens with the id it starts).
+    expect(() => openV2(priv, start.sealedEnv!, aad(crypto.randomUUID()))).toThrow();
+
+    // An explicit expectsSecrets:false is honoured: the start goes out at once, without a token (Coder mode stays off).
+    const plain = await createCoder(bob.jwt, CODER({ expectsSecrets: false }));
+    const pid = (await plain.json()).id as string;
+    const pstart = (await beat(n)).find((d) => d.id === pid) as Instruction & { sealedEnv?: string };
+    expect(pstart.action).toBe("start");
+    expect(pstart.sealedEnv).toBeUndefined();
+  });
+
+  /** A Coder workspace that ran with token tok-1 and was stopped; its node confirmed the stop. */
+  async function stoppedCoder() {
+    const fleet = await verifiedFleet(op);
+    const bob = await user();
+    const { n, priv } = await node(MACHINE_NODE, fleet);
+    const id = (await (await createCoder(bob.jwt, CODER())).json()).id as string;
+    await beat(n);
+    const first = sealToken(pubOf(n), id, "tok-1");
+    expect((await authed(bob.jwt, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: first, node: n.address })).status).toBe(200);
+    await beat(n);
+    await report(n, id, { status: "running" });
+    expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${id}`)).status).toBe(200);
+    await beat(n);
+    await report(n, id, { status: "stopped" });
+    return { id, n, priv, bob, first };
+  }
+  const startWith = (jwt: string, id: string, body: unknown) => authed(jwt, "POST", `/v1/deployments/${id}/start`, body);
+
+  it("start again with sealedEnv replaces the token for that run; without it the stored one goes out again", async () => {
+    const { id, n, priv, bob } = await stoppedCoder();
+    const key = (await (await authed(bob.jwt, "POST", "/v1/keys", { name: "coder", scopes: ["read", "deployments"] })).json()).key.token as string;
+    const second = sealToken(pubOf(n), id, "tok-2");
+    const res = await startWith(key, id, { sealedEnv: second, node: n.address });
+    expect(res.status).toBe(200);
+    expect(await row(id)).toMatchObject({ status: "assigned", sealed_env: second, volume_node: n.address.toLowerCase() });
+    expect((await messages(bob.jwt, id))[0]).toBe(`started again by the owner on node ${n.address.toLowerCase()}; first hour held; sealed secrets replaced for this run`);
+    const start = (await beat(n)).find((d) => d.id === id) as Instruction & { sealedEnv?: string };
+    expect(start).toMatchObject({ action: "start", sealedEnv: second });
+    expect(JSON.parse(openV2(priv, start.sealedEnv!, aad(id)))).toEqual({ CODER_AGENT_TOKEN: "tok-2" });
+
+    // Stopped again and started without a payload: the stored one (tok-2, sealed to this node) goes out.
+    await report(n, id, { status: "running" });
+    expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${id}`)).status).toBe(200);
+    await beat(n);
+    await report(n, id, { status: "stopped" });
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    expect((await beat(n)).find((d) => d.id === id)).toMatchObject({ action: "start", sealedEnv: second });
+  });
+
+  it("refuses a payload for another node, an unbound or malformed one, a node alone, and one for a machine without secrets", async () => {
+    const { id, n, bob, first } = await stoppedCoder();
+    const balance = await getBalanceUcld(bob.addr);
+    const refused = async (jwt: string, did: string, body: unknown, status: number, re: RegExp) => {
+      const res = await startWith(jwt, did, body);
+      expect(res.status, String(re)).toBe(status);
+      expect((await res.json()).error.message).toMatch(re);
+    };
+    const other = privateKeyToAccount(generatePrivateKey());
+    await refused(bob.jwt, id, { sealedEnv: sealToken(pubOf(other), id, "tok-x"), node: other.address }, 409, /its volume is kept on node 0x[0-9a-f]{40}, not 0x/);
+    const v1 = Buffer.concat([Buffer.from([4]), Buffer.alloc(64 + 24 + 16, 1)]).toString("base64");
+    await refused(bob.jwt, id, { sealedEnv: v1, node: n.address }, 400, /v2 payload bound to this deployment/);
+    await refused(bob.jwt, id, { sealedEnv: "not base64!", node: n.address }, 400, /base64/);
+    await refused(bob.jwt, id, { sealedEnv: sealToken(pubOf(n), id, "tok-y") }, 400, /node: name the node/);
+    await refused(bob.jwt, id, { node: n.address }, 400, /send it with sealedEnv/);
+    expect(await row(id)).toMatchObject({ status: "stopped", held_ucld: 0, sealed_env: first });
+    expect(await getBalanceUcld(bob.addr)).toEqual(balance);
+
+    // A plain machine declares no secrets: no payload on start (and none by PATCH).
+    const m = await stoppedMachine();
+    await refused(m.bob.jwt, m.id, { sealedEnv: sealToken(pubOf(m.n), m.id, "tok"), node: m.n.address }, 400, /takes no sealed secrets/);
+    expect(await row(m.id)).toMatchObject({ status: "stopped", sealed_env: null });
+  });
+
+  it("a machine made on an older image version is still allowed and starts again after the template moves on", async () => {
+    const old = "ghcr.io/amrdab/cloudana-machine:1.0.1";
+    expect(imageAllowed(old)).toBe(true);
+    const { id, n, bob } = await stoppedMachine(MACHINE({ image: old }));
+    expect((await startAgain(bob.jwt, id)).status).toBe(200);
+    expect((await beat(n)).find((d) => d.id === id)).toMatchObject({ action: "start", spec: { image: old }, imageAllowed: true });
   });
 });
