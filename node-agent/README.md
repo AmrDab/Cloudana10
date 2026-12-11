@@ -46,6 +46,8 @@ exits.
 - `CLOUDANA_ANY_IMAGE=1` — run any image the network sends (announced as
   `any-image`; GPU endpoints bring their own image, so a GPU node needs this)
 - `CLOUDANA_SITE` — as `--site`
+- `CLOUDANA_AUTO_UPDATE=1` and `CLOUDANA_IMAGE_TAG_FILE` — automatic updates (set by the `cloudana-node` unit; see
+  "Automatic updates")
 
 ## Signed instructions
 
@@ -272,7 +274,12 @@ private key (`.data/<name>.json`) can open it, only for the deployment it was
 sealed for, and any tampering or a payload moved to another deployment makes
 decryption fail. Agents from 1.5.0 refuse the old unbound (v1) payloads. They
 are decrypted in memory just before `docker run` — note they are then visible
-to anyone with Docker access on this machine (e.g. `docker inspect`).
+to anyone with Docker access on this machine (e.g. `docker inspect`). When the
+start carries `secretKeys` (signed; a workstation whose template declares
+`secretEnv`, such as `coder-workspace`), agents from 1.16.0 take only those
+keys from the payload and drop the rest (their names are logged, never their
+values), so a sealed payload cannot override plain env such as
+`CODER_AGENT_URL`. Without `secretKeys`, every key is used, as before.
 
 ## Logs (agents ≥ 1.6.0)
 
@@ -293,6 +300,37 @@ content, no byte counts, no inbound traffic. Kept 30 days and at most 200 MB (ol
 sent unasked: the API's signed heartbeat key `egress` asks for a time window (optionally a destination IP and port) and
 the agent posts at most 500 matches to `POST /v1/nodes/egress-result`. Without a usable `conntrack` (or with containers
 off) the boot log says why and the node does not announce `egress-log`; a conntrack stream that ends is restarted.
+
+## Automatic updates (agents ≥ 1.16.0)
+
+A node installed with `deploy/install-ubuntu.sh` or `deploy/multipass-cloud-init.yaml` updates its agent by itself
+(`src/auto-update.ts`):
+
+- **When.** The agent announces `auto-update` only when `CLOUDANA_AUTO_UPDATE=1` and the file named by
+  `CLOUDANA_IMAGE_TAG_FILE` (`/etc/cloudana/agent-tag`, mounted from the host by the unit) is a writable file. The API
+  then adds `agentUpdate: { version }` to the **signed** heartbeat body, only while the node runs an older agent than
+  `RECOMMENDED_AGENT_VERSION`. The agent acts only on a verified body, never on a version at or below its own, and never
+  on anything that is not `x.y.z`. At the next heartbeat where no deployment start, stop or purge is in flight, no
+  status report is waiting, no egress query is being answered and no job is running, it writes the version to the tag
+  file, logs one line (`auto-update: 1.16.0 → 1.17.0 …`) and exits with code 0. It tries each version at most once an
+  hour (remembered in `.data/auto-update.json`, which survives the restart). Containers keep running across the restart,
+  as for any agent restart.
+- **Restart.** systemd restarts the unit (`Restart=always`). Before each start, `cloudana-agent-image prepare` (written
+  by the installer to `/usr/local/sbin`) pulls `ghcr.io/amrdab/cloudana-node-agent:<tag>` and tags it
+  `cloudana-node-agent:current`, which the unit runs (`--pull never`). 10 minutes after a start, if the agent still
+  runs, its tag is recorded in `/etc/cloudana/agent-tag.good`.
+- **Rollback.** If the pull fails, the unit runs the last tag that worked (`agent-tag.good`), or a local copy, or the
+  installer's default. If a new tag starts 3 times without staying up 10 minutes, the unit goes back to the last tag
+  that worked. The old agent is then offered the new version again, at most once an hour: a bad release costs at most
+  3 failed starts an hour, and the node keeps running the old agent in between.
+- **Opt out.** Put `CLOUDANA_AUTO_UPDATE=0` in `/etc/cloudana/fleet.env` (after `cloudana-set-token`, which rewrites
+  that file) and `systemctl restart cloudana-node`. The node then stays on the tag in `/etc/cloudana/agent-tag`; edit it
+  to move by hand. Running the installer again writes its own version there unless the node already runs a newer one.
+- **Pinning the network's version (owner).** `RECOMMENDED_AGENT_VERSION` in `client/api/wrangler.toml` `[vars]` is the
+  version offered; deploy the API to change it (no agent build needed). Raise it only after that image is published;
+  lowering it never downgrades a node; remove it to offer nothing. It is separate from `MIN_AGENT_VERSION`, the floor
+  below which nodes get no work.
+- Nodes installed before 1.16.0 have neither the helper nor the tag file: run the installer once more to switch them over.
 
 ## GPU workstations
 

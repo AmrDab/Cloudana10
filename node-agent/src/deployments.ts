@@ -39,6 +39,12 @@ export interface DeploymentCommand {
   relayed?: boolean;
   /** Workstation with volume.encrypted: its volume key, sealed to this node with volumeKeyAad(id) (volumes.ts). */
   volumeKey?: string;
+  /**
+   * The env keys the template declares secret (agents ≥ 1.16.0; workstation starts with sealedEnv): only these are taken
+   * from the opened payload, so a sealed key cannot override plain spec env (e.g. a Coder workspace's CODER_AGENT_URL).
+   * Absent: every key in the payload, as before.
+   */
+  secretKeys?: string[];
 }
 
 /** Prefix of the `failed` message when this node cannot serve a deployment at all (the API re-queues it elsewhere). */
@@ -207,6 +213,11 @@ export class DeploymentManager {
   /** Whether this agent runs, or is starting, the deployment (the ops server answers logs only for these). */
   knows(id: string): boolean {
     return this.records.has(id) || this.busy.has(id);
+  }
+
+  /** No start/stop/purge in flight and no status report waiting: a safe point to restart the agent (auto-update.ts). */
+  idle(): boolean {
+    return this.busy.size === 0 && this.pending.size === 0;
   }
 
   private save() {
@@ -413,8 +424,8 @@ export class DeploymentManager {
         if (!h.ok) throw new Error(`${NODE_CANNOT_SERVE} hardening check failed: ${h.reason}`);
       }
       if (kind === "static") ports = [await this.startStatic(id, cmd.spec as StaticSpec, relayed)];
-      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed));
-      else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey));
+      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed, cmd.secretKeys));
+      else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey, cmd.secretKeys));
       else throw new Error(`unknown kind ${JSON.stringify(kind)}`);
     } catch (err) {
       await this.cleanup(id, kind, keepDaysOf(cmd.spec), kept);
@@ -435,13 +446,13 @@ export class DeploymentManager {
     return port;
   }
 
-  private async startContainer(id: string, spec: ContainerSpec, sealedEnv: string | undefined, relayed: boolean): Promise<{ ports: number[]; gpus?: number[] }> {
+  private async startContainer(id: string, spec: ContainerSpec, sealedEnv: string | undefined, relayed: boolean, secretKeys?: unknown): Promise<{ ports: number[]; gpus?: number[] }> {
     if (!spec || !Array.isArray(spec.ports)) throw new Error("container spec has no ports array");
     // Reserve GPUs before the first await so concurrent starts cannot pick the same device (as workstations do).
     const used = new Set([...this.gpuAlloc.values()].flat());
     const gpus = pickGpus(gpuCountOf(spec), this.o.gpus ?? this.o.gpuCount ?? 0, used, spec.gpu?.minVramGb, spec.gpu?.class);
     if (gpus.length) this.gpuAlloc.set(id, gpus);
-    const env: Record<string, string> = { ...(spec.env ?? {}), ...this.openSealed(id, sealedEnv) };
+    const env: Record<string, string> = { ...(spec.env ?? {}), ...this.openSealed(id, sealedEnv, secretKeys) };
     const taken = this.takenPorts();
     const hostPorts: number[] = [];
     for (let i = 0; i < spec.ports.length; i++) {
@@ -479,8 +490,10 @@ export class DeploymentManager {
   /**
    * Secrets are opened under the aad of the deployment that is about to start (shared/sealed.ts v2): a payload sealed
    * for another deployment — however it got onto this id's instruction — fails its tag and nothing is injected.
+   * With `secretKeys` (signed, from the template) only those keys are taken: any other key in the payload is dropped,
+   * so it can never override plain spec env. Without it (older API, or no declared secrets) every key, as before.
    */
-  private openSealed(id: string, sealedEnv?: string): Record<string, string> {
+  private openSealed(id: string, sealedEnv?: string, secretKeys?: unknown): Record<string, string> {
     if (!sealedEnv) return {};
     let secret: unknown;
     try {
@@ -490,7 +503,13 @@ export class DeploymentManager {
       throw new Error(`could not open sealed env (${why})`);
     }
     if (!secret || typeof secret !== "object" || Array.isArray(secret)) throw new Error("sealed env is not an object");
-    return secret as Record<string, string>;
+    if (secretKeys === undefined) return secret as Record<string, string>;
+    // Malformed (not a list of names): nothing is taken, never everything.
+    const allowed = new Set(Array.isArray(secretKeys) ? secretKeys.filter((k): k is string => typeof k === "string") : []);
+    const kept = Object.entries(secret).filter(([k]) => allowed.has(k));
+    const dropped = Object.keys(secret).filter((k) => !allowed.has(k));
+    if (dropped.length) this.o.log(`deployment ${id}: sealed env keys not declared secret, ignored: ${dropped.join(", ")}`);
+    return Object.fromEntries(kept) as Record<string, string>;
   }
 
   /**
@@ -519,6 +538,7 @@ export class DeploymentManager {
     sealedEnv: string | undefined,
     relayed: boolean,
     volumeKey?: string,
+    secretKeys?: unknown,
   ): Promise<{ ports: number[]; keepDays: number; report: StatusBody; gpus: number[]; sshPort?: number }> {
     validateWorkstation(spec);
     const encrypted = spec.volume?.encrypted === true;
@@ -535,7 +555,7 @@ export class DeploymentManager {
     const gpus = pickGpus(gpuCountOf(spec), this.o.gpus ?? this.o.gpuCount ?? 0, used, spec.gpu?.minVramGb, spec.gpu?.class);
     this.gpuAlloc.set(id, gpus);
     const token = spec.tokenEnv && spec.access.web ? newWebToken() : undefined;
-    const env = workstationEnv(spec, this.openSealed(id, sealedEnv), token);
+    const env = workstationEnv(spec, this.openSealed(id, sealedEnv, secretKeys), token);
     const taken = this.takenPorts();
     const ports: WorkstationPorts = {};
     for (const k of ["web", "ssh"] as const) {

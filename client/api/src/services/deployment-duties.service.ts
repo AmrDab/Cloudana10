@@ -51,6 +51,7 @@ export const opensSealedV2 = (agentVersion: string | null | undefined): boolean 
 /** Capability of a node that runs images outside the curated list (agent: CLOUDANA_ANY_IMAGE=1). */
 export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
+import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
 import { COMMUNITY_CAPABILITIES, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
@@ -90,6 +91,12 @@ export interface NodeInstruction {
   relayed?: boolean;
   /** "start" of a workstation with an encrypted volume: its key, sealed to this node (volume-keys.service.ts). */
   volumeKey?: string;
+  /**
+   * "start" with sealedEnv of a workstation whose template declares secretEnv: the agent (≥ 1.16.0) takes only these
+   * keys from the payload, so sealed env cannot override plain spec env (a Coder workspace's CODER_AGENT_URL). Not sent
+   * for containers: the console lets their owner mark any variable secret.
+   */
+  secretKeys?: string[];
 }
 
 const LIVE = "('assigned','running','unreachable')";
@@ -1210,6 +1217,14 @@ async function instructions(node: string): Promise<NodeInstruction[]> {
   });
   // An encrypted workstation volume's start carries its key, sealed to this node (volume-keys.service.ts).
   for (const i of own) if (i.action === "start" && (i.spec?.volume as { encrypted?: boolean } | undefined)?.encrypted === true) i.volumeKey = (await volumeKeyFor(i.id, node)) ?? undefined;
+  // A workstation's sealed payload is limited to the keys its template declares secret.
+  const templateOf = new Map((rows.results ?? []).map((r) => [r.id, r.template_id]));
+  for (const i of own) {
+    const templateId = templateOf.get(i.id);
+    if (i.action !== "start" || i.kind !== "workstation" || !i.sealedEnv || !templateId) continue;
+    const keys = (await new TemplateService().getTemplateById(templateId))?.secretEnv;
+    if (keys?.length) i.secretKeys = [...keys];
+  }
   const all = [...own, ...(stale.results ?? []).map((r): NodeInstruction => ({ id: r.id, action: "stop", kind: kindOf(r), spec: null }))];
   // Stops first, so a preempted workstation frees its GPUs before the work that preempted it starts.
   return [...all.filter((i) => i.action !== "start"), ...all.filter((i) => i.action === "start")];

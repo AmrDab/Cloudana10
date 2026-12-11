@@ -9,6 +9,11 @@
 # volumes), and the node agent as the systemd unit `cloudana-node`, waiting for /etc/cloudana/fleet.env. The node
 # needs no inbound ports (it reaches the network outbound, through the relay). Idempotent: safe to run again.
 #
+# Automatic updates (node-agent/README.md): the unit runs the tag in /etc/cloudana/agent-tag, which the agent rewrites
+# when the API offers a newer release (signed); a tag that fails to pull or to stay up falls back to the last one that
+# worked. Opt out with CLOUDANA_AUTO_UPDATE=0 in /etc/cloudana/fleet.env. Running this again never moves a node that
+# updated itself back to an older tag.
+#
 # Options (environment):
 #   CLOUDANA_DOCKER_GB      size of Docker's xfs loop file (default: half the free space on /, at least 40)
 #   CLOUDANA_AGENT_VERSION  agent image tag (default below)
@@ -16,7 +21,7 @@
 #                           own firewall rules and access are left alone.
 set -euo pipefail
 
-AGENT_VERSION="${CLOUDANA_AGENT_VERSION:-1.15.0}"
+AGENT_VERSION="${CLOUDANA_AGENT_VERSION:-1.16.0}"
 MACHINE_IMAGE="ghcr.io/amrdab/cloudana-machine:1.0.1"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -84,6 +89,68 @@ systemctl restart docker
 step "node agent ${AGENT_VERSION}"
 docker pull "ghcr.io/amrdab/cloudana-node-agent:${AGENT_VERSION}"
 docker pull "$MACHINE_IMAGE"
+# The tag the unit runs: this installer's, unless the node already runs a newer one (auto-update never goes back).
+cur="$(tr -d '[:space:]' 2>/dev/null < /etc/cloudana/agent-tag || true)"
+if [[ ! "$cur" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$(printf '%s\n%s\n' "$cur" "$AGENT_VERSION" | sort -V | tail -1)" = "$AGENT_VERSION" ]; then
+  echo "$AGENT_VERSION" > /etc/cloudana/agent-tag
+fi
+echo "agent tag: $(cat /etc/cloudana/agent-tag)"
+sed "s/@AGENT_VERSION@/${AGENT_VERSION}/" > /usr/local/sbin/cloudana-agent-image <<'HELPER'
+#!/bin/bash
+# The node agent image the cloudana-node unit runs (node-agent/README.md "Automatic updates").
+#   prepare  before each start: pull the tag in /etc/cloudana/agent-tag (the agent writes it on a signed update offer)
+#            and tag it cloudana-node-agent:current. A failed pull, or a tag that did not stay up 10 minutes in 3 starts,
+#            runs the last tag that worked (/etc/cloudana/agent-tag.good) instead.
+#   good     10 minutes after a start, if the agent still runs: record its tag as the last one that worked.
+set -uo pipefail
+IMAGE=ghcr.io/amrdab/cloudana-node-agent
+DEFAULT=@AGENT_VERSION@
+WANT_FILE=/etc/cloudana/agent-tag
+GOOD_FILE=/etc/cloudana/agent-tag.good
+TRIES_FILE=/var/lib/cloudana/agent-tag.tries
+RUN_FILE=/run/cloudana-agent-tag
+tag_in() { local t; t="$(tr -d '[:space:]' 2>/dev/null < "$1")"; [[ "$t" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] && echo "$t"; }
+have() { docker image inspect "$IMAGE:$1" >/dev/null 2>&1; }
+pull() { timeout 600 docker pull -q "$IMAGE:$1" >/dev/null; }
+use() {
+  docker tag "$IMAGE:$1" cloudana-node-agent:current || exit 1
+  echo "$1" > "$RUN_FILE"
+  echo "cloudana-node: agent image $1${2:+ ($2)}"
+  exit 0
+}
+case "${1:-}" in
+  prepare)
+    want="$(tag_in "$WANT_FILE")" || want="$DEFAULT"
+    [ -e "$WANT_FILE" ] || echo "$want" > "$WANT_FILE" # the agent's container mounts it, so it must exist as a file
+    good="$(tag_in "$GOOD_FILE")" || good=""
+    if [ -n "$good" ] && [ "$want" != "$good" ]; then
+      tt=""; tn=0
+      read -r tt tn 2>/dev/null < "$TRIES_FILE" || true
+      { [ "$tt" = "$want" ] && [[ "$tn" =~ ^[0-9]+$ ]]; } || tn=0
+      if [ "$tn" -ge 3 ]; then
+        { have "$good" || pull "$good"; } && use "$good" "$want did not stay up in 3 starts"
+      fi
+      mkdir -p "$(dirname "$TRIES_FILE")"
+      echo "$want $((tn + 1))" > "$TRIES_FILE"
+    fi
+    pull "$want" && use "$want"
+    echo "cloudana-node: pulling $IMAGE:$want failed" >&2
+    [ -n "$good" ] && { have "$good" || pull "$good"; } && use "$good" "the last tag that worked"
+    have "$want" && use "$want" "local copy"
+    [ "$want" != "$DEFAULT" ] && { have "$DEFAULT" || pull "$DEFAULT"; } && use "$DEFAULT" "installer default"
+    echo "cloudana-node: no agent image to run" >&2
+    exit 1
+    ;;
+  good)
+    [ "$(docker inspect -f '{{.State.Running}}' cloudana-node 2>/dev/null)" = true ] || exit 0
+    t="$(tag_in "$RUN_FILE")" || exit 0
+    echo "$t" > "$GOOD_FILE"
+    rm -f "$TRIES_FILE"
+    ;;
+  *) echo "usage: cloudana-agent-image prepare|good" >&2; exit 2 ;;
+esac
+HELPER
+chmod 755 /usr/local/sbin/cloudana-agent-image
 cat > /etc/systemd/system/cloudana-node.service <<UNIT
 [Unit]
 Description=Cloudana node agent (container)
@@ -93,14 +160,22 @@ ConditionPathExists=/etc/cloudana/fleet.env
 [Service]
 Restart=always
 RestartSec=10
+TimeoutStartSec=30min
+# Automatic updates on; CLOUDANA_AUTO_UPDATE=0 in fleet.env turns them off (EnvironmentFile wins over Environment).
+Environment=CLOUDANA_AUTO_UPDATE=1
+EnvironmentFile=/etc/cloudana/fleet.env
 ExecStartPre=-/usr/bin/docker rm -f cloudana-node
-ExecStart=/usr/bin/docker run --rm --name cloudana-node --network host --privileged --user root \\
+ExecStartPre=/usr/local/sbin/cloudana-agent-image prepare
+ExecStart=/usr/bin/docker run --rm --pull never --name cloudana-node --network host --privileged --user root \\
   --env-file /etc/cloudana/fleet.env -e CLOUDANA_ALLOW_CONTAINERS=1 -e CLOUDANA_ENCRYPTED_VOLUMES=1 \\
+  -e CLOUDANA_AUTO_UPDATE -e CLOUDANA_IMAGE_TAG_FILE=/etc/cloudana/agent-tag \\
+  -v /etc/cloudana/agent-tag:/etc/cloudana/agent-tag \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v /var/lib/docker:/var/lib/docker:ro,rslave \\
   -v /var/lib/cloudana/volumes:/var/lib/cloudana/volumes:rshared \\
   -v cloudana-key:/app/dist/node-agent/.data \\
-  ghcr.io/amrdab/cloudana-node-agent:${AGENT_VERSION}
+  cloudana-node-agent:current
+ExecStartPost=/bin/sh -c '(sleep 600; /usr/local/sbin/cloudana-agent-image good) >/dev/null 2>&1 &'
 ExecStop=/usr/bin/docker stop cloudana-node
 [Install]
 WantedBy=multi-user.target

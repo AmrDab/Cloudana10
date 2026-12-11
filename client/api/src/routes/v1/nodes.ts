@@ -22,7 +22,7 @@ import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
 import { endpointAllowed } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
-import { agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
+import { AUTO_UPDATE_CAPABILITY, agentUpdateFor, agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
 import { EGRESS_CAPABILITY, egressInstructions } from "../../services/egress-log.service.js";
 import { EgressQueryOpSchema } from "./egress-log.js";
@@ -122,9 +122,10 @@ nodesRouter.openapi(announceRoute, async (c) => {
   const storage = storageCapable(body.agentVersion, body.storageGb, relayOn && body.workTypes.includes(RELAY_CAPABILITY));
   // relay-streams (SSH and WebSockets through the relay) means something only next to a relay this API runs.
   const streams = relayOn && body.workTypes.includes(RELAY_CAPABILITY);
+  // auto-update (agents ≥ 1.16.0 under the cloudana-node unit): the heartbeat may carry a signed agentUpdate.
   const known = [
     ...workTypeIds(), ...HOSTING_CAPABILITIES, ...(relayOn ? [RELAY_CAPABILITY] : []), ...(storage ? [STORAGE_CAPABILITY] : []),
-    ...(streams ? [STREAMS_CAPABILITY] : []),
+    ...(streams ? [STREAMS_CAPABILITY] : []), AUTO_UPDATE_CAPABILITY,
   ];
   let workTypes = body.workTypes.filter((w) => known.includes(w));
   if (workTypes.length === 0) return fail(c, "validation_failed", `workTypes must include one of: ${known.join(", ")}`);
@@ -138,7 +139,7 @@ nodesRouter.openapi(announceRoute, async (c) => {
   const publicHost = body.publicHost ? normalizeHost(body.publicHost) : undefined;
   const hostPublic = !!publicHost && endpointAllowed(`http://${body.publicHost}/`, dev) && (dev || publicHost === normalizeHost(trustedClientIp(c)));
   if (!hostPublic && !relay) workTypes = workTypes.filter((w) => !HOSTING_CAPABILITIES.includes(w));
-  if (workTypes.every((w) => w === RELAY_CAPABILITY || w === STORAGE_CAPABILITY || w === STREAMS_CAPABILITY)) {
+  if (workTypes.every((w) => w === RELAY_CAPABILITY || w === STORAGE_CAPABILITY || w === STREAMS_CAPABILITY || w === AUTO_UPDATE_CAPABILITY)) {
     return fail(c, "validation_failed", "hosting capabilities need the relay or a public publicHost equal to the node's own IP");
   }
   // Only a verified public host is stored: endpoints (legacy direct nodes, workstation SSH) are checked against it.
@@ -247,6 +248,8 @@ const NodeDeploymentSchema = z.object({
   relayed: z.boolean().optional(),
   /** "start" of a workstation with an encrypted volume: its key, sealed to this node (shared/sealed.ts volumeKeyAad). */
   volumeKey: z.string().optional(),
+  /** "start" with sealedEnv of a workstation whose template declares secretEnv: agents ≥ 1.16.0 take only these keys from it. */
+  secretKeys: z.array(z.string()).optional(),
 });
 
 const StorageOpSchema = z.union([
@@ -262,6 +265,8 @@ const HeartbeatResponseSchema = z.object({
   storage: z.array(StorageOpSchema).optional(),
   /** `egress-log` nodes, only while an egress query for them is pending (docs/ABUSE.md): signed with the rest. */
   egress: z.array(EgressQueryOpSchema).optional(),
+  /** `auto-update` nodes on an agent below RECOMMENDED_AGENT_VERSION only: the version to move to, signed with the rest. */
+  agentUpdate: z.object({ version: z.string() }).optional(),
   /** Signature over { nodeAddress, ts, nonce, body: { assignment, deployments } } — see GET /v1/nodes/instruction-key. Absent only when the API has no signing key. */
   sig: z.string().optional(),
   ts: z.number().optional(),
@@ -350,6 +355,8 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   const storage = row ? await storageInstructions(node, row.work_types ?? null, allowed && !suspended).catch(() => null) : null;
   // Egress queries (abuse tracing) reach suspended and outdated nodes too: answering one is not work.
   const egress = row ? await egressInstructions(node, row.work_types ?? null, now).catch(() => null) : null;
+  // Updates reach suspended and outdated nodes too (a fix may be what they need): never lower than what they run.
+  const agentUpdate = row ? agentUpdateFor(version, row.work_types) : null;
   const instructions = {
     assignment:
       allowed && !suspended && activity && activity.assignedJobs > 0
@@ -361,6 +368,7 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
     deployments,
     ...(storage ? { storage } : {}),
     ...(egress ? { egress } : {}),
+    ...(agentUpdate ? { agentUpdate } : {}),
   };
   const envelope = await signInstruction(node, instructions);
   if (!envelope) log.api.warn("[nodes] INSTRUCTION_SIGNING_KEY is not set — heartbeat instructions go out unsigned (agents ignore them)");

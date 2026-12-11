@@ -123,6 +123,8 @@ export const envSchema = z.object({
   RELAY_URL: z.string().default("wss://relay.cloudana.io/connect"),
   RELAY_FRESH_SECONDS: int(45),
   MIN_AGENT_VERSION: z.string().default("1.3.0"),
+  /** Agent release offered (signed) to `auto-update` nodes on an older one (instruction-signing.service.ts); unset: none. */
+  RECOMMENDED_AGENT_VERSION: z.string().optional(),
   // Storage phase 1 (docs/V4_STORAGE_PHASE1_CONTRACT.md): key-encryption key (Worker secret, base64 of 32 bytes; unset
   // → no provider copies, artifacts stay R2-only; DEV_MODE uses a fixed dev key), copies per object, copy retention.
   STORAGE_KEK: z.string().optional(),
