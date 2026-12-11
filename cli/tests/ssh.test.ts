@@ -1,5 +1,5 @@
 /** `cloudana ssh`: the stdin/stdout pipe with its end-to-end window, proxy mode, and running ssh as ProxyCommand. */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { PassThrough, Writable } from "node:stream";
 import { run } from "../src/cli.js";
 import { ACK_EVERY, WINDOW_BYTES, hostFromUrl, pipe, proxyCommand, sshProtocols, sshUrl, trustedHost, type SocketLike } from "../src/ssh.js";
@@ -195,7 +195,8 @@ describe("cloudana ssh", () => {
       stdin: new PassThrough(),
       stdout: out.out,
     });
-    await tick();
+    // run() reads its config before it opens the socket; wait for that instead of a fixed 5 ms (slow CI runners).
+    await vi.waitFor(() => expect(opened).not.toBeNull(), { timeout: 2000, interval: 5 });
     expect(opened).toEqual({ url: `wss://${HOST}/_cld/ssh`, protocols: ["cloudana-tcp.v1", `bearer.${KEY}`] });
     f.ws.onopen!({});
     f.ws.onmessage!({ data: new TextEncoder().encode("banner").buffer });
