@@ -1084,6 +1084,14 @@ that remained:
 - Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
   follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
 
+### 52 · Day-one runbook for the Computus R440 (docs, 2026-12-11)
+- `docs/DATACENTER_DAY_ONE.md`: before the hand-over (abuse mailbox test, fleet token, recommended agent version,
+  out-of-band console), first login (time sync, SSH passwords off, addresses recorded), the installer with the
+  firewall on, `CLOUDANA_ANY_IMAGE=1`, the log lines that prove each capability, verifying the fleet and setting
+  `us-east`, smoke tests (machine, any-image container, CPU endpoint, mail ports and private ranges blocked, egress
+  trace, abuse switch drill), abuse handling, monitoring until there is paging, capacity.
+- Tests: none (documentation). Every command and route in it was checked against the code on `main`.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
