@@ -42,7 +42,8 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
 
   const [name, setName] = useState("");
   const [image, setImage] = useState("vllm/vllm-openai:v0.6.3");
-  const [command, setCommand] = useState("--model Qwen/Qwen2.5-7B-Instruct --max-model-len 8192");
+  // Empty on purpose: the user names their model; Cloudana never picks one (docs/POSITIONING.md).
+  const [command, setCommand] = useState("");
   const [port, setPort] = useState(8000);
   const [health, setHealth] = useState("/health");
   const [grace, setGrace] = useState(10);
@@ -136,7 +137,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
             </div>
             <div className="mt-3">
               <SubLabel htmlFor="ep-cmd">Command (optional)</SubLabel>
-              <input id="ep-cmd" value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} placeholder="arguments after the image" className={cn(input, "font-mono text-[13px]")} />
+              <input id="ep-cmd" value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} placeholder="--model <your model repo> --max-model-len 8192" className={cn(input, "font-mono text-[13px]")} />
             </div>
           </Section>
 

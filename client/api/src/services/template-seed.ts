@@ -164,7 +164,7 @@ const GROUPS: { title: string; description: string; items: C[] }[] = [
     items: [
       { name: "Ollama", summary: "Run open LLMs (Llama, Mistral, Qwen…) behind a simple API.", image: "ollama/ollama:latest", ports: [11434], cpu: 4000, memMb: 8192, storageMb: 20480, logo: "ollama" },
       { name: "Open WebUI", summary: "Chat interface for local LLMs via Ollama or an OpenAI-compatible API.", image: "ghcr.io/open-webui/open-webui:main", ports: [8080], cpu: 1000, memMb: 2048, storageMb: 4096, logo: null },
-      { name: "vLLM", summary: "High-throughput OpenAI-compatible LLM server (GPU node recommended).", image: "vllm/vllm-openai:latest", ports: [8000], cpu: 4000, memMb: 16384, storageMb: 30720, logo: null, command: ["--model", "Qwen/Qwen2.5-0.5B-Instruct"] },
+      { name: "vLLM", summary: "High-throughput OpenAI-compatible LLM server (GPU node recommended). Bring your own model: set the start command to --model <your model repo>.", image: "vllm/vllm-openai:latest", ports: [8000], cpu: 4000, memMb: 16384, storageMb: 30720, logo: null },
       { name: "Stable Diffusion WebUI", summary: "AUTOMATIC1111 web UI for image generation (GPU node recommended).", image: "universonic/stable-diffusion-webui:latest", ports: [8080], cpu: 4000, memMb: 16384, storageMb: 30720, logo: null },
       { name: "Jupyter", summary: "JupyterLab with the scientific Python stack.", image: "quay.io/jupyter/scipy-notebook:latest", ports: [8888], cpu: 1000, memMb: 2048, storageMb: 5120, logo: "jupyter" },
       { name: "LocalAI", summary: "OpenAI-compatible API for local models on CPU.", image: "localai/localai:latest-cpu", ports: [8080], cpu: 4000, memMb: 8192, storageMb: 20480, logo: null },
