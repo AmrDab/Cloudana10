@@ -8,6 +8,12 @@ async function main() {
   const CLD_TOKEN = process.env.CLD_TOKEN_ADDRESS || "0xcfd19DF5a3f963Dabf52aC7B46d4780Cc0E599e2";
   const PROVIDER_REGISTRY = process.env.PROVIDER_REGISTRY_ADDRESS || "0x1e7b0039bdC27cB6B1e83d96D5Ad839fD15Af94a";
 
+  // The key that records each device's verified hardware tier (claims are refused without it).
+  const ATTESTOR = process.env.PROVIDER_MINTER_ATTESTOR;
+  if (!ATTESTOR || !ethers.isAddress(ATTESTOR)) {
+    throw new Error("Set PROVIDER_MINTER_ATTESTOR to the hardware-attestor address before deploying ProviderMinter");
+  }
+
   console.log("Deploying ProviderMinter with account:", deployer.address);
   console.log("Account balance:", (await ethers.provider.getBalance(deployer.address)).toString());
   console.log("CLDToken:", CLD_TOKEN);
@@ -20,7 +26,7 @@ async function main() {
   const ProviderMinter = await ethers.getContractFactory("ProviderMinter");
   const minter = await deployWithRetry(
     ProviderMinter,
-    [CLD_TOKEN, PROVIDER_REGISTRY],
+    [CLD_TOKEN, PROVIDER_REGISTRY, ATTESTOR],
     "ProviderMinter",
     deployer
   );
