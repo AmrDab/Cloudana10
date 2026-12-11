@@ -323,8 +323,8 @@ A node installed with `deploy/install-ubuntu.sh` or `deploy/multipass-cloud-init
   installer's default. If a new tag starts 3 times without staying up 10 minutes, the unit goes back to the last tag
   that worked. The old agent is then offered the new version again, at most once an hour: a bad release costs at most
   3 failed starts an hour, and the node keeps running the old agent in between.
-- **Opt out.** Put `CLOUDANA_AUTO_UPDATE=0` in `/etc/cloudana/fleet.env` (after `cloudana-set-token`, which rewrites
-  that file) and `systemctl restart cloudana-node`. The node then stays on the tag in `/etc/cloudana/agent-tag`; edit it
+- **Opt out.** Put `CLOUDANA_AUTO_UPDATE=0` in `/etc/cloudana/fleet.env` (`cloudana-set-token` replaces only the
+  token line, so it stays when the token changes) and `systemctl restart cloudana-node`. The node then stays on the tag in `/etc/cloudana/agent-tag`; edit it
   to move by hand. Running the installer again writes its own version there unless the node already runs a newer one.
 - **Pinning the network's version (owner).** `RECOMMENDED_AGENT_VERSION` in `client/api/wrangler.toml` `[vars]` is the
   version offered; deploy the API to change it (no agent build needed). Raise it only after that image is published;
