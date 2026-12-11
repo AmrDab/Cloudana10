@@ -30,6 +30,8 @@ export interface NodeRow {
   /** /24 or /48 and ASN last seen (storage copy placement; docs/V4_STORAGE_PHASE1_CONTRACT.md). */
   net_prefix?: string | null;
   asn?: number | null;
+  /** Region derived from Cloudflare's view of its requests (docs/REGIONS.md); its fleet's region_override wins. */
+  region?: string | null;
   /** Last heartbeat that reported an open relay socket (docs/V4_RELAY_CONTRACT.md). */
   relay_at?: number | null;
   /** Administrative state (B-8); null on rows older than the column = active. */

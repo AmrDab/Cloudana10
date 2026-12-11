@@ -174,3 +174,19 @@ export async function setFleetVerified(
   await db.prepare("UPDATE fleets SET verified_at = NULL WHERE id = ?").bind(id).run();
   return { ok: true, verifiedAt: null, requeued: await requeueUnverified(id, now) };
 }
+
+/**
+ * Admin (docs/REGIONS.md): the region of every node of this fleet, whatever their requests say (a node behind a VPN
+ * otherwise gets the VPN's country), or null to go back to each node's own. Work already running stays where it is;
+ * new placements and resumes follow it. A revoked fleet cannot be given one (conflict).
+ */
+export async function setFleetRegion(
+  id: string,
+  region: string | null,
+): Promise<{ ok: true } | { ok: false; code: "not_found" | "conflict"; message: string }> {
+  const row = await getD1().prepare("SELECT revoked_at FROM fleets WHERE id = ?").bind(id).first<{ revoked_at: number | null }>();
+  if (!row) return { ok: false, code: "not_found", message: "Fleet not found" };
+  if (region !== null && row.revoked_at) return { ok: false, code: "conflict", message: "Fleet is revoked" };
+  await getD1().prepare("UPDATE fleets SET region_override = ? WHERE id = ?").bind(region, id).run();
+  return { ok: true };
+}

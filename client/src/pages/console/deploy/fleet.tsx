@@ -30,8 +30,11 @@ export function useFleetPin() {
 }
 export type FleetPinState = ReturnType<typeof useFleetPin>;
 
-/** The spec's placement field for the pin, or nothing. */
-export const placementOf = (p: FleetPinState) => (p.fleetId && !p.error ? { placement: { fleetId: p.fleetId } } : {});
+/** The spec's placement field for the pin and the region ("" = anywhere, RegionSelect), or nothing. */
+export const placementOf = (p: FleetPinState, region = "") => {
+  const fleetId = p.fleetId && !p.error ? p.fleetId : null;
+  return fleetId || region ? { placement: { ...(fleetId && { fleetId }), ...(region && { region }) } } : {};
+};
 
 const input = "h-10 w-full rounded-md border border-line-2 bg-bg-2 px-3 text-sm text-text placeholder:text-faint";
 

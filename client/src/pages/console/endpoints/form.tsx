@@ -15,6 +15,7 @@ import { savePendingSecrets } from "@/pages/console/deploy/model";
 import { NumberField, Section, Segmented, SubLabel } from "@/pages/console/workstations/spec-picker";
 import { FleetPin, placementOf, useFleetPin } from "@/pages/console/deploy/fleet";
 import { TrustPicker } from "@/pages/console/deploy/trust";
+import { RegionSelect } from "@/pages/console/deploy/region";
 
 const IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]*$/;
 const HEALTH = /^\/[A-Za-z0-9._~/?=&%-]*$/;
@@ -56,6 +57,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
   const [env, setEnv] = useState<[string, string][]>([["HF_TOKEN", ""]]);
   const pin = useFleetPin();
   const [trust, setTrust] = useState<TrustTier>("verified");
+  const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -92,7 +94,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
       health: { path: health.trim(), startupGraceSec: grace * 60 },
       replicas,
       auth,
-      ...placementOf(pin),
+      ...placementOf(pin, region),
       trust,
     };
     try {
@@ -186,6 +188,10 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
 
           <Section label="Trust">
             <div className="max-w-md"><TrustPicker value={trust} onChange={setTrust} /></div>
+          </Section>
+
+          <Section label="Region">
+            <div className="max-w-md"><RegionSelect id="ep-region" value={region} onChange={setRegion} /></div>
           </Section>
 
           <Section label="Run only on a fleet">

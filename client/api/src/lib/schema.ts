@@ -246,6 +246,10 @@ const BALANCE_COLUMNS = [
   // (the owner's POST /deployments/{id}/start, or reopening an encrypted volume after the node restarted). While set,
   // no re-queue moves it to another node: if it cannot start on this one it goes back to stopped.
   "ALTER TABLE deployments ADD COLUMN volume_node TEXT",
+  // Regions (docs/REGIONS.md): the node's region as Cloudflare places its requests, and an admin-set region per fleet
+  // that wins for all of its nodes. spec.placement.region runs only where they match.
+  "ALTER TABLE nodes ADD COLUMN region TEXT",
+  "ALTER TABLE fleets ADD COLUMN region_override TEXT",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
