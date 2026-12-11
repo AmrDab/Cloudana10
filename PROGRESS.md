@@ -1110,6 +1110,19 @@ that remained:
 - Tests: the helper extracted from the installer and run against a temp directory with a stub systemctl: fresh file
   (token only, 600), token change with two other settings (both kept, token replaced), malformed token (exit 1,
   file unchanged). `bash -n` on the installer. Not in CI (as for entry 49's unit helper).
+### 52 · Day-one runbook for the Computus R440 (docs, 2026-12-11)
+- `docs/DATACENTER_DAY_ONE.md`: before the hand-over (abuse mailbox test, fleet token, recommended agent version,
+  out-of-band console), first login (time sync, SSH passwords off, addresses recorded), the installer with the
+  firewall on, `CLOUDANA_ANY_IMAGE=1`, the log lines that prove each capability, verifying the fleet and setting
+  `us-east`, smoke tests (machine, any-image container, CPU endpoint, mail ports and private ranges blocked, egress
+  trace, abuse switch drill), abuse handling, monitoring until there is paging, capacity.
+- Tests: none (documentation). Every command and route in it was checked against the code on `main`.
+- **Day-one check.** `node-agent/deploy/check-node.sh` (run as root on the server, read-only but for two throwaway
+  test containers): Docker ≥ 28, overlay2, runsc, xfs + pquota, gVisor kernel, the unit, `fleet.env` mode and token,
+  agent tag, the boot log's capabilities / fleet / relay lines, SSH passwords off, ufw, and from a gVisor container
+  on `cld-tenant`: mail ports 25 and 587 and 169.254.169.254 blocked, HTTPS works. Tested with stubbed commands: a
+  healthy node (0 failed, exit 0), a node with password SSH, ext4, open mail ports, a group-readable token file and
+  no NTP (each a FAIL, exit 1), gVisor returning the host kernel (FAIL), and the agent down with no log (FAIL).
 
 ## Evidence summary
 
