@@ -33,8 +33,10 @@ export type TemplateRun = {
   secretEnv: string[];
   /** Plain env defaults. */
   env: Record<string, string>;
-  /** Plain env keys the spec must set (non-empty in spec.env); createDeployment refuses a spec without them. */
+  /** Plain env keys the spec must set (non-empty in spec.env); createDeployment refuses a workstation without them, the console asks for them. */
   requiredEnv?: string[];
+  /** Containers: the path the node polls before it reports running (spec.health); endpoints probe it too. */
+  health?: { path: string; startupGraceSec?: number };
   /** Static starters: the default site. */
   files: { path: string; contentBase64: string }[];
   // Workstation templates (docs/WORKSTATIONS.md §6) — copied into the spec at create.

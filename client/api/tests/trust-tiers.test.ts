@@ -16,6 +16,7 @@ import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
 import { preemptForOnDemand } from "../src/services/deployment-duties.service.js";
+import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 
 const INTERNAL_KEY = "k".repeat(32);
 let app: ReturnType<typeof buildApp>;
@@ -100,7 +101,9 @@ async function beat(n: PrivateKeyAccount) {
   return (await res.json()).deployments as { id: string; action: string }[];
 }
 
-const CONTAINER = (o: Record<string, unknown> = {}) => ({ image: "nginx:1", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, ...o });
+/** A curated image: community hosts run only those (an image outside the list needs a verified fleet). */
+const CURATED_IMAGE = CPU_SERVING_TEMPLATES[0].image!;
+const CONTAINER = (o: Record<string, unknown> = {}) => ({ image: CURATED_IMAGE, ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, ...o });
 const WS = (o: Record<string, unknown> = {}) => ({
   image: "quay.io/jupyter/pytorch-notebook:cuda12-latest",
   ports: [{ container: 8888 }],
@@ -417,5 +420,54 @@ describe("node capabilities", () => {
     expect((await signed(n, "/v1/nodes/announce", announceBody(n, caps))).status).toBe(200);
     const stored = await getD1().prepare("SELECT work_types FROM nodes WHERE address = ?").bind(addr(n)).first<{ work_types: string }>();
     expect(JSON.parse(stored!.work_types)).toEqual(expect.arrayContaining(caps));
+  });
+});
+
+describe("any public image (an image outside the curated list)", () => {
+  const PUBLIC = (o: Record<string, unknown> = {}) => CONTAINER({ image: "ghcr.io/acme/web:1.4.2", ...o });
+
+  it("is refused for trust community and when the reference breaks the policy, with the reason", async () => {
+    const bob = await user();
+    const refused = async (kind: string, spec: unknown) => {
+      const res = await create(bob.jwt, kind, spec);
+      expect(res.status).toBe(400);
+      return (await res.json()).error.message as string;
+    };
+    expect(await refused("container", PUBLIC({ trust: "community" }))).toBe(
+      'spec.trust: an image outside the curated list runs on verified fleets only (community hosts run curated images); use trust "verified" or a curated image',
+    );
+    expect(await refused("container", PUBLIC({ image: "ghcr.io/acme/web" }))).toMatch(/^spec\.image: Add a tag or digest/);
+    expect(await refused("container", PUBLIC({ image: "registry.example.com/acme/web:1" }))).toMatch(/^spec\.image: Registry registry\.example\.com is not allowed/);
+    expect(await refused("container", PUBLIC({ image: "user:pass@ghcr.io/acme/web:1" }))).toMatch(/^spec\.image: No credentials/);
+    // The same rules hold for endpoints and workstations.
+    expect(await refused("endpoint", { image: "acme/llm", port: 8080, cpu: 1000, memMb: 1024, storageMb: 1024 })).toMatch(/^spec\.image: Add a tag/);
+    expect(await refused("workstation", WS({ image: "lscr.io/linuxserver/openssh-server:latest" }))).toMatch(/^spec\.image: Registry lscr\.io/);
+    expect(await getBalanceUcld(bob.addr)).toEqual({ balanceUcld: 100_000, heldUcld: 0 }); // nothing was held
+    // A curated image needs none of it: community takes it.
+    await createId(bob.jwt, "container", CONTAINER({ trust: "community" }));
+  });
+
+  it("is placed only on an any-image node of a verified fleet; the wait says why", async () => {
+    const plain = await fleet(op, "plain", false);
+    const vetted = await fleet(op, "vetted", true);
+    const bob = await user();
+    const id = await createId(bob.jwt, "container", PUBLIC());
+    expect(await events(bob.jwt, id)).toContain("waiting for a capable node");
+    expect((await beat(await node(CONTAINER_NODE, vetted))).map((d) => d.id)).not.toContain(id); // verified, no any-image
+    expect((await beat(await node([...SANDBOX_NODE, "any-image"], plain))).map((d) => d.id)).not.toContain(id); // any-image, unverified fleet
+    expect(await row(id)).toMatchObject({ status: "queued", node: null });
+    const anyImage = await node([...CONTAINER_NODE, "any-image"], vetted);
+    expect((await beat(anyImage)).find((d) => d.id === id)).toMatchObject({ action: "start", imageAllowed: false });
+    expect(await row(id)).toMatchObject({ status: "assigned", node: addr(anyImage) });
+  });
+
+  it("keeps a community row with such an image (stored before the rule) off sandboxed nodes", async () => {
+    const plain = await fleet(op, "plain", false);
+    const bob = await user();
+    const id = await createId(bob.jwt, "container", CONTAINER({ trust: "community" }));
+    const spec = { ...JSON.parse((await row(id))!.spec_json), image: "ghcr.io/acme/web:1.4.2" };
+    await getD1().prepare("UPDATE deployments SET spec_json = ? WHERE id = ?").bind(JSON.stringify(spec), id).run();
+    expect((await beat(await node([...SANDBOX_NODE, "any-image"], plain))).map((d) => d.id)).not.toContain(id);
+    expect(await row(id)).toMatchObject({ status: "queued" });
   });
 });

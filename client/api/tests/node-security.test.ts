@@ -233,7 +233,7 @@ describe("placement gating", () => {
     expect((await row(cid))!.status).toBe("queued");
     const { node: hostingOnly } = await boundNode(["matmul", "hosting"]);
     expect((await heartbeat(hostingOnly)).deployments).toEqual([]);
-    const { node: fleet } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: fleet } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const got = await heartbeat(fleet);
     expect(got.deployments).toEqual([expect.objectContaining({ id: cid, action: "start", kind: "container", imageAllowed: false })]);
   });
@@ -349,7 +349,7 @@ describe("placement gating", () => {
 
   it("aligns access.web.path with the agent's alphabet", () => {
     const ws = (path: string) => ({
-      image: "x", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, tier: "on-demand", maxHours: 1, access: { web: { port: 80, path } },
+      image: "x:1", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, tier: "on-demand", maxHours: 1, access: { web: { port: 80, path } },
     });
     expect(checkSpec("workstation", ws("/lab/tree~1")).ok).toBe(true);
     for (const p of ["/lab?x=1", "/a b", "/x;y", "/<script>"]) expect(checkSpec("workstation", ws(p)).ok, p).toBe(false);

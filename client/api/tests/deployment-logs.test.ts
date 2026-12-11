@@ -70,7 +70,7 @@ const logs = (jwt: string, id: string, q = "") => authed(jwt, "GET", `/v1/deploy
 /** A running relayed container on a 1.6.0 relay node. */
 async function relayedContainer() {
   const u = await user();
-  const n = await node(["matmul", "hosting", "container", "relay"]);
+  const n = await node(["matmul", "hosting", "container", "relay", "any-image"]);
   const id = await create(u.jwt, { kind: "container", spec: CONTAINER });
   expect(await beat(n)).toEqual(expect.arrayContaining([expect.objectContaining({ id, action: "start", relayed: true })]));
   expect((await signed(n, `/v1/nodes/deployments/${id}/status`, { status: "running" })).status).toBe(200);
@@ -156,7 +156,7 @@ describe("GET /v1/deployments/{id}/logs", () => {
 
   it("names what went wrong: direct node, no relay, offline socket, an agent that cannot serve logs, a node answer", async () => {
     const u = await user();
-    const direct = await node(["matmul", "hosting", "container"]);
+    const direct = await node(["matmul", "hosting", "container", "any-image"]);
     const id = await create(u.jwt, { kind: "container", spec: CONTAINER });
     expect(await beat(direct, false)).toEqual([expect.objectContaining({ id, action: "start", relayed: false })]);
     expect((await signed(direct, `/v1/nodes/deployments/${id}/status`, { status: "running", endpoint: "http://127.0.0.1:42051" })).status).toBe(200);

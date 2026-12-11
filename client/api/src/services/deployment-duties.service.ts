@@ -435,10 +435,14 @@ function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState)
   return gpusFit(n.gpus, n.gpusUsed, gpuRequest(q));
 }
 
-/** The capabilities a node needs for a container row: container, gpu when GPUs are asked for, and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams). */
+/**
+ * The capabilities a node needs for a container row: container, gpu when GPUs are asked for, any-image when the image
+ * is not curated (the agent refuses it otherwise), and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams).
+ */
 const neededCapabilities = (q: Pick<DeploymentRow, "workstation" | "spec_json">) => [
   "container",
   ...((gpuRequest(q)?.count ?? 0) > 0 ? ["gpu"] : []),
+  ...(imageAllowed(String(specOf(q).image ?? "")) ? [] : [ANY_IMAGE_CAPABILITY]),
   ...requiredCapabilities(specOf(q)),
 ];
 
@@ -527,14 +531,14 @@ async function nodeRegion(node: string): Promise<string | null> {
 /**
  * The trust-tier rule (docs/TRUST_TIERS.md §3), shared by assign() and preemptForOnDemand() (claim() checks the fleet
  * again in its statement): verified runs only on a node of a verified, unrevoked fleet; community only on a node that
- * advertises every COMMUNITY_CAPABILITIES, and never with GPUs (the sandbox covers non-GPU containers only; create
- * refuses that spec, this keeps any such row off community nodes). It combines with a pin: pinned + verified = that
- * fleet, and it is verified.
+ * advertises every COMMUNITY_CAPABILITIES, and never with GPUs (the sandbox covers non-GPU containers only) or an
+ * image outside the curated list (create refuses both specs; this keeps any such row off community nodes). It combines
+ * with a pin: pinned + verified = that fleet, and it is verified.
  */
 export const tierAllows = (q: Pick<Queued, "spec_json">, fleetVerified: boolean, caps: string[]) =>
   trustOf(specOf(q)) === "verified"
     ? fleetVerified
-    : (specOf(q).gpu?.count ?? 0) === 0 && COMMUNITY_CAPABILITIES.every((c) => caps.includes(c));
+    : (specOf(q).gpu?.count ?? 0) === 0 && imageAllowed(String(specOf(q).image ?? "")) && COMMUNITY_CAPABILITIES.every((c) => caps.includes(c));
 
 /** Whether a fleet is verified and not revoked (TRUST_TIERS §3 rule 3). */
 async function isFleetVerified(fleetId: string): Promise<boolean> {
@@ -555,7 +559,7 @@ const resumeCapabilities = (row: DeploymentRow) => [
 /**
  * Why `row`'s node may not take it back now, by the rules assign() and claim() apply to any placement: the node is bound
  * and active, still in the fleet the row is pinned to, of a verified fleet for trust "verified" (sandboxed for
- * community), announces the capabilities it needs, and the image is still curated. Null when it may.
+ * community), announces the capabilities it needs, and runs its image (still curated, or the node runs any image). Null when it may.
  */
 async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
   const n = await getD1()
@@ -574,9 +578,10 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
       ? "its node's fleet is no longer verified (trust verified runs only on verified fleets)"
       : `its node no longer announces ${COMMUNITY_CAPABILITIES.join(" and ")} (trust community)`;
   }
+  // An image dropped from the curated list runs again only on a node that runs any image.
+  if (!imageAllowed(String(specOf(row).image ?? "")) && !caps.includes(ANY_IMAGE_CAPABILITY)) return "its image is no longer on the curated list";
   const missing = resumeCapabilities(row).filter((c) => !caps.includes(c));
   if (missing.length) return `its node no longer announces ${missing.join(", ")}`;
-  if (!imageAllowed(String(specOf(row).image ?? ""))) return "its image is no longer on the curated list";
   return null;
 }
 
@@ -716,18 +721,17 @@ async function assign(
     if (!tierAllows(q, fleetVerified, capabilities)) continue; // its trust tier needs a verified fleet or a sandboxed node
     if (!regionAllows(q, region)) continue; // it asks for another region
     if (carriesSecrets(q) && !opensSealedV2(agentVersion)) continue; // its secrets are bound to the deployment; this agent cannot open them
-    if (q.parent_id && !(await replicaFits(node, q, relayed, capabilities))) continue;
+    if (q.parent_id && !(await replicaFits(node, q, relayed))) continue;
     if (fits(q, state) && (await claim(node, q, now, relayed, capabilities.includes(STREAMS_CAPABILITY)))) addUsage(state, q, 1);
   }
 }
 
 /**
- * docs/V4_ENDPOINTS_CONTRACT.md: a replica needs a relay node (its traffic is POSTs through the hub), a node that
- * runs its image (curated, or `any-image`), and no sibling replica already on this node.
+ * docs/V4_ENDPOINTS_CONTRACT.md: a replica needs a relay node (its traffic is POSTs through the hub) and no sibling
+ * replica already on this node (fits() checks that the node runs its image: curated, or `any-image`).
  */
-async function replicaFits(node: string, q: Queued, relayed: boolean, capabilities: string[]): Promise<boolean> {
+async function replicaFits(node: string, q: Queued, relayed: boolean): Promise<boolean> {
   if (!relayed) return false;
-  if (!imageAllowed(specOf(q).image) && !capabilities.includes(ANY_IMAGE_CAPABILITY)) return false;
   const sibling = await getD1()
     .prepare(`SELECT 1 FROM deployments WHERE parent_id = ? AND node = ? AND status IN ${LIVE} LIMIT 1`)
     .bind(q.parent_id, node)

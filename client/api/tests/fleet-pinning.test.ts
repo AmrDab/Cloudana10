@@ -67,7 +67,7 @@ async function node(workTypes: string[], fleet: { id: string; owner: string }) {
     .run();
   return n;
 }
-const CONTAINER_NODE = ["matmul", "container"];
+const CONTAINER_NODE = ["matmul", "container", "any-image"]; // CONTAINER's image is not curated
 const RELAY_GPU_NODE = ["matmul", "hosting", "container", "gpu", "relay", "any-image"];
 const GPU_NODE = ["matmul", "container", "gpu"];
 const addr = (n: PrivateKeyAccount) => n.address.toLowerCase();

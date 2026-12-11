@@ -483,7 +483,7 @@ describe("connect and hours", () => {
 
   it("sshEndpoint and webToken are refused for plain containers", async () => {
     const u = await user();
-    const node = await boundNode(["matmul", "container"]);
+    const node = await boundNode(["matmul", "container", "any-image"]);
     const id = (await (await authed(u.jwt, "POST", "/v1/deployments", {
       name: "c", kind: "container", spec: { image: "nginx:alpine", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024 },
     })).json()).id;
