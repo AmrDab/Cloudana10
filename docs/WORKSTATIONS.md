@@ -165,6 +165,13 @@ The API refuses a machine spec with GPUs, web access, no volume, a volume outsid
 a `user`, or an SSH login other than root / cloudana; it stores `volume.encrypted: true` and `access.ssh.user` (root by
 default, the user `cloudana ssh` logs in as).
 
+**Coder workspaces** (template `coder-workspace`, docs/CODER.md) are machines on image ≥ 1.1.0 in its Coder mode. The
+template requires `env.CODER_AGENT_URL` (`requiredEnv`) and declares `CODER_AGENT_TOKEN` in `secretEnv`, so its spec
+expects sealed secrets: the only workstations that take them (PATCH `/secrets` as for containers, and an optional
+`sealedEnv` + `node` on `POST /deployments/{id}/start` that replaces them for that run — Coder issues a new agent token
+on every build). Any other workstation still takes none. The CLI seals: `cloudana secrets set <id> --secret-env K`,
+`cloudana start <id> --secret-env K`.
+
 ### 11.2 Capabilities: what sshd needs under `--cap-drop=ALL`
 Every workstation runs with `--cap-drop=ALL --security-opt=no-new-privileges` (`hardeningArgs`) and, on a `sandbox`
 node, `--runtime=runsc`. With nothing added sshd cannot work: it starts and binds port 22 (Docker sets the container's

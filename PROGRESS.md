@@ -988,6 +988,45 @@ that remained:
   the answering node at that time (other node, stopped, never started, unknown → false; skew edge → true), expiry,
   refusals and the 500 cap).
 
+### 47 · Coder workspaces: the `coder-workspace` template, sealed secrets for it, `sealedEnv` on start, CLI sealing (2026-12-10)
+- Why: Coder workspaces on Cloudana machines (part 2 of 2; the image's Coder mode is PR #138, image 1.1.0).
+  The agent token is a credential: it must reach the node sealed, never as plain env in D1 or in node instructions.
+- Finding that shaped it (checked in terraform-provider-coder `provider/agent.go`): Coder issues a **new agent token on
+  every build**, so a stopped workspace's machine must start again with a new token while `/root` stays.
+- API:
+  - Template `coder-workspace`: the machine image, now `MACHINE_IMAGE` 1.1.0; S size by default; `secretEnv`
+    `CODER_AGENT_TOKEN`; new template field `requiredEnv` (`CODER_AGENT_URL`). createDeployment refuses a spec without
+    it.
+  - A workstation spec may expect sealed secrets only when its template declares secretEnv (`checkSpec(…,
+    { templateSecrets })`); expectsSecrets is then set as for containers, and an explicit false is honoured.
+  - `PATCH /secrets` takes such a workstation; any other is refused as before.
+  - `POST /deployments/{id}/start` takes an optional `sealedEnv` + `node`. It must be v2, from that template, and sealed
+    to the node that keeps the volume. It replaces `sealed_env` in the same conditional UPDATE as the resume, so
+    nodeTakes, the suspension check and the hold release on refusal are unchanged. Without it the stored payload goes
+    out again.
+  - `imageAllowed` accepts every published machine version, so a 1.0.x machine still starts again after the bump
+    (resumeRefusal would otherwise call its image "no longer on the curated list").
+- CLI:
+  - `cloudana secrets set <id> [K=V…] [--secret-env K]` waits up to 5 min for a node; `cloudana start <id> [--secret
+    K=V] [--secret-env K]`.
+  - Both seal locally with `shared/sealed.ts` after checking that the node key derives to the node's address, and
+    refuse keys outside the template's secretEnv.
+  - The build now includes `../shared/sealed.ts` (rootDir `..`; bin `dist/cli/src/cli.js`; `@noble/*` dependencies and
+    a tsconfig `paths` entry, as node-agent does).
+- Docs: docs/CODER.md (Terraform `main.tf` + `cloudana.sh`, prices, limits, what is verified); WORKSTATIONS §11;
+  cli/README.
+- Tests:
+  - API machines suite +5: template and checkSpec; required URL; start held then sealed with a deployments key; payload
+    bound to the deployment; explicit false; start with sealedEnv replaces it; refusals (other node, v1, malformed,
+    node alone, machine without secrets); older image version resumes.
+  - Workstations suite: the refusals now name the template rule.
+  - CLI +10: collectSecrets, address derivation, seal round trip and wrong aad/key, the API's golden payload opened
+    with the CLI's shared/sealed.ts, and the commands against a stub API (wait, PATCH, start body, refusals, token never
+    printed).
+- Open (flagged in the PR): a `deployments` key can stop a workspace and start it with its own sealed env (for example
+  another `CODER_AGENT_URL`). The API cannot see inside the payload. The fix is on the node: open only the keys the
+  template declares. That needs an agent release.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
