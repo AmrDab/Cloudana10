@@ -330,7 +330,20 @@ A node installed with `deploy/install-ubuntu.sh` or `deploy/multipass-cloud-init
   version offered; deploy the API to change it (no agent build needed). Raise it only after that image is published;
   lowering it never downgrades a node; remove it to offer nothing. It is separate from `MIN_AGENT_VERSION`, the floor
   below which nodes get no work.
-- Nodes installed before 1.16.0 have neither the helper nor the tag file: run the installer once more to switch them over.
+- Nodes installed before 1.16.0 have neither the helper nor the tag file: run the installer once more to switch them
+  over. It keeps `/etc/cloudana/fleet.env` (token and settings), the Docker loop file and running containers' data,
+  replaces the unit, writes `/etc/cloudana/agent-tag` and restarts the agent. For the Multipass home node:
+
+  ```
+  # 1. console: Provide → Nodes → Drain the node, wait for its deployments to move
+  # 2. on the PC:
+  multipass shell cloudana-node
+  # 3. inside the VM:
+  curl -fsSL https://raw.githubusercontent.com/AmrDab/Cloudana10/main/node-agent/deploy/install-ubuntu.sh | sudo bash
+  cat /etc/cloudana/agent-tag                       # 1.16.0
+  docker logs --since 5m cloudana-node 2>&1 | grep -E 'capabilities|fleet'   # capabilities include auto-update
+  # 4. console: Undrain. Ten minutes later /etc/cloudana/agent-tag.good holds 1.16.0.
+  ```
 
 ## GPU workstations
 
