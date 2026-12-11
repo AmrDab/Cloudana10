@@ -22,6 +22,8 @@ describe("machines", () => {
       trust: "verified",
     });
     expect(s.access.web).toBeUndefined();
+    expect(s.placement).toBeUndefined(); // anywhere
+    expect(machineSpec({ image: IMAGE, size: "S", hours: 1, publicKey: KEY, volumeGb: 10, keepDays: 0, trust: "verified", region: "us-east" }).placement).toEqual({ region: "us-east" });
     expect(Object.values(SIZES).map((z) => [z.cpu / 1000, z.memMb / 1024])).toEqual([[1, 2], [2, 4], [4, 8]]);
   });
 

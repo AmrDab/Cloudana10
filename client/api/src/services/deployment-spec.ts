@@ -16,6 +16,7 @@ import { WORKSTATION_TEMPLATES } from "./template-workstations.js";
 import { GPU_TIERS, requestTier, type GpuTier } from "../../../../shared/gpu-tier.js";
 import { STREAMS_CAPABILITY } from "../../../../shared/relay-protocol.js";
 import { sshKeyProblem } from "../../../../shared/ssh-key.js";
+import { REGION_IDS } from "./regions.js";
 
 export const STATIC_MAX_BYTES = 2 * 1024 * 1024;
 export const CONTAINER_SPEC_MAX_BYTES = 32 * 1024;
@@ -142,8 +143,16 @@ export const ContainerSpecSchema = z.object({
       startupGraceSec: z.number().int().min(10).max(1800).optional(),
     })
     .optional(),
-  /** B-9: run only on nodes of this fleet — the owner's own or a partner's, chosen by its id; never a single node. */
-  placement: z.object({ fleetId: z.string().regex(FLEET_ID, "fleetId must be a fleet id (flt_ + 16 hex)") }).optional(),
+  /**
+   * B-9: run only on nodes of this fleet — the owner's own or a partner's, chosen by its id; never a single node.
+   * region (docs/REGIONS.md): run only on nodes whose effective region is this one. Both combine.
+   */
+  placement: z
+    .object({
+      fleetId: z.string().regex(FLEET_ID, "fleetId must be a fleet id (flt_ + 16 hex)").optional(),
+      region: z.enum(REGION_IDS).optional(),
+    })
+    .optional(),
   /**
    * docs/TRUST_TIERS.md §3: the lowest tier of host it may run on. verified (default) = only nodes of a fleet Cloudana
    * verified; community = nodes that advertise the sandbox and egress-v2 capabilities.
@@ -243,7 +252,7 @@ export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
   if (kind === "static") {
     // The static schema would strip it silently, and the owner would believe the site pinned.
     if (raw && typeof raw === "object" && "placement" in raw) {
-      return { ok: false, code: "validation_failed", message: "spec.placement: static sites cannot be pinned to a fleet (any hosting node serves them); remove it" };
+      return { ok: false, code: "validation_failed", message: "spec.placement: static sites cannot be pinned to a fleet or a region (any hosting node serves them); remove it" };
     }
     // Same reason: a site's files are public and any hosting node serves them, whatever tier it names.
     if (raw && typeof raw === "object" && "trust" in raw) {

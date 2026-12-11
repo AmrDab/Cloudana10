@@ -118,7 +118,10 @@ const DeploymentSchema = z.object({
   replicas: z.array(ReplicaSchema).optional().openapi({ description: "Endpoints: one entry per replica; status is derived from them" }),
   auth: z.enum(["public", "key"]).optional(),
   logs: z.string().optional().openapi({ description: "GET /deployments/{id} only: the node's log tail from the last failure" }),
-  placement: z.object({ fleetId: z.string() }).optional().openapi({ description: "Pinned (spec.placement): only nodes of this fleet run it" }),
+  placement: z
+    .object({ fleetId: z.string().optional(), region: z.string().optional() })
+    .optional()
+    .openapi({ description: "spec.placement: only nodes of this fleet, and/or only nodes in this region (docs/REGIONS.md), run it" }),
   trust: z.enum(["community", "verified"]).optional().openapi({
     description: "Containers, workstations and endpoints: the lowest host tier it runs on (docs/TRUST_TIERS.md); verified when the spec named none",
   }),
@@ -135,7 +138,8 @@ const CreateSchema = z.object({
     description:
       "StaticSpec, ContainerSpec (V3 §3), WorkstationSpec (WORKSTATIONS §1) or EndpointSpec (V4_ENDPOINTS_CONTRACT), validated per kind. " +
       "Containers, workstations and endpoints take an optional placement: { fleetId } (flt_ + 16 hex): only nodes of that fleet — " +
-      "your own or a partner's, by the id they gave you — run it; never a single node. Static sites cannot be pinned. " +
+      "your own or a partner's, by the id they gave you — run it; never a single node. placement.region (an id from GET " +
+      "/network `regions`, docs/REGIONS.md) runs it only on nodes in that region; it combines with fleetId. Static sites cannot be pinned. " +
       "They also take trust: \"verified\" (default: only nodes of fleets Cloudana has verified) or \"community\" (only nodes " +
       "that advertise the sandbox and egress-v2 capabilities; none do yet). A pin and a tier combine. Static sites take no trust.",
   }),
@@ -470,7 +474,7 @@ const startRoute = createRoute({
     "Workstations and machines: start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
     "also a failed one whose volume is still kept). Holds the first hour as a create does (422 if short). It is never moved to " +
     "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
-    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone).",
+    "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone, no longer in its region).",
   security: BEARER_AUTH,
   request: { params: IdParam },
   responses: responses(
