@@ -160,6 +160,13 @@ Console: Run → **Machines** (`/run?tab=machines`); GPU boxes stay under Workst
   the provider's public IP. A machine is placed only on a node with `sandbox`, `encrypted-volumes`, `relay` and
   `relay-streams` (`requiredCapabilities` in `fits()`, placement and preemption), so it is always relayed; the agent
   also refuses a machine start that is not relayed.
+- **Coder mode** (image 1.1.0; template `coder-workspace`, below): with `CODER_AGENT_URL` (https) and `CODER_AGENT_TOKEN`
+  set, the entrypoint downloads the agent from `<url>/bin/coder-linux-<arch>` (as Coder's own bootstrap does),
+  refuses anything that is not an ELF, and runs `coder agent` (`CODER_AGENT_AUTH=token`) as `cloudana`, restarted with
+  backoff (5 s doubling to 5 min) beside sshd. The agent dials out to Coder, so nothing new listens. cloudana's home
+  moves to `/root/cloudana` on the encrypted volume (`/root` becomes 0711; cloudana still cannot list it). The token
+  is passed by environment only and never logged. A missing or malformed variable turns Coder mode off (SSH-only, as
+  1.0.x). Coder issues a new agent token on every workspace build, so a start again must carry the new one (below).
 
 The API refuses a machine spec with GPUs, web access, no volume, a volume outside 10–100 GB, `volume.encrypted: false`,
 a `user`, or an SSH login other than root / cloudana; it stores `volume.encrypted: true` and `access.ssh.user` (root by
