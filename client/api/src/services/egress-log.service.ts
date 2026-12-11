@@ -6,6 +6,12 @@
  * the node unasked and the node stays outbound-only: an admin stores a query here, the node's next heartbeats carry it
  * as the signed `egress` key until it answers (POST /v1/nodes/egress-result, node-signed) or EGRESS_QUERY_TTL_MS
  * passes, and the admin reads the matches (`state`; the envelope's `status` is "success"). Rows are deleted after 30 days.
+ *
+ * The node's attributions are its claim: each match is stored with `verified` = Cloudana's own records agree (the
+ * deployment's current run is on that node and covers the time, ± CLOCK_SKEW_MS). Unverified matches are kept for the
+ * operator but are not actionable alone. Limit: only the current run is known (started_at / node are reset when a
+ * deployment is re-queued to another node or a machine is resumed), so a connection from an earlier run shows as
+ * unverified; check the deployment's events before acting on it.
  */
 import { getD1 } from "../lib/storage.js";
 import { normalizeAddress } from "../lib/eth.js";
@@ -19,6 +25,10 @@ export const EGRESS_MAX_WINDOW_MS = 24 * 3_600_000;
 const KEEP_MS = 30 * 86_400_000;
 /** Pending queries per heartbeat. */
 const PER_BEAT = 4;
+/** The node's clock against the API's, when a match's time is checked against the deployment's run. */
+export const CLOCK_SKEW_MS = 60_000;
+/** Bound parameters per D1 statement stay under its limit (100). */
+const IDS_PER_SELECT = 90;
 
 /** What the node is asked (signed heartbeat key `egress`). dst / dport only when the query has them. */
 export interface EgressQueryOp {
@@ -35,6 +45,32 @@ export interface EgressMatch {
   proto: string;
   dst: string;
   dport: number;
+}
+
+/** A stored match: `verified` when the deployment ran on the answering node at that time by Cloudana's records. */
+export type CheckedEgressMatch = EgressMatch & { verified: boolean };
+
+/** Check each match's deployment against `deployments`: on `node`, its run covering t (± CLOCK_SKEW_MS). */
+export async function verifyMatches(node: string, matches: EgressMatch[]): Promise<CheckedEgressMatch[]> {
+  const ids = [...new Set(matches.map((m) => m.dep).filter((d): d is string => d !== null))];
+  const runs = new Map<string, { node: string | null; started_at: number | null; stopped_at: number | null }>();
+  for (let i = 0; i < ids.length; i += IDS_PER_SELECT) {
+    const chunk = ids.slice(i, i + IDS_PER_SELECT);
+    const rows =
+      (
+        await getD1()
+          .prepare(`SELECT id, node, started_at, stopped_at FROM deployments WHERE id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(...chunk)
+          .all<{ id: string; node: string | null; started_at: number | null; stopped_at: number | null }>()
+      ).results ?? [];
+    for (const r of rows) runs.set(r.id, r);
+  }
+  return matches.map((m) => {
+    const r = m.dep !== null ? runs.get(m.dep) : undefined;
+    const verified =
+      !!r && r.node === node && r.started_at !== null && r.started_at - CLOCK_SKEW_MS <= m.t && (r.stopped_at === null || r.stopped_at + CLOCK_SKEW_MS >= m.t);
+    return { ...m, verified };
+  });
 }
 
 interface Row {
@@ -106,7 +142,7 @@ export async function acceptEgressResult(
   now = Date.now(),
 ): Promise<{ ok: true } | Failure> {
   const address = normalizeAddress(node);
-  const sorted = [...matches].sort((a, b) => a.t - b.t);
+  const sorted = (await verifyMatches(address, matches)).sort((a, b) => a.t - b.t);
   const r = await getD1()
     .prepare("UPDATE egress_queries SET answered_at = ?, matches_json = ?, truncated = ? WHERE id = ? AND node = ? AND answered_at IS NULL AND expires_at > ?")
     .bind(now, JSON.stringify(sorted), truncated ? 1 : 0, id, address, now)
@@ -136,6 +172,6 @@ export async function getEgressQuery(id: string, now = Date.now()) {
     expiresAt: r.expires_at,
     answeredAt: r.answered_at,
     truncated: r.truncated === 1,
-    matches: r.matches_json ? (JSON.parse(r.matches_json) as EgressMatch[]) : [],
+    matches: r.matches_json ? (JSON.parse(r.matches_json) as CheckedEgressMatch[]) : [],
   };
 }

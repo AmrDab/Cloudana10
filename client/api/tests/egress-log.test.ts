@@ -2,7 +2,8 @@
  * Egress queries (docs/ABUSE.md §1): an admin asks a node that keeps an egress log (`egress-log`, agent ≥ 1.15.0)
  * which deployment connected where; only that node's heartbeat carries the query, signed (the agent's own verifier
  * accepts it); the answer is accepted once, only from that node with a valid signature, before the query expires;
- * the admin reads the matches. Non-admins are refused; the answer is capped at 500 records.
+ * the admin reads the matches. Each match is marked verified only when Cloudana's records put that deployment's run on
+ * the answering node at that time (± 60 s). Non-admins are refused; the answer is capped at 500 records.
  */
 import { setupV1Db } from "./helpers/v1-db.js";
 import { describe, it, expect, beforeAll } from "vitest";
@@ -12,7 +13,7 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { generateToken } from "../src/middleware/auth.js";
-import { EGRESS_QUERY_TTL_MS, acceptEgressResult } from "../src/services/egress-log.service.js";
+import { CLOCK_SKEW_MS, EGRESS_QUERY_TTL_MS, acceptEgressResult } from "../src/services/egress-log.service.js";
 import { NonceLru, verifyInstruction } from "../../../node-agent/src/instructions.ts";
 
 const INTERNAL_KEY = "k".repeat(32);
@@ -76,6 +77,19 @@ const agentBody = (hb: any) => ({
   ...(Array.isArray(hb.egress) ? { egress: hb.egress } : {}),
 });
 
+/** A deployment row as placement leaves it: on `node`, run [started, stopped]. */
+async function deployment(node: PrivateKeyAccount, started: number | null, stopped: number | null = null) {
+  const id = crypto.randomUUID();
+  await getD1()
+    .prepare(
+      "INSERT INTO deployments (id, owner, name, kind, spec_json, price_ucld_per_hour, status, node, started_at, stopped_at, created_at) " +
+        "VALUES (?, ?, 'egress', 'container', '{}', 1, ?, ?, ?, ?, ?)",
+    )
+    .bind(id, "0x" + "b".repeat(40), stopped ? "stopped" : "running", node.address.toLowerCase(), started, stopped, Date.now())
+    .run();
+  return id;
+}
+
 const match = (o: Record<string, unknown> = {}) => ({ t: Date.now() - 60_000, dep: DEP, proto: "tcp", dst: "198.51.100.7", dport: 25, ...o });
 
 beforeAll(async () => {
@@ -132,7 +146,34 @@ describe("egress queries", () => {
 
     const read = await (await admin("GET", `/v1/admin/egress-queries/${id}`)).json();
     expect(read).toMatchObject({ status: "success", id, node: logger.address.toLowerCase(), state: "answered", dst: "198.51.100.7", dport: 25, truncated: false });
-    expect(read.matches).toEqual([earlier, later]); // oldest first
+    // Oldest first; DEP is no deployment Cloudana knows and null is no deployment at all: neither is verified.
+    expect(read.matches).toEqual([{ ...earlier, verified: false }, { ...later, verified: false }]);
+  });
+
+  it("marks a match verified only when the deployment ran on the answering node at that time", async () => {
+    const logger = await node(["matmul", "hosting", "container", "egress-log"]);
+    const other = await node(["matmul", "hosting", "container", "egress-log"]);
+    const now = Date.now();
+    const t = now - 120_000;
+    const here = await deployment(logger, now - 600_000); // running on the node since 10 min ago
+    const stoppedHere = await deployment(logger, now - 3_600_000, now - 1_800_000); // ran here, stopped 30 min ago
+    const elsewhere = await deployment(other, now - 600_000); // running, but on another node
+    const notStarted = await deployment(logger, null); // assigned here, never started
+    const edge = await deployment(logger, t + CLOCK_SKEW_MS - 1000); // started just after t, within the clock skew
+    const id = (await (await admin("POST", `/v1/admin/nodes/${logger.address}/egress-query`, { from: now - 600_000, to: now })).json()).id;
+    const sent = [here, stoppedHere, elsewhere, notStarted, edge, crypto.randomUUID()].map((dep, i) => match({ t: t + i, dep }));
+    // A node cannot mark its own claims verified: the field is not part of what it sends.
+    const res = await signed(logger, "/v1/nodes/egress-result", { id, matches: sent.map((m) => ({ ...m, verified: true })) });
+    expect(res.status).toBe(200);
+    const read = await (await admin("GET", `/v1/admin/egress-queries/${id}`)).json();
+    expect(read.matches.map((m: { dep: string; verified: boolean }) => [m.dep, m.verified])).toEqual([
+      [here, true],
+      [stoppedHere, false],
+      [elsewhere, false],
+      [notStarted, false],
+      [edge, true],
+      [sent[5].dep, false],
+    ]);
   });
 
   it("an unanswered query expires after 10 minutes and is no longer carried or accepted", async () => {
@@ -181,6 +222,7 @@ describe("egress queries", () => {
     expect((await signed(logger, "/v1/nodes/egress-result", { id, matches: many.slice(0, 500), truncated: true })).status).toBe(200);
     const read = await (await admin("GET", `/v1/admin/egress-queries/${id}`)).json();
     expect(read.matches).toHaveLength(500);
+    expect(read.matches.every((m: { verified: boolean }) => m.verified === false)).toBe(true);
     expect(read.truncated).toBe(true);
   });
 });

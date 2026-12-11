@@ -117,9 +117,11 @@ if (argv[0] === "--node") {
     const target = `${dst.ip}${dst.port !== undefined ? ` port ${dst.port}` : ""}`;
     const q = await egressLookup(node, at, dst, key);
     if (q) {
+      // The node's attributions are its claim; `verified` = Cloudana's records put that deployment on this node then.
       const NONE = "(a container that is not a deployment)";
-      const byDep = new Map();
+      const groups = { verified: new Map(), unverified: new Map() };
       for (const m of q.matches) {
+        const byDep = m.verified ? groups.verified : groups.unverified;
         const k = m.dep ?? NONE;
         const e = byDep.get(k) ?? { n: 0, first: m.t, last: m.t, ports: new Set() };
         e.n++;
@@ -128,13 +130,26 @@ if (argv[0] === "--node") {
         e.ports.add(`${m.proto}/${m.dport}`);
         byDep.set(k, e);
       }
-      const deps = [...byDep.keys()].filter((d) => d !== NONE);
-      console.log(`${deps.length} deployment(s) on ${node} connected to ${target} between ${when(q.from)} and ${when(q.to)}${q.truncated ? " (first 500 connections only)" : ""}`);
-      for (const [dep, e] of byDep) console.log(`  ${dep}: ${e.n} connection(s), ${when(e.first)} – ${when(e.last)}, ${[...e.ports].join(", ")}`);
-      for (const dep of deps) show(dep);
-      if (deps.length > 0) process.exit(0);
-      console.log("Nothing in the egress log for that destination then. Every deployment running at that time:");
-    } else console.log("Falling back to every deployment running at that time:");
+      const line = ([dep, e]) => console.log(`  ${dep}: ${e.n} connection(s), ${when(e.first)} – ${when(e.last)}, ${[...e.ports].join(", ")}`);
+      console.log(`Connections from ${node} to ${target} between ${when(q.from)} and ${when(q.to)}${q.truncated ? " (first 500 connections only)" : ""}:`);
+      console.log(`VERIFIED: the deployment ran on this node then by Cloudana's records (actionable): ${groups.verified.size || "none"}`);
+      [...groups.verified].forEach(line);
+      if (groups.unverified.size) {
+        console.log("UNVERIFIED: the node's claim only, not matched by Cloudana's records (not actionable alone; a re-placed or resumed deployment's earlier run also shows here, check its events):");
+        [...groups.unverified].forEach(line);
+      }
+      for (const dep of groups.verified.keys()) show(dep);
+    } else console.log("No answer from the node's egress log.");
+    // Always: what Cloudana's records say ran on the node in the same window.
+    const from = at - 5 * 60_000;
+    const to = at + 5 * 60_000;
+    const rows = query(
+      `SELECT id, owner, status, started_at, stopped_at FROM deployments WHERE node = '${node}' AND started_at IS NOT NULL ` +
+        `AND started_at <= ${to} AND (stopped_at IS NULL OR stopped_at >= ${from}) ORDER BY started_at`,
+    );
+    console.log(`\n${rows.length} deployment(s) running on ${node} between ${when(from)} and ${when(to)} by Cloudana's records:`);
+    for (const r of rows) console.log(`  ${r.id}  ${r.status.padEnd(11)} owner ${r.owner}  started ${when(r.started_at)}  stopped ${when(r.stopped_at)}`);
+    process.exit(0);
   } else if (dst) {
     console.log("CLOUDANA_INTERNAL_KEY is not set: listing every deployment running then. With the key, the node's egress log names the exact deployment.");
   }

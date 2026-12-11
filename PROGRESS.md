@@ -953,15 +953,22 @@ that remained:
   ≤ 500 matches, once, only the node asked, before the 10-minute expiry) and `GET /v1/admin/egress-queries/{id}`
   returns `state` (pending / answered / expired) and the matches oldest first. Rows older than 30 days are deleted
   when a query is made. Suspended and outdated nodes still get queries (answering is not work).
+- The node's attributions are its claim: on receipt each match gets `verified` = the deployment's current run is on the
+  answering node and covers t ± 60 s (`deployments.node / started_at / stopped_at`). Unverified matches are kept and
+  shown, not dropped. Limit: started_at / node are reset when a deployment is re-queued or a machine resumed, so an
+  earlier run's connections show as unverified.
 - `scripts/abuse/lookup.mjs --node … --at … --dst <ip>[:port]`: with `CLOUDANA_INTERNAL_KEY` it asks the node (± 5 min),
-  polls, prints which deployment(s) connected there and their details; without the key (or no answer) today's listing.
+  polls, prints verified (actionable) and unverified attributions separately, details of the verified ones, and always
+  the deployments Cloudana's records show on the node in the window; without the key (or no answer) today's listing.
 - Docs: ABUSE.md (the "Limit" paragraph replaced: how to use it, what is and is not recorded), TRUST_TIERS.md §4,
   node-agent README "Egress log".
 - Cost: an `egress-log` node's heartbeat runs one more indexed SELECT (pending queries; the partial index holds only
   unanswered rows). Nodes without the capability are unchanged (heartbeat-cost test untouched).
 - Tests: agent `egress-log.selftest.ts` (66 checks: conntrack lines incl. garbage, subnet matching, IP → deployment
   incl. new and reused IPs, retention, size cap, search by window / destination / port, 500 cap, fail-soft);
-  API `tests/egress-log.test.ts` (3: lifecycle with the agent's own verifier, expiry, refusals and the 500 cap).
+  API `tests/egress-log.test.ts` (4: lifecycle with the agent's own verifier, attribution verified only for a run on
+  the answering node at that time (other node, stopped, never started, unknown → false; skew edge → true), expiry,
+  refusals and the 500 cap).
 
 ## Evidence summary
 

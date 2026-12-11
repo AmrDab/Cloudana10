@@ -27,6 +27,12 @@ const MatchSchema = z.object({
   dst: Ip,
   dport: Port.openapi({ description: "0 for protocols without ports (icmp)" }),
 });
+const CheckedMatchSchema = MatchSchema.extend({
+  verified: z.boolean().openapi({
+    description:
+      "Cloudana's records agree: the deployment's current run is on this node and covers t (± 60 s). Unverified = the node's claim only, not actionable alone",
+  }),
+});
 /** /v1/nodes/heartbeat `egress` (nodes announcing `egress-log`, only while a query is pending): signed with the rest. */
 export const EgressQueryOpSchema = z.object({ id: z.string(), from: z.number(), to: z.number(), dst: z.string().optional(), dport: z.number().optional() });
 
@@ -72,7 +78,7 @@ const getQueryRoute = createRoute({
   tags: ADMIN,
   description:
     `An egress query: pending (the node has not answered yet), answered (matches oldest first, at most ${EGRESS_MAX_MATCHES}; ` +
-    `truncated when the node had more) or expired (no answer within ${EGRESS_QUERY_TTL_MS / 60_000} minutes: the node is offline or failed).`,
+    `truncated when the node had more; each with verified = Cloudana's records agree with the node's attribution) or expired (no answer within ${EGRESS_QUERY_TTL_MS / 60_000} minutes: the node is offline or failed).`,
   middleware: [requireInternalKey] as const,
   request: { params: z.object({ id: z.string().uuid() }) },
   responses: responses(
@@ -91,7 +97,7 @@ const getQueryRoute = createRoute({
           expiresAt: z.number(),
           answeredAt: z.number().nullable(),
           truncated: z.boolean(),
-          matches: z.array(MatchSchema),
+          matches: z.array(CheckedMatchSchema),
         }),
         "The query",
       ),

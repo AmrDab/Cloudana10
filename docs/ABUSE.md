@@ -39,8 +39,15 @@ destination (the reporter's IP, optionally a port) is traced to the exact deploy
 The script asks the node (POST `/v1/admin/nodes/{address}/egress-query`, window `--at` ± 5 minutes); the node's next
 heartbeat carries the query, signed, and the node answers from its own log, usually within 15–30 seconds (the query
 expires after 10 minutes if the node is offline). It prints each deployment that connected to that destination, how
-often and when, then the deployment's details as above. Without the key, or when the node has no log or does not
-answer, it lists every deployment running at that time; decide from the report's details.
+often and when, in two groups:
+
+- **Verified:** Cloudana's own records agree. The deployment's run was on that node at that time, within 60 s of
+  clock skew. Only these are actionable; their details are printed as above.
+- **Unverified:** the node's claim only. A faulty or dishonest node could name any deployment. A deployment that was
+  re-placed or resumed since also lands here, because only its current run is on record. Check its events before acting.
+
+It then always lists the deployments Cloudana's records show on that node in the window. Without the key, or when the
+node has no log or does not answer, it lists every deployment running at that time; decide from the report's details.
 
 What is recorded, per connection: the time it opened, the deployment id, the protocol, the destination IP and port.
 Not recorded: content, byte counts, inbound traffic, DNS names, the tenant's identity (the deployment id leads to the
