@@ -1,7 +1,7 @@
 # Services — the launch catalogue
 
 What a user can run on the data-center server (region `us-east`, "US East · Virginia", a verified fleet). Prices are
-the hourly dollar rates of [PRICES_USD.md](PRICES_USD.md) (vCPU $0.010/h, RAM $0.0012/GB-h, disk $0.0001/GB-h, at
+the hourly dollar rates of [PRICES_USD.md](PRICES_USD.md) (vCPU $0.007/h, RAM $0.002/GB-h, container disk $0.00005/GB-h, volumes $0.0001/GB-h, at
 least $0.0014/h), paid in CLD at the quoted rate. Cloudana never runs, picks or brands a model: users bring theirs.
 
 | Service | What it is | Where it runs | Price |

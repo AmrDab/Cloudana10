@@ -134,9 +134,9 @@ export const envSchema = z.object({
 
   // ── Hourly prices in US dollars (docs/PRICES_USD.md); converted to µCLD at USD_PER_CLD when a deployment is created.
   PRICE_HOSTING_USD_PER_HOUR: z.coerce.number().min(0).default(0.0014),
-  PRICE_CPU_USD_PER_HOUR: z.coerce.number().min(0).default(0.01),
-  PRICE_MEM_USD_PER_GB_HOUR: z.coerce.number().min(0).default(0.0012),
-  PRICE_STORAGE_USD_PER_GB_HOUR: z.coerce.number().min(0).default(0.0001),
+  PRICE_CPU_USD_PER_HOUR: z.coerce.number().min(0).default(0.007),
+  PRICE_MEM_USD_PER_GB_HOUR: z.coerce.number().min(0).default(0.002),
+  PRICE_STORAGE_USD_PER_GB_HOUR: z.coerce.number().min(0).default(0.00005),
   PRICE_VOLUME_USD_PER_GB_HOUR: z.coerce.number().min(0).default(0.0001),
   /** Per GPU per hour, by tier (shared/gpu-tier.ts). */
   PRICE_GPU_STANDARD_USD_PER_HOUR: z.coerce.number().min(0).default(0.3),
