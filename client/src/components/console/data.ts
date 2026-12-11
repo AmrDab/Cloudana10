@@ -250,6 +250,10 @@ export type Template = {
   env?: Record<string, string>;
   /** Variable names the template expects as secrets (values entered by the user, sealed to the node). */
   secretEnv?: string[];
+  /** Variable names the user must fill in (a serving template's model: Cloudana ships none). */
+  requiredEnv?: string[];
+  /** The health path the node waits for before the container counts as running. */
+  health?: { path: string; startupGraceSec?: number };
   files?: { path: string; contentBase64: string }[];
 };
 export type TemplateCategory = { title: string; description?: string; templates: Template[] };

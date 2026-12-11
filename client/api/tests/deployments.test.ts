@@ -308,7 +308,7 @@ describe("report a problem", () => {
 describe("owner actions", () => {
   it("PATCH secrets names the node, lands once a node holds the row and only until the start goes out; containers only", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const spec = { ...CONTAINER, expectsSecrets: true };
     const id = (await (await create(u.jwt, { kind: "container", spec })).json()).id;
     const sealed = sealedV2("ciphertext");
@@ -346,7 +346,7 @@ describe("owner actions", () => {
 
   it("a container expecting secrets is assigned but not started until sealedEnv arrives", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const spec = { image: "postgres:16-alpine", ports: [{ container: 5432 }], cpu: 1000, memMb: 1024, storageMb: 10240 };
     // via the template's secretEnv …
     const viaTemplate = (await (await create(u.jwt, { kind: "container", templateId: "postgresql", spec })).json()).id;
@@ -375,7 +375,7 @@ describe("owner actions", () => {
 
   it("refuses a legacy (v1) or malformed sealedEnv: secrets must be bound to the deployment", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     await heartbeat(node);
     const v1 = Buffer.concat([Buffer.from([4]), Buffer.alloc(64 + 24 + 16, 1)]).toString("base64");
@@ -389,13 +389,13 @@ describe("owner actions", () => {
 
   it("a container with secrets waits for an agent that opens bound secrets (>= 1.5.0); a plain one does not", async () => {
     const u = await user();
-    const { node: old } = await boundNode(["matmul", "hosting", "container"], { agentVersion: "1.4.1" });
+    const { node: old } = await boundNode(["matmul", "hosting", "container", "any-image"], { agentVersion: "1.4.1" });
     const withSecrets = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     const plain = (await (await create(u.jwt, { kind: "container", spec: CONTAINER })).json()).id;
     expect((await heartbeat(old)).deployments.map((d) => d.id)).toEqual([plain]);
     expect(await row(withSecrets)).toMatchObject({ status: "queued", node: null });
     expect(await row(plain)).toMatchObject({ status: "assigned", node: old.address.toLowerCase() });
-    const { node: current } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: current } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     await heartbeat(current);
     expect(await row(withSecrets)).toMatchObject({ status: "assigned", node: current.address.toLowerCase() });
   });
@@ -501,7 +501,7 @@ describe("dead-node requeue", () => {
 
   it("leaves deployments of live nodes alone and clears secrets sealed to the dead node", async () => {
     const u = await user();
-    const { node: old } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: old } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     expect((await heartbeat(old)).deployments).toEqual([]); // assigned, waiting for the seal
     expect((await authed(u.jwt, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealedV2("to-old"), node: old.address })).status).toBe(200);
@@ -515,7 +515,7 @@ describe("dead-node requeue", () => {
     const list = await (await authed(u.jwt, "GET", "/v1/deployments")).json();
     expect(list.deployments[0]).toMatchObject({ id, status: "queued" });
     expect(await row(id)).toMatchObject({ sealed_env: null });
-    const { node: next } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: next } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     expect((await heartbeat(next)).deployments).toEqual([]); // assigned, waiting for re-sealed secrets
     expect((await row(id))!.status).toBe("assigned");
     const got = await (await authed(u.jwt, "GET", `/v1/deployments/${id}`)).json();
@@ -577,7 +577,7 @@ describe("start timeout", () => {
 
   it("does not count a container that is only waiting for the owner's sealed secrets, and gives containers an hour", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const waiting = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     const started = (await (await create(u.jwt, { kind: "container", spec: CONTAINER })).json()).id;
     await heartbeat(node);
@@ -599,7 +599,7 @@ describe("start timeout", () => {
 
   it("a successful start resets the start-attempt count", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: CONTAINER })).json()).id;
     await heartbeat(node);
     await getD1().prepare("UPDATE deployments SET start_attempts = 2 WHERE id = ?").bind(id).run();
@@ -609,7 +609,7 @@ describe("start timeout", () => {
 
   it("a late seal restarts the start clock; secrets never sealed fail the deployment after a day and free the hold", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     await heartbeat(node);
     expect(await row(id)).toMatchObject({ status: "assigned", node: node.address.toLowerCase() });
@@ -637,7 +637,7 @@ describe("start timeout", () => {
 
   it("a seal names the node it was sealed to and is refused once the deployment moved; a refusing node clears the payload", async () => {
     const u = await user();
-    const { node: a } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: a } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     await heartbeat(a);
     const moved = await authed(u.jwt, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealedV2("x"), node: "0x" + "77".repeat(20) });
@@ -674,7 +674,7 @@ describe("probe endpoint policy", () => {
 describe("secrets and the node's state", () => {
   it("a draining node hands back containers waiting for their secrets, and a seal onto a draining node is refused", async () => {
     const u = await user();
-    const { node, payout } = await boundNode(["matmul", "hosting", "container"]);
+    const { node, payout } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const id = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     expect((await heartbeat(node)).deployments).toEqual([]);
     expect(await row(id)).toMatchObject({ status: "assigned", node: node.address.toLowerCase() });
@@ -693,7 +693,7 @@ describe("secrets and the node's state", () => {
     expect(got.events.map((e: { message: string }) => e.message)).toContain(`node ${node.address.toLowerCase()} is draining — re-queued`);
     expect(got.deployment.awaitingSecrets).toBe(true);
     // Another node takes it; the seal lands there.
-    const { node: next } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: next } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     expect((await heartbeat(next)).deployments).toEqual([]);
     expect(await row(id)).toMatchObject({ status: "assigned", node: next.address.toLowerCase() });
     expect((await authed(u.jwt, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealedV2("y"), node: next.address })).status).toBe(200);
@@ -702,7 +702,7 @@ describe("secrets and the node's state", () => {
 
   it("the cron hands back rows waiting for secrets on a node that is draining or suspended, even when the drain route's hand-back did not run", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const waiting = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     const sealedOne = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     await heartbeat(node);
@@ -722,7 +722,7 @@ describe("secrets and the node's state", () => {
     expect(got.events.filter((e: { message: string }) => e.message.endsWith("is draining — re-queued"))).toHaveLength(1);
     // A suspended node is the same.
     await getD1().prepare("UPDATE nodes SET state = 'active' WHERE address = ?").bind(node.address.toLowerCase()).run();
-    const { node: other } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: other } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     await heartbeat(other);
     expect(await row(waiting)).toMatchObject({ status: "assigned", node: other.address.toLowerCase() });
     await getD1().prepare("UPDATE nodes SET state = 'suspended' WHERE address = ?").bind(other.address.toLowerCase()).run();
@@ -732,7 +732,7 @@ describe("secrets and the node's state", () => {
 
   it("an explicit expectsSecrets:false is honoured even for a template with secretEnv: the start goes out at once", async () => {
     const u = await user();
-    const { node } = await boundNode(["matmul", "hosting", "container"]);
+    const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const spec = { image: "postgres:16-alpine", ports: [{ container: 5432 }], cpu: 1000, memMb: 1024, storageMb: 10240, expectsSecrets: false };
     const id = (await (await create(u.jwt, { kind: "container", templateId: "postgresql", spec })).json()).id;
     expect((await heartbeat(node)).deployments).toEqual([expect.objectContaining({ id, action: "start" })]);

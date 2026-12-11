@@ -65,7 +65,7 @@ async function user(credits = 100_000) {
   return { addr, jwt: await generateToken(addr) };
 }
 
-const CONTAINER_NODE = ["matmul", "container"];
+const CONTAINER_NODE = ["matmul", "container", "any-image"]; // CONTAINER's image is not curated
 const MACHINE_NODE = ["matmul", "container", "egress-v2", "sandbox", "encrypted-volumes", "relay", "relay-streams"];
 const AGENT = "1.12.0";
 const addr = (n: PrivateKeyAccount) => n.address.toLowerCase();

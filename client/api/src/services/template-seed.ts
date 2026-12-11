@@ -22,6 +22,9 @@ interface C {
   command?: string[];
   secretEnv?: string[];
   env?: Record<string, string>;
+  /** Env the user must set (a serving template's model). */
+  requiredEnv?: string[];
+  health?: string;
   id?: string;
 }
 
@@ -63,7 +66,9 @@ function container(category: string, c: C): Template {
     name: c.name,
     path: id,
     readme: `# ${c.name}\n\n${c.summary}\n\nImage: \`${c.image}\` · ports ${c.ports.join(", ")}` +
-      (c.secretEnv?.length ? `\n\nRequired secrets: ${c.secretEnv.map((k) => `\`${k}\``).join(", ")} (sealed to the node).` : ""),
+      (c.health ? ` · health \`${c.health}\`` : "") +
+      (c.secretEnv?.length ? `\n\nRequired secrets: ${c.secretEnv.map((k) => `\`${k}\``).join(", ")} (sealed to the node).` : "") +
+      (c.requiredEnv?.length ? `\n\nRequired env: ${c.requiredEnv.map((k) => `\`${k}\``).join(", ")} (your model; Cloudana ships none).` : ""),
     summary: c.summary,
     logoUrl: icon(c.logo),
     deploy: sdl(id, c),
@@ -81,6 +86,8 @@ function container(category: string, c: C): Template {
     storageMb: c.storageMb,
     secretEnv: c.secretEnv ?? [],
     env: c.env ?? {},
+    ...(c.requiredEnv && { requiredEnv: c.requiredEnv }),
+    ...(c.health && { health: { path: c.health } }),
     files: [],
   };
 }
@@ -193,10 +200,46 @@ const GROUPS: { title: string; description: string; items: C[] }[] = [
   },
 ];
 
+/**
+ * CPU AI endpoints (docs/SERVICES.md): serving software only — the user names the model (requiredEnv, or pulls it
+ * through the API for Ollama); Cloudana never ships, picks or brands one. Machine sizes (M = 2 vCPU / 4 GB, L = 4 vCPU /
+ * 8 GB). Containers run as uid 1000, so every cache lives under /tmp. Their images are curated (deployment-spec.ts
+ * imageAllowed): they run on any trust tier and on nodes without `any-image`, sandboxed under gVisor where the node has it.
+ */
+export const CPU_SERVING_TITLE = "AI - CPU";
+const CPU_SERVING: C[] = [
+  {
+    id: "cpu-llama-cpp", name: "llama.cpp server", logo: null,
+    summary: "OpenAI-compatible chat and completions on CPU for the GGUF model you name (LLAMA_ARG_HF_REPO: a Hugging Face repo, optionally :quant).",
+    image: "ghcr.io/ggml-org/llama.cpp:server-v1.1.1", ports: [8080], cpu: 4000, memMb: 8192, storageMb: 20480, health: "/health",
+    env: { HOME: "/tmp", LLAMA_CACHE: "/tmp/llama.cpp" }, requiredEnv: ["LLAMA_ARG_HF_REPO"],
+  },
+  {
+    id: "cpu-ollama", name: "Ollama (CPU)", logo: "ollama",
+    summary: "Ollama's API on CPU with no model inside: pull the one you want through it (POST /api/pull).",
+    image: "ollama/ollama:0.40.21", ports: [11434], cpu: 4000, memMb: 8192, storageMb: 20480, health: "/",
+    env: { HOME: "/tmp", OLLAMA_MODELS: "/tmp/ollama/models" },
+  },
+  {
+    id: "cpu-text-embeddings", name: "Text Embeddings Inference (CPU)", logo: "huggingface",
+    summary: "Hugging Face's embeddings and reranker server on CPU for the model you name (MODEL_ID: a Hugging Face repo).",
+    image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1", ports: [8080], cpu: 2000, memMb: 4096, storageMb: 10240, health: "/health",
+    env: { HOME: "/tmp", PORT: "8080", HUGGINGFACE_HUB_CACHE: "/tmp/hf" }, requiredEnv: ["MODEL_ID"],
+  },
+  {
+    id: "cpu-whisper-asr", name: "Whisper ASR webservice", logo: null,
+    summary: "Speech-to-text API on CPU for the Whisper model you name (ASR_MODEL: a size such as base, or a CTranslate2 repo).",
+    image: "onerahmet/openai-whisper-asr-webservice:v2.0.1", ports: [9000], cpu: 2000, memMb: 4096, storageMb: 10240, health: "/health",
+    env: { HOME: "/tmp", XDG_CACHE_HOME: "/tmp/cache" }, requiredEnv: ["ASR_MODEL"],
+  },
+];
+export const CPU_SERVING_TEMPLATES: Template[] = CPU_SERVING.map((c) => container(CPU_SERVING_TITLE, c));
+
 export const SEED_TEMPLATES: TemplateCategory[] = [
   { title: STATIC_TITLE, description: "Static sites served by hosting nodes — no container needed", templates: staticTemplates },
   { title: WORKSTATIONS_TITLE, description: "Jupyter, VS Code or a desktop on an assigned GPU, billed by the hour", templates: WORKSTATION_TEMPLATES },
   ...GROUPS.map((g) => ({ title: g.title, description: g.description, templates: g.items.map((c) => container(g.title, c)) })),
+  { title: CPU_SERVING_TITLE, description: "Serving software for the model you bring, on CPU nodes — Cloudana ships no model", templates: CPU_SERVING_TEMPLATES },
 ];
 
 const BY_ID = new Map(SEED_TEMPLATES.flatMap((c) => c.templates).map((t) => [t.id, t]));

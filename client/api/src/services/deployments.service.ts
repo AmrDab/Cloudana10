@@ -490,7 +490,7 @@ export const capabilityFor = (kind: DeploymentKind) => (kind === "static" ? "hos
 function neededCapability(kind: ApiKind, spec: unknown): string {
   if (kind === "static") return "hosting";
   const c = spec as ContainerSpec;
-  if (kind === "endpoint" && !imageAllowed(c.image)) return "any-image";
+  if (!imageAllowed(c.image)) return "any-image";
   if ((c.gpu?.count ?? 0) > 0) return "gpu";
   if ((c as Partial<WorkstationSpec>).volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
   return "container";

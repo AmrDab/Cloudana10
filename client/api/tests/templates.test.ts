@@ -1,6 +1,10 @@
 import { setupV1Db } from "./helpers/v1-db.js";
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { buildApp } from "../src/app.js";
+import { resetEnv } from "../src/config/env.js";
+import { checkSpec, imageAllowed } from "../src/services/deployment-spec.js";
+import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
+import { imageRefProblem } from "../../../shared/image-ref.js";
 
 const KEY = "k".repeat(32);
 let app: ReturnType<typeof buildApp>;
@@ -103,8 +107,8 @@ describe("templates", () => {
     expect(new Set(titles).size).toBe(titles.length);
     for (const gone of ["AI / ML", "Machine Learning", "Gaming", "Game Servers", "Databases and Administration", "CI/CD, DevOps"]) expect(titles).not.toContain(gone);
     // Curated categories keep their place; imported ones join them (curated templates first) or follow.
-    expect(titles.slice(0, 7)).toEqual(["Static sites", "Workstations", "Web servers", "Runtimes", "Databases", "AI & ML", "Apps & tools"]);
-    expect(titles.slice(7)).toEqual(["Games", "DevOps & CI/CD", "Blockchain"]);
+    expect(titles.slice(0, 8)).toEqual(["Static sites", "Workstations", "Web servers", "Runtimes", "Databases", "AI & ML", "Apps & tools", "AI - CPU"]);
+    expect(titles.slice(8)).toEqual(["Games", "DevOps & CI/CD", "Blockchain"]);
     const cat = (t: string) => data.find((c) => c.title === t)!;
     const imported = (t: string) => cat(t).templates.filter((x) => !x.curated).map((x) => x.id.replace("akash-network-awesome-akash-", ""));
     expect(imported("AI & ML")).toEqual(["app-0", "app-1"]);
@@ -120,5 +124,47 @@ describe("templates", () => {
     const body = await (await call("/v1/admin/templates/refresh", { method: "POST", headers: { "X-Internal-Key": KEY } })).json();
     expect(body).toMatchObject({ status: "success", imported: 0 });
     expect(all((await (await call("/v1/templates")).json()).data).length).toBe(body.curated);
+  });
+});
+
+describe("curated CPU serving templates (CPU AI endpoints)", () => {
+  /** Machine sizes (console machines/model.ts): S 1 vCPU / 2 GB, M 2 / 4, L 4 / 8. */
+  const MACHINE_SIZES = [[1000, 2048], [2000, 4096], [4000, 8192]];
+
+  it("are serving software only: no model inside, the user names it, sized like machines, with a health path", () => {
+    expect(CPU_SERVING_TEMPLATES.map((t) => t.id)).toEqual(["cpu-llama-cpp", "cpu-ollama", "cpu-text-embeddings", "cpu-whisper-asr"]);
+    for (const t of CPU_SERVING_TEMPLATES) {
+      expect(t, t.id).toMatchObject({ kind: "container", curated: true, category: "AI - CPU", command: [], secretEnv: [] });
+      expect(imageAllowed(t.image!), t.id).toBe(true); // curated: any trust tier, no any-image needed
+      expect(imageRefProblem(t.image!), t.id).toBeNull(); // and a public image pinned by tag
+      expect(t.image, t.id).not.toMatch(/:latest$/);
+      expect(MACHINE_SIZES, t.id).toContainEqual([t.cpu, t.memMb]);
+      expect(t.health?.path, t.id).toMatch(/^\//);
+      // No model is shipped: the model env is left to the user, and no default names one.
+      for (const k of t.requiredEnv ?? []) expect(t.env?.[k], `${t.id} ${k}`).toBeUndefined();
+      expect(Object.keys(t.env ?? {}).filter((k) => /MODEL|HF_REPO/.test(k)), t.id).toEqual(t.id === "cpu-ollama" ? ["OLLAMA_MODELS"] : []);
+      expect(t.readme, t.id).toContain(t.image!);
+    }
+    expect(CPU_SERVING_TEMPLATES.find((t) => t.id === "cpu-ollama")!.env!.OLLAMA_MODELS).toBe("/tmp/ollama/models"); // a directory, not a model
+  });
+
+  it("validate as container and endpoint specs (with the model the user names) and are served with their run fields", async () => {
+    process.env.COMMUNITY_HOSTING = "on";
+    resetEnv();
+    try {
+      for (const t of CPU_SERVING_TEMPLATES) {
+        const env = { ...t.env, ...Object.fromEntries((t.requiredEnv ?? []).map((k) => [k, "someone/their-model"])) };
+        const base = { image: t.image, cpu: t.cpu, memMb: t.memMb, storageMb: t.storageMb, env, health: t.health };
+        expect(checkSpec("container", { ...base, ports: t.ports!.map((p) => ({ container: p })) }), t.id).toMatchObject({ ok: true });
+        for (const trust of ["verified", "community"]) {
+          expect(checkSpec("endpoint", { ...base, port: t.ports![0], replicas: 2, trust }), `${t.id} ${trust}`).toMatchObject({ ok: true });
+        }
+      }
+    } finally {
+      delete process.env.COMMUNITY_HOSTING;
+      resetEnv();
+    }
+    const got = (await (await call("/v1/templates/cpu-llama-cpp")).json()).data;
+    expect(got).toMatchObject({ kind: "container", curated: true, health: { path: "/health" }, requiredEnv: ["LLAMA_ARG_HF_REPO"], ports: [8080] });
   });
 });

@@ -13,9 +13,11 @@
 import { z } from "@hono/zod-openapi";
 import { getEnv } from "../config/env.js";
 import { WORKSTATION_TEMPLATES } from "./template-workstations.js";
+import { CPU_SERVING_TEMPLATES } from "./template-seed.js";
 import { GPU_TIERS, requestTier, type GpuTier } from "../../../../shared/gpu-tier.js";
 import { STREAMS_CAPABILITY } from "../../../../shared/relay-protocol.js";
 import { sshKeyProblem } from "../../../../shared/ssh-key.js";
+import { imageRefProblem } from "../../../../shared/image-ref.js";
 import { REGION_IDS } from "./regions.js";
 
 export const STATIC_MAX_BYTES = 2 * 1024 * 1024;
@@ -160,7 +162,7 @@ export const ContainerSpecSchema = z.object({
   trust: z.enum(TRUST_TIERS).default("verified"),
 });
 
-/** GPU endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth. */
+/** Endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth; no gpu (or count 0) serves from CPU. */
 export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true }).extend({
   port: z.number().int().min(1).max(65535),
   replicas: z.number().int().min(1).max(8).default(1),
@@ -291,6 +293,19 @@ export function checkSpec(kind: ApiKind, raw: unknown, opts: { templateSecrets?:
   if (parsed.data.trust === "community" && (parsed.data.gpu?.count ?? 0) > 0) {
     return { ok: false, code: "validation_failed", message: 'spec.trust: GPU work runs on verified fleets only (GPU containers are not sandboxed); use trust "verified" or remove the GPU' };
   }
+  // Outside the curated list: a public image by tag or digest (shared/image-ref.ts), run only by `any-image` nodes of
+  // verified fleets — community hosts run curated images only.
+  if (!imageAllowed(parsed.data.image)) {
+    const why = imageRefProblem(parsed.data.image);
+    if (why) return { ok: false, code: "validation_failed", message: `spec.image: ${why}` };
+    if (parsed.data.trust === "community") {
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: 'spec.trust: an image outside the curated list runs on verified fleets only (community hosts run curated images); use trust "verified" or a curated image',
+      };
+    }
+  }
   // A workstation takes sealed secrets only when its template declares them (coder-workspace's agent token): any other
   // start held for a seal that nothing asks for would wait a day, pin the slot and fail — refuse the flag outright.
   if (kind === "workstation" && !opts.templateSecrets && (parsed.data as { expectsSecrets?: boolean }).expectsSecrets !== undefined) {
@@ -408,9 +423,9 @@ export function endpointAllowed(url: string, devMode: boolean): boolean {
 }
 
 let curatedImages: Set<string> | null = null;
-/** Curated images (workstation templates) plus IMAGE_ALLOWLIST (comma-separated regexes, optional env). */
+/** Curated images (workstation and CPU serving templates) plus IMAGE_ALLOWLIST (comma-separated regexes, optional env). */
 export function imageAllowed(image: string): boolean {
-  curatedImages ??= new Set(WORKSTATION_TEMPLATES.map((t) => t.image).filter((i): i is string => !!i));
+  curatedImages ??= new Set([...WORKSTATION_TEMPLATES, ...CPU_SERVING_TEMPLATES].map((t) => t.image).filter((i): i is string => !!i));
   // Every published machine version, not only the one the templates pin: a machine made on an older one starts again.
   if (curatedImages.has(image) || isMachine({ image })) return true;
   const extra = process.env.IMAGE_ALLOWLIST?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];

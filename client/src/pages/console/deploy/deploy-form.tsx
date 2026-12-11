@@ -19,22 +19,24 @@ import type { ListedTemplate } from "./templates";
 import { FleetPin, placementOf, useFleetPin } from "./fleet";
 import { TrustPicker } from "./trust";
 import { RegionSelect } from "./region";
+import { floatingLatest, imageRefProblem } from "../../../../../shared/image-ref";
 
 type EnvRow = { key: string; value: string; secret: boolean };
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const input = "h-10 w-full rounded-md border border-line-2 bg-bg-2 px-3 text-sm text-text placeholder:text-faint";
 
-export function DeployForm({ template, onDone }: { template: ListedTemplate | null; onDone: (id: string) => void }) {
+/** `anyImage` (no template): the blank container form, "Any public image". */
+export function DeployForm({ template, anyImage, onDone }: { template: ListedTemplate | null; anyImage?: boolean; onDone: (id: string) => void }) {
   const session = useSession();
   const qc = useQueryClient();
-  const kind = template ? kindOf(template) : "static";
+  const kind = template ? kindOf(template) : anyImage ? "container" : "static";
   const d = useMemo(() => containerDefaults(template), [template]);
   const tplFiles = useMemo(
     () => (template?.files ?? []).map((f) => ({ ...f, size: Math.floor((f.contentBase64.length * 3) / 4) - (f.contentBase64.match(/=*$/)?.[0].length ?? 0) })),
     [template],
   );
 
-  const [name, setName] = useState(() => (template?.name ?? "my-site").slice(0, 40));
+  const [name, setName] = useState(() => (template?.name ?? (anyImage ? "my-app" : "my-site")).slice(0, 40));
   const [source, setSource] = useState<"template" | "paste" | "upload">(tplFiles.length ? "template" : "paste");
   const [html, setHtml] = useState(STATIC_STARTER);
   const [files, setFiles] = useState<StaticFile[] | null>(null);
@@ -44,6 +46,7 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
   const [env, setEnv] = useState<EnvRow[]>(() => [
     ...Object.entries(template?.env ?? {}).map(([key, value]) => ({ key, value, secret: false })),
     ...(template?.secretEnv ?? []).map((key) => ({ key, value: "", secret: true })),
+    ...(template?.requiredEnv ?? []).filter((key) => !(key in (template?.env ?? {}))).map((key) => ({ key, value: "", secret: false })),
   ]);
   const [size, setSize] = useState<Size>(() => sizeFor(d));
   const pin = useFleetPin();
@@ -72,11 +75,14 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
     : null;
   const portList = ports.split(/[\s,]+/).filter(Boolean).map(Number);
   const portsErr = kind === "container" && (!portList.length || portList.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) ? "Ports are numbers from 1 to 65535." : null;
-  const imageErr = kind === "container" && !image.trim() ? "Image is required." : null;
+  // The API's rule for images outside the curated list (shared/image-ref.ts); every template image here meets it too.
+  const imageErr = kind === "container" ? imageRefProblem(image.trim()) : null;
+  const missingEnv = (template?.requiredEnv ?? []).find((k) => !env.find((r) => r.key === k)?.value.trim());
   const envErr =
     env.some((r) => r.key && !ENV_KEY.test(r.key)) ? "Variable names use letters, digits and _, and don't start with a digit."
     : new Set(env.filter((r) => r.key).map((r) => r.key)).size !== env.filter((r) => r.key).length ? "Variable names must be unique."
     : env.some((r) => r.key && r.secret && !r.value) ? "Enter a value for every secret."
+    : missingEnv ? `Enter ${missingEnv}: this template runs the model you name.`
     : null;
   const pinErr = kind === "container" ? pin.error : null;
   const err = nameErr || staticErr || portsErr || imageErr || envErr || pinErr;
@@ -110,6 +116,7 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
         : {
             image: image.trim(),
             ...(d.command.length ? { command: d.command } : {}),
+            ...(template?.health ? { health: template.health } : {}),
             ...(Object.keys(plain).length ? { env: plain } : {}),
             // Secret rows are sealed to the node after assignment (Sealer): the start waits for them. Sent explicitly
             // either way, so a template's secretEnv does not make a container wait when nothing was marked secret.
@@ -204,7 +211,12 @@ export function DeployForm({ template, onDone }: { template: ListedTemplate | nu
         </Field>
       ) : (
         <>
-          <Field label="Image" htmlFor="dep-image" error={show(imageErr)}>
+          <Field
+            label="Image"
+            htmlFor="dep-image"
+            error={show(imageErr)}
+            hint={[anyImage && "Runs sandboxed on a verified fleet; public registries only.", floatingLatest(image.trim()) && ":latest can change between starts; pin a version or a digest."].filter(Boolean).join(" ") || undefined}
+          >
             <input id="dep-image" value={image} onChange={(e) => setImage(e.target.value)} placeholder="nginx:alpine" className={cn(input, "font-mono")} spellCheck={false} />
           </Field>
           <Field label="Ports" htmlFor="dep-ports" error={show(portsErr)} hint="Container ports, comma-separated. The first one becomes the endpoint.">
