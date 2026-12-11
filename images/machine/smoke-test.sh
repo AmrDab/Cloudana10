@@ -94,7 +94,8 @@ waitssh 2201 || fail "no SSH login within 40 s"
 ptyok 2201 root || fail "no pty for an interactive root login"
 ptyok 2201 cloudana || fail "no pty for an interactive cloudana login"
 sshx 2201 root 'test -f ~/.profile && touch ~/written && test "$(stat -c %u ~)" = 0' || fail "/root not set up on the mount"
-[ -e "$work/root/written" ] || fail "file written in the box is not on the bind-mounted /root"
+# /root is 0700 and root's on the host side too: look through sudo (the runner user cannot list it).
+sudo test -e "$work/root/written" || fail "file written in the box is not on the bind-mounted /root"
 sshx 2201 root 'apt-get update -qq && apt-get install -y -qq --no-install-recommends jq >/dev/null && jq --version && sudo -n true' \
   || fail "apt-get install as root failed"
 [ "$(sshx 2201 cloudana id -u)" = 1000 ] || fail "cloudana login is not uid 1000"
