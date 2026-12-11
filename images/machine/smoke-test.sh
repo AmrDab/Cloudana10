@@ -111,6 +111,9 @@ if sshx 2201 cloudana sudo -n true 2>"$work/sudo.err"; then fail "sudo worked as
 plain="$(sshx 2201 root 'echo "agent:$(test -e /usr/local/bin/coder && echo yes || echo no) home:$(getent passwd cloudana | cut -d: -f6)"')"
 [ "$plain" = "agent:no home:/home/cloudana" ] || fail "without CODER_* the box is not the plain machine: $plain"
 if docker logs m-ok 2>&1 | grep -qi coder; then fail "Coder output without CODER_* set"; fi
+# A fresh volume: root's home is private (the skel copy must not leave it 0755).
+[ "$(sshx 2201 root 'stat -c %a /root')" = 700 ] || fail "/root is not 0700 on a fresh volume"
+if sshx 2201 cloudana 'ls /root' >/dev/null 2>&1; then fail "cloudana can list /root"; fi
 echo "   ok: ssh as root (key only), apt install, /root on the mount, cloudana is uid 1000, passwords refused, no Coder mode"
 echo "   sudo as cloudana refused, as expected: $(tail -1 "$work/sudo.err")"
 

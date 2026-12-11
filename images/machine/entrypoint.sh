@@ -22,8 +22,9 @@ done
 
 # /root is the volume's mount point: on a fresh volume, give it to root with the default dotfiles.
 if [ "$(stat -c %u /root)" != 0 ]; then chown 0:0 /root; fi
-chmod 0700 /root
 if [ ! -e /root/.profile ]; then cp -a /etc/skel/. /root/; fi
+# After the copy: `cp -a /etc/skel/.` also copies skel's own mode (0755) onto /root.
+chmod 0700 /root
 
 # Host keys live on the (encrypted) volume, so a machine started again keeps its identity and known_hosts stays
 # valid; a fresh volume makes them once.
