@@ -366,6 +366,11 @@ describe("owner actions", () => {
     expect(hb.deployments).toEqual([
       { id: viaFlag, action: "start", kind: "container", spec: { ...spec, expectsSecrets: true, trust: "verified" }, sealedEnv: sealedV2("sealed"), imageAllowed: false, relayed: false },
     ]);
+    // A template container's start carries no secretKeys: its owner may mark any variable secret (only workstations' are limited).
+    expect((await authed(u.jwt, "PATCH", `/v1/deployments/${viaTemplate}/secrets`, { sealedEnv: sealedV2("sealed"), node: node.address })).status).toBe(200);
+    const start = (await heartbeat(node)).deployments.find((d) => d.id === viaTemplate) as Record<string, unknown>;
+    expect(start).toMatchObject({ action: "start", sealedEnv: sealedV2("sealed") });
+    expect("secretKeys" in start).toBe(false);
   });
 
   it("refuses a legacy (v1) or malformed sealedEnv: secrets must be bound to the deployment", async () => {

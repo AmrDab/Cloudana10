@@ -89,7 +89,7 @@ async function verifiedFleet(owner: { addr: string; jwt: string }) {
   return { id, owner: owner.addr };
 }
 
-type Instruction = { id: string; action: string; spec: Record<string, any> | null; volumeKey?: string; relayed?: boolean };
+type Instruction = { id: string; action: string; spec: Record<string, any> | null; volumeKey?: string; relayed?: boolean; secretKeys?: string[] };
 async function beat(n: PrivateKeyAccount) {
   const res = await signed(n, "/v1/nodes/heartbeat", { relay: true, agentVersion: "1.12.0" });
   expect(res.status).toBe(200);
@@ -582,6 +582,8 @@ describe("coder-workspace", () => {
     expect((await authed(key, "PATCH", `/v1/deployments/${id}/secrets`, { sealedEnv: sealed, node: n.address })).status).toBe(200);
     const start = (await beat(n)).find((d) => d.id === id) as Instruction & { sealedEnv?: string };
     expect(start).toMatchObject({ action: "start", sealedEnv: sealed, volumeKey: expect.any(String), spec: { env: { CODER_AGENT_URL: URL } } });
+    // Signed with the start: agents ≥ 1.16.0 take only the template's secret keys, so a sealed CODER_AGENT_URL is ignored.
+    expect(start.secretKeys).toEqual(["CODER_AGENT_TOKEN"]);
     expect(JSON.parse(openV2(priv, start.sealedEnv!, aad(id)))).toEqual({ CODER_AGENT_TOKEN: "tok-1" });
     // Bound to this deployment: under another deployment's aad it does not open (the agent opens with the id it starts).
     expect(() => openV2(priv, start.sealedEnv!, aad(crypto.randomUUID()))).toThrow();
@@ -592,6 +594,7 @@ describe("coder-workspace", () => {
     const pstart = (await beat(n)).find((d) => d.id === pid) as Instruction & { sealedEnv?: string };
     expect(pstart.action).toBe("start");
     expect(pstart.sealedEnv).toBeUndefined();
+    expect(pstart.secretKeys).toBeUndefined(); // nothing sealed, nothing to limit
   });
 
   /** A Coder workspace that ran with token tok-1 and was stopped; its node confirmed the stop. */
@@ -621,7 +624,7 @@ describe("coder-workspace", () => {
     expect(await row(id)).toMatchObject({ status: "assigned", sealed_env: second, volume_node: n.address.toLowerCase() });
     expect((await messages(bob.jwt, id))[0]).toBe(`started again by the owner on node ${n.address.toLowerCase()}; first hour held; sealed secrets replaced for this run`);
     const start = (await beat(n)).find((d) => d.id === id) as Instruction & { sealedEnv?: string };
-    expect(start).toMatchObject({ action: "start", sealedEnv: second });
+    expect(start).toMatchObject({ action: "start", sealedEnv: second, secretKeys: ["CODER_AGENT_TOKEN"] });
     expect(JSON.parse(openV2(priv, start.sealedEnv!, aad(id)))).toEqual({ CODER_AGENT_TOKEN: "tok-2" });
 
     // Stopped again and started without a payload: the stored one (tok-2, sealed to this node) goes out.

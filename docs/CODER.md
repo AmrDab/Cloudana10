@@ -169,8 +169,10 @@ usage is paid from the balance, which free test credits fill.
   `keepDays` (at most 30) and then erased; the script then makes a new machine with an empty home.
 - **Only the volume is encrypted and kept**: `/root` and cloudana's home `/root/cloudana`. Packages installed with apt
   live in the container's layer and are gone after a stop. Put setup in the Coder agent's `startup_script`.
-- **The key is powerful.** Anyone holding the `deployments` key can stop, start and purge these machines. Starting one
-  with their own sealed env could point its agent at another Coder deployment. Keep the key only on the provisioner.
+- **The key is powerful.** Anyone holding the `deployments` key can stop, start and purge these machines, and start one
+  with their own sealed token. Nodes on agent 1.16.0 or later take only `CODER_AGENT_TOKEN` from the sealed payload, so
+  a sealed `CODER_AGENT_URL` cannot point the agent at another Coder deployment; on an older agent it still can. Keep
+  the key only on the provisioner.
 - The node operator (a verified fleet) can see a container's environment, the token included, as with every sealed
   secret. A token is only good for its build: the next start issues a new one.
 

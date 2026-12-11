@@ -1049,6 +1049,41 @@ that remained:
   another `CODER_AGENT_URL`). The API cannot see inside the payload. The fix is on the node: open only the keys the
   template declares. That needs an agent release.
 
+### 49 · Agent 1.16.0: automatic updates (signed, opt-in) and sealed env limited to declared keys (2026-12-10)
+- Why: patch the data-center server (and every other node) without SSH; and close the Coder finding from entry 48.
+- API:
+  - `RECOMMENDED_AGENT_VERSION` (wrangler.toml `[vars]`, `1.16.0`; unset or not x.y.z → nothing offered) goes out as
+    the signed heartbeat key `agentUpdate: { version }`, only to nodes that announced `auto-update` and run a version
+    strictly below it (never lower). Other bodies are unchanged, so older agents (which never announce the capability)
+    still verify theirs. Suspended and outdated nodes get it too. `MIN_AGENT_VERSION` / `CURRENT_AGENT_VERSION`
+    untouched.
+  - `auto-update` is a known capability at announce (not a hosting one: kept without a public host).
+  - A workstation start that carries `sealedEnv` and whose template declares `secretEnv` carries `secretKeys` (signed,
+    inside the deployment instruction). Not for containers: the console lets their owner mark any variable secret.
+- Agent 1.16.0:
+  - `src/auto-update.ts`: announces `auto-update` only with `CLOUDANA_AUTO_UPDATE=1` and a writable
+    `CLOUDANA_IMAGE_TAG_FILE`. On a verified offer newer than itself it waits for a safe point (no deployment command
+    in flight, no status report waiting, no egress answer, no job), writes the tag, logs one line and exits 0. One
+    attempt per version per hour, remembered in `.data/auto-update.json`.
+  - `openSealed`: with `secretKeys`, only those keys are taken from the payload (dropped key names logged, never values),
+    so a sealed key never overrides plain spec env; a malformed list takes nothing; without it, every key as before.
+- Unit (install-ubuntu.sh, multipass-cloud-init.yaml): new `/usr/local/sbin/cloudana-agent-image`: `prepare`
+  (ExecStartPre) pulls the tag in `/etc/cloudana/agent-tag` and tags it `cloudana-node-agent:current`, which ExecStart
+  runs with `--pull never`; a failed pull → the last tag that worked (`agent-tag.good`), a local copy, or the default; a
+  new tag that does not stay up 10 minutes in 3 starts → the last good one. `good` (ExecStartPost, after 10 minutes, if
+  still running) records the tag. The unit sets `CLOUDANA_AUTO_UPDATE=1` (overridable in fleet.env) and mounts the tag
+  file. The installer writes its version to the tag file unless the node already runs a newer one, and rewrites the unit
+  in place.
+- Docs: node-agent README "Automatic updates" and "Sealed secrets"; CODER.md "The key is powerful".
+- Tests: agent `auto-update.selftest.ts` (46 checks: capability gating, downgrade/malformed refused, idle-only exit,
+  tag written, hourly limit across restarts, a failed write; sealed env limited to secretKeys, plain env kept,
+  malformed list, back-compat, busy while a start is in flight). API `tests/agent-update.test.ts` (3: signed and
+  accepted by the agent's verifier, stripped/forged body fails; never at/above the recommendation, without the
+  capability, unset or malformed); machines suite: `secretKeys` on Coder starts (and the start again); deployments
+  suite: none on a template container. The unit helper's fallbacks were run against a fake docker (not in CI).
+- Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
+  follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |

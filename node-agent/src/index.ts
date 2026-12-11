@@ -21,6 +21,7 @@ import { workTypes as capabilities } from "./workstation.ts";
 import { DEFAULT_INSTRUCTION_SIGNER, NonceLru, verifyInstruction } from "./instructions.ts";
 import { RELAY_CAPABILITY, RelayClient, STREAMS_CAPABILITY } from "./relay.ts";
 import { CHALLENGE_TYPES, assignmentInput, runChallengeJob } from "./work.ts";
+import { AUTO_UPDATE_CAPABILITY, AutoUpdater } from "./auto-update.ts";
 
 interface Args {
   api: string;
@@ -213,11 +214,21 @@ async function main() {
     if (check.ok) egress = e;
     else log(`egress log off: ${check.reason} — \`${EGRESS_CAPABILITY}\` not announced`);
   }
+  // Automatic updates (auto-update.ts): only in the container image under the cloudana-node unit, which mounts the tag file.
+  const updater = new AutoUpdater({
+    version: VERSION,
+    enabled: /^(1|true|yes)$/i.test(process.env.CLOUDANA_AUTO_UPDATE ?? ""),
+    tagFile: process.env.CLOUDANA_IMAGE_TAG_FILE?.trim() || null,
+    stateFile: fileURLToPath(new URL("../.data/auto-update.json", import.meta.url)),
+    log,
+  });
+  if (process.env.CLOUDANA_AUTO_UPDATE !== undefined) log(updater.capable() ? "auto-update: on (signed offers from the API)" : `auto-update: off — ${updater.reason()}`);
   const manifest: Manifest = detectHardware(); // gpus come from nvidia-smi (3 s timeout; [] without it)
   const workTypes = [
     ...capabilities(containersReady, manifest.gpus, anyImage, sandbox, !!volumes),
     ...(storageGb > 0 ? [STORAGE_CAPABILITY] : []),
     ...(egress ? [EGRESS_CAPABILITY] : []),
+    ...(updater.capable() ? [AUTO_UPDATE_CAPABILITY] : []),
   ];
   if (anyImage && !containersReady) log("CLOUDANA_ANY_IMAGE is set but containers are off — ignored");
   log(`capabilities: ${workTypes.join(", ")} · serving on ${publicHost}:${ports[0]}-${ports[1]}`);
@@ -488,13 +499,14 @@ async function main() {
       }
       // Only instructions signed by the pinned key, fresh and unseen, are acted on. Everything else is ignored.
       // Freshness is judged against the learned server clock, like our own request timestamps.
-      // A storage node's body carries a third signed key, an egress query a fourth (only while one is pending);
-      // others are exactly { assignment, deployments }.
+      // A storage node's body carries a third signed key, an egress query a fourth (only while one is pending), an
+      // `auto-update` node an agentUpdate (only while it runs an older agent); others are exactly { assignment, deployments }.
       const body = {
         assignment: res.assignment ?? null,
         deployments: Array.isArray(res.deployments) ? res.deployments : [],
         ...(Array.isArray(res.storage) ? { storage: res.storage as StorageOp[] } : {}),
         ...(Array.isArray(res.egress) ? { egress: res.egress as unknown[] } : {}),
+        ...(res.agentUpdate && typeof res.agentUpdate === "object" ? { agentUpdate: res.agentUpdate as unknown } : {}),
       };
       const verdict = await verifyInstruction(res, account.address, body, instructionSigner!, seenNonces, serverNow());
       if (!verdict.ok) {
@@ -510,9 +522,12 @@ async function main() {
         for (const cmd of body.deployments as DeploymentCommand[]) void deployments.handle(cmd);
         if (storage && body.storage?.length) void storage.handle(body.storage);
         for (const q of body.egress ?? []) if (validQuery(q)) void answerEgress(q);
+        updater.offer(body.agentUpdate);
         if (body.assignment) await handleAssignment(body.assignment);
       }
       void deployments.flush();
+      // A safe point: no job runs here (assignments are awaited above); deployment commands and egress answers must be done.
+      updater.maybeExit(deployments.idle() && egressAnswering.size === 0);
 
       ticksSinceAnnounce++;
       if (!bound && ticksSinceAnnounce >= 5) {
