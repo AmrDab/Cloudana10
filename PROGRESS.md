@@ -988,6 +988,28 @@ that remained:
   the answering node at that time (other node, stopped, never started, unknown → false; skew edge → true), expiry,
   refusals and the 500 cap).
 
+### 47 · Machine image 1.1.0: Coder mode (Coder workspaces, part 1 of 2, 2026-12-10)
+- Why: companies running Coder can put workspaces on Cloudana machines. The Coder agent dials out to the Coder
+  deployment (`CODER_AGENT_URL` + `CODER_AGENT_TOKEN`), which fits the relay-only model: no inbound port.
+- Image (`images/machine`, VERSION 1.1.0, same image name so the agent's `MACHINE_IMAGE` rule and `MACHINE_CAPS`
+  apply unchanged): with both variables valid (https URL without credentials/query; token 16–256 of `[A-Za-z0-9_-]`)
+  the entrypoint downloads `<url>/bin/coder-linux-<arch>` over HTTPS (TLS ≥ 1.2, root-owned file, must be an ELF), runs
+  `coder agent` as cloudana via `setpriv` with `CODER_AGENT_AUTH=token`, and restarts it with backoff (5 s → 5 min),
+  detached under tini while sshd stays the main process. cloudana's home moves to `/root/cloudana` on the encrypted
+  volume. The token goes by environment only (never a command line, never the log). Without the variables the
+  image is 1.0.1.
+- Verified against Coder's source: the bootstrap script downloads `${ACCESS_URL}bin/coder-linux-${ARCH}` and runs
+  `coder agent` with `CODER_AGENT_AUTH` / `CODER_AGENT_URL`; the docker template passes `CODER_AGENT_TOKEN` as env;
+  terraform-provider-coder issues a new agent token on every build (prebuild claims excepted). Not verified: a real
+  Coder deployment end to end (the smoke test uses a stand-in agent).
+- Tests: `smoke-test.sh` §4 under runc and gVisor: a local HTTPS stub serves a stand-in agent, which runs as uid 1000
+  with token auth and the right URL; home on the volume; token absent from the log; an unresolvable URL retries
+  5 s, 10 s, … with SSH up; a non-ELF download is refused; an `http://` URL turns Coder mode off. §1 asserts nothing
+  of Coder mode happens without the variables.
+- Not yet: the API still pins 1.0.1 and offers no `coder-workspace` template. Part 2 (after the regions PR): sealed
+  env for workstations whose template declares it, `sealedEnv` on `POST /start` (Coder's fresh token on each start
+  while `/root` persists), CLI `secrets set` / `start --secret`, the template and docs/CODER.md.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
