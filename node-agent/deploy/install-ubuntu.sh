@@ -188,7 +188,11 @@ set -euo pipefail
 read -rsp "Paste the fleet token (cft_...) and press Enter: " T; echo
 [[ "$T" =~ ^cft_[0-9a-f]{32}$ ]] || { echo "That is not a fleet token (cft_ + 32 hex)."; exit 1; }
 umask 077
-printf 'CLOUDANA_FLEET_TOKEN=%s\n' "$T" > /etc/cloudana/fleet.env
+# Replace only the token line: settings already in the file (CLOUDANA_ANY_IMAGE=1, CLOUDANA_AUTO_UPDATE=0, ...) stay.
+F=/etc/cloudana/fleet.env
+TMP="$(mktemp "$F.XXXXXX")"
+{ if [ -f "$F" ]; then grep -v '^CLOUDANA_FLEET_TOKEN=' "$F" || true; fi; printf 'CLOUDANA_FLEET_TOKEN=%s\n' "$T"; } > "$TMP"
+mv -f "$TMP" "$F"
 systemctl restart cloudana-node
 echo "Saved. The agent is starting: docker logs -f cloudana-node"
 HELPER

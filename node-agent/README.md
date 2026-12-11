@@ -323,14 +323,27 @@ A node installed with `deploy/install-ubuntu.sh` or `deploy/multipass-cloud-init
   installer's default. If a new tag starts 3 times without staying up 10 minutes, the unit goes back to the last tag
   that worked. The old agent is then offered the new version again, at most once an hour: a bad release costs at most
   3 failed starts an hour, and the node keeps running the old agent in between.
-- **Opt out.** Put `CLOUDANA_AUTO_UPDATE=0` in `/etc/cloudana/fleet.env` (after `cloudana-set-token`, which rewrites
-  that file) and `systemctl restart cloudana-node`. The node then stays on the tag in `/etc/cloudana/agent-tag`; edit it
+- **Opt out.** Put `CLOUDANA_AUTO_UPDATE=0` in `/etc/cloudana/fleet.env` (`cloudana-set-token` replaces only the
+  token line, so it stays when the token changes) and `systemctl restart cloudana-node`. The node then stays on the tag in `/etc/cloudana/agent-tag`; edit it
   to move by hand. Running the installer again writes its own version there unless the node already runs a newer one.
 - **Pinning the network's version (owner).** `RECOMMENDED_AGENT_VERSION` in `client/api/wrangler.toml` `[vars]` is the
   version offered; deploy the API to change it (no agent build needed). Raise it only after that image is published;
   lowering it never downgrades a node; remove it to offer nothing. It is separate from `MIN_AGENT_VERSION`, the floor
   below which nodes get no work.
-- Nodes installed before 1.16.0 have neither the helper nor the tag file: run the installer once more to switch them over.
+- Nodes installed before 1.16.0 have neither the helper nor the tag file: run the installer once more to switch them
+  over. It keeps `/etc/cloudana/fleet.env` (token and settings), the Docker loop file and running containers' data,
+  replaces the unit, writes `/etc/cloudana/agent-tag` and restarts the agent. For the Multipass home node:
+
+  ```
+  # 1. console: Provide → Nodes → Drain the node, wait for its deployments to move
+  # 2. on the PC:
+  multipass shell cloudana-node
+  # 3. inside the VM:
+  curl -fsSL https://raw.githubusercontent.com/AmrDab/Cloudana10/main/node-agent/deploy/install-ubuntu.sh | sudo bash
+  cat /etc/cloudana/agent-tag                       # 1.16.0
+  docker logs --since 5m cloudana-node 2>&1 | grep -E 'capabilities|fleet'   # capabilities include auto-update
+  # 4. console: Undrain. Ten minutes later /etc/cloudana/agent-tag.good holds 1.16.0.
+  ```
 
 ## GPU workstations
 
