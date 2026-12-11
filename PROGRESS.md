@@ -1155,6 +1155,28 @@ that remained:
   healthy (exit 0, "us-east: 1"), a watched region with no node (exit 1, error line), API unreachable (exit 1).
 - **Deploy.** None. Turning on the region check is setting `MONITOR_REGIONS=us-east` once the server is online
   (docs/MONITORING.md).
+### 56 · Monthly spend caps: an owner's hosting spend cannot pass the ceiling they set (2026-12-11)
+- Why: users comparing Cloudana with Cloudflare, Hetzner or DigitalOcean want to know the most a month can cost them.
+  No cap existed: an owner with credits kept paying for whatever ran.
+- API:
+  - New table `spend_caps (owner, monthly_cap_ucld, updated_at)` and index `idx_deployment_bills_owner` (schema.sql
+    and the V1_TABLES list; no column changed, nothing reordered).
+  - `services/spend-caps.service.ts`: month-to-date spend = this UTC month's `deployment_bills` by owner plus what is
+    held now on the owner's deployments; `spendCapRefusal(owner, adding)` refuses a hold that would pass the cap.
+  - Checked before the hold at create (`deployments.service`), at restart (`startAgain`) and at the hourly re-hold in
+    `bill()` (N4). At the re-hold the hour served is billed first; over the cap the row ends from a fresh read as
+    `monthly spend cap reached`, the same shape as out of credits, so no hold is stranded.
+  - `GET/PUT/DELETE /v1/account/spend-cap` (USD or µCLD in). `/v1/account/*` now goes through `requireAuth`; writes
+    are wallet only (an API key gets 403).
+- Money paths: no change to `hold`, `capture`, `release`, `chargeHour` or `settleHold`; a refused create holds
+  nothing; the billing test checks both hours served are billed once, the owner's held total is 0 and the free
+  balance moved by exactly one hour.
+- Tests: `tests/spend-caps.test.ts` (6): set/read/remove in dollars and µCLD; validation; a key can read but not raise
+  or remove; month-to-date counts this month only and allows spend equal to the cap; create refused with nothing
+  held; hourly re-hold ends the row after billing the hour served. Full API suite 638/638, `tsc` clean.
+- Not done: compute jobs are not counted (each has `maxPriceUcld`); no alert before the stop; no console control
+  (B-27). Bandwidth metering (B-28) and one-click export (B-29) logged as the next user controls.
+- Deploy: API only (the table is created on the next cold start by the schema fingerprint). No agent change.
 
 ## Evidence summary
 
@@ -1214,7 +1236,7 @@ a real load test exists → wallet-stack and Hardhat-toolchain majors (SECURITY_
   (`TEST_EVIDENCE.md` §4, §4b).
 - No pull request opened: not requested.
 
-### 52 · node slicing: host reserve and container cap scale with the node
+### 57 · Node slicing: host reserve and container cap scale with the node (2026-12-11)
 - **Problem / root cause.** Every node kept a flat 1 GB and no CPU for itself, and `NODE_CAPACITY.container` capped
   every node at 5 containers whatever its size: the first datacenter node (32 threads, 32 GB) would have taken five
   customers.

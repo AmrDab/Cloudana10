@@ -540,8 +540,14 @@ gated by advertised capabilities.
 Firecracker VM tier · exit relays · confidential tier · Stripe live (owner activates the account; Terms + AUP first) ·
 provider USD payouts · community hosting opens (owner decision, TRUST_TIERS §3 rule 5) · browser desktops.
 
+## User controls for competitive pricing (2026-12-11)
+- [x] Monthly hosting spend cap: API, checks at create / restart / hourly re-hold, tests, docs/SPEND_CAPS.md (B-27)
+- [ ] Spend cap in the console and alerts at 80% / 100%
+- [ ] Bandwidth metering and a free allowance (B-28)
+- [ ] One-click data export (B-29)
+
 ### Node slicing (2026-12-11)
-- [x] host reserve scales with the node (RAM ⅛, 1–4 GB; 2 threads at 16+, 1 at 8+); container cap = one per 2 GB of tenant RAM, floor 5, ceiling 32 (PROGRESS 52)
+- [x] host reserve scales with the node (RAM ⅛, 1–4 GB; 2 threads at 16+, 1 at 8+); container cap = one per 2 GB of tenant RAM, floor 5, ceiling 32 (PROGRESS 57)
 - [x] docs/NODE_SLICING.md: what is enforced today, R440 slice counts, overcommit policy, microVM tier, gaps
 - [ ] day one on the R440: `systemd-detect-virt`, `/dev/kvm`, vmx flags (decides whether the microVM tier is possible)
 - [ ] B-30 disk IO and bandwidth limits; B-31 microVM tier
