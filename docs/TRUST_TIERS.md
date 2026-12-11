@@ -84,6 +84,8 @@ to the provider. The policy:
   home IPs blocklisted.
 - **New:** one abuse switch: a report against a deployment can stop it and suspend the tenant account (admin action),
   and the provider sees why in the console.
+- **Logged:** connection metadata (time, deployment, protocol, destination IP and port; never content), 30 days, on the
+  node (agent ≥ 1.15.0), read only to trace an abuse report (docs/ABUSE.md §1).
 - **Later:** per-container bandwidth caps; then **exit relays**: tenant traffic leaves through Cloudana's own exit
   servers, so the provider's IP is never seen at all. That costs bandwidth, so it waits for revenue.
 

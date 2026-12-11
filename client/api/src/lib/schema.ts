@@ -13,6 +13,7 @@ import { getEnv } from "../config/env.js";
 import { log } from "./logger.js";
 import { HOSTING_MIGRATIONS } from "../db/migrations-hosting.js";
 import { NODE_SECURITY_MIGRATIONS } from "../db/migrations-node-security.js";
+import { EGRESS_MIGRATIONS } from "../db/migrations-egress.js";
 
 export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS nodes (
@@ -269,7 +270,7 @@ function fingerprint(statements: string[]): string {
   }
   return `${statements.length}-${h.toString(16)}`;
 }
-export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, MIGRATE_BALANCES]);
+export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, MIGRATE_BALANCES]);
 
 async function run(): Promise<void> {
   const db = getD1();
@@ -281,7 +282,7 @@ async function run(): Promise<void> {
     return;
   }
   for (const sql of V1_TABLES) await db.prepare(sql).run();
-  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS]) {
+  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS]) {
     try {
       await db.prepare(sql).run();
     } catch (err) {

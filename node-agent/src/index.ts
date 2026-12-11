@@ -10,6 +10,7 @@ import { publicKeyOf } from "../../shared/sealed.ts";
 import { dockerAvailable, anyImageOptIn, SANDBOX_RESOLV_PATH, writeSandboxResolvConf } from "./container.ts";
 import { hardeningSelfCheck, realExec, runscAvailable } from "./hardening.ts";
 import { collectUsage, type Usage } from "./usage.ts";
+import { EGRESS_CAPABILITY, EgressLog, validQuery, type EgressQuery } from "./egress-log.ts";
 import { DEFAULT_VOLUME_DIR, EncryptedVolumes, encryptedVolumesSelfCheck, realExecIn } from "./volumes.ts";
 import { STORAGE_CAPABILITY, StorageRole, storageQuotaGb, type StorageOp } from "./storage.ts";
 import { OPS_DEP, OpsServer } from "./ops.ts";
@@ -198,8 +199,26 @@ async function main() {
     if (check.ok) volumes = v;
     log(check.ok ? `encrypted volumes: LUKS round trip passed in ${v.dir}` : `encrypted volumes refused: ${check.reason}`);
   } else if (encryptedVolumesOptIn) log("CLOUDANA_ENCRYPTED_VOLUMES is set but containers are off — ignored");
+  // Per-tenant egress log (egress-log.ts): tenant connection metadata from conntrack, kept on this node → `egress-log`.
+  let egress: EgressLog | null = null;
+  if (containersReady) {
+    const e = new EgressLog({
+      dir: fileURLToPath(new URL("../.data/egress/", import.meta.url)),
+      exec: realExec,
+      log,
+      // Called only after start(), below, once `deployments` exists.
+      running: (id) => deployments.knows(id),
+    });
+    const check = await e.available();
+    if (check.ok) egress = e;
+    else log(`egress log off: ${check.reason} — \`${EGRESS_CAPABILITY}\` not announced`);
+  }
   const manifest: Manifest = detectHardware(); // gpus come from nvidia-smi (3 s timeout; [] without it)
-  const workTypes = [...capabilities(containersReady, manifest.gpus, anyImage, sandbox, !!volumes), ...(storageGb > 0 ? [STORAGE_CAPABILITY] : [])];
+  const workTypes = [
+    ...capabilities(containersReady, manifest.gpus, anyImage, sandbox, !!volumes),
+    ...(storageGb > 0 ? [STORAGE_CAPABILITY] : []),
+    ...(egress ? [EGRESS_CAPABILITY] : []),
+  ];
   if (anyImage && !containersReady) log("CLOUDANA_ANY_IMAGE is set but containers are off — ignored");
   log(`capabilities: ${workTypes.join(", ")} · serving on ${publicHost}:${ports[0]}-${ports[1]}`);
 
@@ -230,6 +249,10 @@ async function main() {
     },
   });
   await deployments.resume();
+  if (egress) {
+    egress.start();
+    log("egress log: recording tenant connections (time, deployment, protocol, destination, port; 30 days, ≤ 200 MB)");
+  }
   // Workstation volumes past their keep period: on boot, then hourly.
   if (hasDocker) {
     const housekeep = () => deployments.housekeep().catch((err) => log(`volume housekeeping: ${(err as Error).message}`));
@@ -351,6 +374,22 @@ async function main() {
     log,
   });
 
+  /** A signed egress query from the API: search this node's log and post the matches (node-signed). */
+  const egressAnswering = new Set<string>();
+  async function answerEgress(q: EgressQuery): Promise<void> {
+    if (!egress || egressAnswering.has(q.id)) return; // the API re-sends a query until it is answered
+    egressAnswering.add(q.id);
+    try {
+      const { matches, truncated } = await egress.search(q);
+      await request(account, "POST", "/v1/nodes/egress-result", { id: q.id, matches, truncated });
+      log(`egress query ${q.id}: ${matches.length}${truncated ? "+" : ""} connection(s) reported`);
+    } catch (err) {
+      log(`egress query ${q.id}: ${(err as Error).message}`);
+    } finally {
+      egressAnswering.delete(q.id);
+    }
+  }
+
   async function handleAssignment(a: any): Promise<void> {
     if (a.workType in CHALLENGE_TYPES) return handleChallengeJob(a);
     log(`job ${a.jobId} n=${a.n}`);
@@ -449,11 +488,13 @@ async function main() {
       }
       // Only instructions signed by the pinned key, fresh and unseen, are acted on. Everything else is ignored.
       // Freshness is judged against the learned server clock, like our own request timestamps.
-      // A storage node's body carries a third signed key; others are exactly { assignment, deployments }.
+      // A storage node's body carries a third signed key, an egress query a fourth (only while one is pending);
+      // others are exactly { assignment, deployments }.
       const body = {
         assignment: res.assignment ?? null,
         deployments: Array.isArray(res.deployments) ? res.deployments : [],
         ...(Array.isArray(res.storage) ? { storage: res.storage as StorageOp[] } : {}),
+        ...(Array.isArray(res.egress) ? { egress: res.egress as unknown[] } : {}),
       };
       const verdict = await verifyInstruction(res, account.address, body, instructionSigner!, seenNonces, serverNow());
       if (!verdict.ok) {
@@ -468,6 +509,7 @@ async function main() {
         // Deployment commands run in the background so slow image pulls never stall heartbeats.
         for (const cmd of body.deployments as DeploymentCommand[]) void deployments.handle(cmd);
         if (storage && body.storage?.length) void storage.handle(body.storage);
+        for (const q of body.egress ?? []) if (validQuery(q)) void answerEgress(q);
         if (body.assignment) await handleAssignment(body.assignment);
       }
       void deployments.flush();
