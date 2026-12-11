@@ -1142,6 +1142,19 @@ that remained:
 - **Tests.** `client/api`: `npm ci --legacy-peer-deps && npm run type-check && npm test`, 69 files, 632 tests pass.
   `gateway`, `relay`, `keeper`: `npm ci && npx tsc --noEmit && npx vitest run`, 40, 34 and 30 tests pass.
 - **Deploy.** None. The Workers pick up the new wrangler only at their next deploy.
+### 55 · Uptime alert: a scheduled check that a region has a node online (2026-12-11)
+- **Problem.** Nothing alerted when the API or a region's nodes went offline (gap 3 in the data-center readiness
+  review); the day-one runbook only suggested an external keyword monitor.
+- **Files.** `scripts/monitor/check.mjs`, `scripts/monitor/check.test.mjs`, `.github/workflows/uptime.yml` (every 15
+  min, `MONITOR_REGIONS` / `MONITOR_MIN_NODES` repository variables), `.github/workflows/ci.yml` (new "Scripts —
+  node --test" job), `docs/MONITORING.md`.
+- **Why this shape.** A failed scheduled run emails the owner with no new account or service; the region rule
+  reads the public `/v1/network` regions list, so it needs no key. Two tries 20 s apart so one dropped request
+  is not an alert.
+- **Tests.** `node --test scripts/monitor/check.test.mjs`: 7 pass. `check.mjs` end to end against a local fake API:
+  healthy (exit 0, "us-east: 1"), a watched region with no node (exit 1, error line), API unreachable (exit 1).
+- **Deploy.** None. Turning on the region check is setting `MONITOR_REGIONS=us-east` once the server is online
+  (docs/MONITORING.md).
 
 ## Evidence summary
 
