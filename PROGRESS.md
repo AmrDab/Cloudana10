@@ -1123,6 +1123,13 @@ that remained:
   on `cld-tenant`: mail ports 25 and 587 and 169.254.169.254 blocked, HTTPS works. Tested with stubbed commands: a
   healthy node (0 failed, exit 0), a node with password SSH, ext4, open mail ports, a group-readable token file and
   no NTP (each a FAIL, exit 1), gVisor returning the host kernel (FAIL), and the agent down with no log (FAIL).
+### 53 · Contract toolchain: the critical handlebars advisories and other non-breaking fixes (2026-12-11)
+- Why: GitHub's 4 critical alerts were handlebars ≤ 4.7.9 (JavaScript injection in compile) in `contract/`'s lockfiles,
+  pulled in by the Hardhat toolchain (dev only; nothing ships to users). Dependabot's #24 for it was 260 commits behind.
+- `npm audit fix --package-lock-only` in `contract/` (no `--force`, so no major bumps; npm also rewrote `yarn.lock`):
+  handlebars 4.7.10; `npm audit` 62 → 50 (critical 1 → 0, high 20 → 9). What is left needs a major change of the
+  Hardhat toolbox, ethers v6 typechain or `ws` (SECURITY_AUDIT §3b), not done here.
+- Tests: CI's `npx hardhat compile && npx hardhat test` (this sandbox cannot download solc).
 
 ## Evidence summary
 
