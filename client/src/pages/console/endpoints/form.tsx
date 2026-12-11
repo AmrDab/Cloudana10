@@ -16,8 +16,8 @@ import { NumberField, Section, Segmented, SubLabel } from "@/pages/console/works
 import { FleetPin, placementOf, useFleetPin } from "@/pages/console/deploy/fleet";
 import { TrustPicker } from "@/pages/console/deploy/trust";
 import { RegionSelect } from "@/pages/console/deploy/region";
+import { imageRefProblem } from "../../../../../shared/image-ref";
 
-const IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]*$/;
 const HEALTH = /^\/[A-Za-z0-9._~/?=&%-]*$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const GPU_COUNTS = [0, 1, 2, 4, 8];
@@ -70,7 +70,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
   const err =
     !name.trim() ? "Name is required."
     : name.trim().length > 80 ? "Name: 80 characters at most."
-    : !IMAGE.test(image.trim()) ? "Image must be a Docker image reference, e.g. vllm/vllm-openai:v0.6.3."
+    : imageRefProblem(image.trim()) ? imageRefProblem(image.trim())
     : !(port >= 1 && port <= 65535) ? "Port is 1–65535."
     : !HEALTH.test(health.trim()) ? "Health path starts with / and is a plain path, e.g. /health."
     : badEnv ? `Environment key "${badEnv[0]}" must be letters, digits and _ (not starting with a digit).`
@@ -123,7 +123,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
       <PanelHeader title={<span id="ne-h">Serve your model</span>} kicker="New endpoint" right={<Updated at={net.updatedAt} offline={net.offline} />} />
       <form onSubmit={submit} noValidate className="grid lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-7 p-5">
-          <Section label="Image" hint="Any image the node can pull: your own server, vLLM, Ollama, TGI. Cloudana runs it; it never picks or hosts a model for you.">
+          <Section label="Image" hint="Any public image, by tag or digest: your own server, vLLM, Ollama, TGI. Cloudana runs it; it never picks or hosts a model for you.">
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <div>
                 <SubLabel htmlFor="ep-name">Name</SubLabel>

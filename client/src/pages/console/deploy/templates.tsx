@@ -1,6 +1,6 @@
 // Templates browser — category rail with counts, search, card grid; curated Cloudana starters first.
 import { useMemo, useState } from "react";
-import { FileCode2, LayoutGrid, PackageOpen, Search, X } from "lucide-react";
+import { Box, FileCode2, LayoutGrid, PackageOpen, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { errText } from "@/components/console/actions";
 import { btn, Bone, CodeBlock, Empty, Panel, PanelHeader, Pill, Unavailable, useDelayed } from "@/components/console/primitives";
@@ -26,7 +26,7 @@ export function useTemplateList() {
   return { q, list };
 }
 
-export function TemplatesBrowser({ onOpen, onBlank }: { onOpen: (t: ListedTemplate) => void; onBlank: () => void }) {
+export function TemplatesBrowser({ onOpen, onBlank, onAnyImage }: { onOpen: (t: ListedTemplate) => void; onBlank: () => void; onAnyImage: () => void }) {
   const { q, list } = useTemplateList();
   const [cat, setCat] = useState<string | null>(null);
   const [term, setTerm] = useState("");
@@ -50,9 +50,14 @@ export function TemplatesBrowser({ onOpen, onBlank }: { onOpen: (t: ListedTempla
         title={<span id="tpl-h">Templates</span>}
         kicker="Deploy"
         right={
-          <button type="button" className={cn(btn.ghost, btn.sm)} onClick={onBlank}>
-            <FileCode2 /> Paste HTML
-          </button>
+          <div className="flex gap-2">
+            <button type="button" className={cn(btn.ghost, btn.sm)} onClick={onAnyImage}>
+              <Box /> Any public image
+            </button>
+            <button type="button" className={cn(btn.ghost, btn.sm)} onClick={onBlank}>
+              <FileCode2 /> Paste HTML
+            </button>
+          </div>
         }
       />
       {q.isError ? (
