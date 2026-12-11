@@ -1091,6 +1091,12 @@ that remained:
   `us-east`, smoke tests (machine, any-image container, CPU endpoint, mail ports and private ranges blocked, egress
   trace, abuse switch drill), abuse handling, monitoring until there is paging, capacity.
 - Tests: none (documentation). Every command and route in it was checked against the code on `main`.
+- **Day-one check.** `node-agent/deploy/check-node.sh` (run as root on the server, read-only but for two throwaway
+  test containers): Docker ≥ 28, overlay2, runsc, xfs + pquota, gVisor kernel, the unit, `fleet.env` mode and token,
+  agent tag, the boot log's capabilities / fleet / relay lines, SSH passwords off, ufw, and from a gVisor container
+  on `cld-tenant`: mail ports 25 and 587 and 169.254.169.254 blocked, HTTPS works. Tested with stubbed commands: a
+  healthy node (0 failed, exit 0), a node with password SSH, ext4, open mail ports, a group-readable token file and
+  no NTP (each a FAIL, exit 1), gVisor returning the host kernel (FAIL), and the agent down with no log (FAIL).
 
 ## Evidence summary
 

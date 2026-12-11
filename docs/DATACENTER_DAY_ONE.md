@@ -68,6 +68,16 @@ The log must show `auto-update: on`, a `capabilities: …` line that includes `c
 wallet>`, and `relay: connected to …`. A capability missing from that line names the check that failed a few
 lines above it.
 
+Then run the day-one check, which tests all of the above plus SSH, the firewall, the token file and, from a gVisor
+container on the tenant network, that outbound mail and the metadata address are blocked while HTTPS works:
+
+```
+curl -fsSL https://raw.githubusercontent.com/AmrDab/Cloudana10/main/node-agent/deploy/check-node.sh | bash
+```
+
+It prints PASS / WARN / FAIL per line and ends `0 failed` on a good node. `agent-tag.good` shows a WARN for the first
+10 minutes after a start; run it again after that. Every FAIL line says what to do.
+
 ## 3. Make it a verified us-east node (owner, 5 min)
 
 ```
@@ -88,7 +98,7 @@ console's "US East · Virginia" choice place work here. For Coder workspaces, se
 | A machine, size S, region us-east: `cloudana ssh`, write a file in `/root`, stop, start | file still there; `uname -r` is gVisor's |
 | An any-image container, e.g. `docker.io/library/nginx:1.27`, region us-east | `https://<id>.cloudana.run` answers |
 | A CPU endpoint from the "AI - CPU" templates with a small model | health check green, a request answers |
-| Inside the machine: `nc -vz -w5 smtp.gmail.com 587` and `curl -m5 http://169.254.169.254/` | both fail (mail ports and private ranges dropped) |
+| Inside the machine: `nc -vz -w5 smtp.gmail.com 587` and `curl -m5 http://169.254.169.254/` | both fail (mail ports and private ranges dropped)  `check-node.sh` already tests this from a bare container; this row repeats it inside a real customer machine |
 | Inside the machine: `curl -sI https://example.com` | works (ordinary egress allowed) |
 | Abuse trace: `CLOUDANA_INTERNAL_KEY=… node scripts/abuse/lookup.mjs --node <0x node> --at <now> --dst <example.com's IP>` | names the test machine under **Verified** |
 | Abuse switch on your own test deployment: `node scripts/abuse/stop.mjs <id> "drill"`, then lift the suspension (`DELETE /v1/admin/accounts/{address}/suspend`) | everything of that wallet stops; the suspension lifts |
