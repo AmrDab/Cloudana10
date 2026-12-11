@@ -539,3 +539,7 @@ gated by advertised capabilities.
 ### Later (not in this plan)
 Firecracker VM tier · exit relays · confidential tier · Stripe live (owner activates the account; Terms + AUP first) ·
 provider USD payouts · community hosting opens (owner decision, TRUST_TIERS §3 rule 5) · browser desktops.
+
+## Price revision (2026-12-11)
+- [x] vCPU $0.007, RAM $0.002, container disk $0.00005 per hour in API and console defaults, docs and the price test
+- [ ] Owner merges; API and console deploy together

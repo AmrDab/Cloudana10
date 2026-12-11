@@ -154,9 +154,9 @@ a 20 GB volume, while it runs:
 
 | Size | Per hour | Per month (730 h) |
 |---|---|---|
-| S · 1 vCPU, 2 GB | $0.0154 | $11.24 |
-| M · 2 vCPU, 4 GB | $0.0278 | $20.29 |
-| L · 4 vCPU, 8 GB | $0.0526 | $38.40 |
+| S · 1 vCPU, 2 GB | $0.0135 | $9.86 |
+| M · 2 vCPU, 4 GB | $0.0245 | $17.89 |
+| L · 4 vCPU, 8 GB | $0.0465 | $33.95 |
 
 A stopped workspace pays only for its kept volume: $0.001/h per 10 GB, so 20 GB is $1.46 a month. During the beta,
 usage is paid from the balance, which free test credits fill.

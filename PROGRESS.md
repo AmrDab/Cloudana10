@@ -1084,6 +1084,24 @@ that remained:
 - Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
   follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
 
+### 51 · Price revision: vCPU $0.007, RAM $0.002, container disk $0.00005 per hour (proposed 2026-12-11)
+- Why: Cloudana is now compared with general-purpose clouds for always-on CPU boxes. vCPU was overpriced and RAM
+  underpriced, while RAM is what a server sells out of first. Machines drop about 12% (S $9.86, M $17.89, L $33.95);
+  a 4 vCPU / 8 GB / 160 GB container is $37.96 a month, under DigitalOcean ($48), Lightsail ($84) and Cloudflare
+  Containers (≈ $139+), above Hetzner's EU shared boxes. Market prices and the split per size: docs/PRICES_USD.md
+  "December 2026 revision".
+- Files: `client/api/src/config/env.ts` defaults, `client/src/lib/prices.ts` (console defaults until /v1/network
+  answers), console docs page, PRICES_USD.md, SERVICES.md, CODER.md, whitepaper price line. GPU, volume, static-site,
+  compute-job, interruptible and fee-split values unchanged.
+- Money paths: the formula is unchanged; a deployment keeps the price fixed at its creation, so running deployments
+  are not repriced. Tokenomics: the 86 / 12 / 2 split is unchanged and hosting earns no lane-B subsidy; the cut comes
+  out of the provider's gross (R440 break-even moves from 58% to 74% sold).
+- Tests: `tests/prices-usd.test.ts` pins the new documented examples (small container, GPU replicas, interruptible
+  H100, and a new Machine M check). API suite 632/632, `tsc` clean.
+- Deploy: API (prices are read at deployment creation) and console. If production sets `PRICE_*` in its Worker vars,
+  those win over these defaults and must be changed with them (wrangler.toml sets none today).
+- Entry number may need renumbering at merge (entry 50 is the spend-cap PR).
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
