@@ -9,6 +9,10 @@ import "./ProviderRegistry.sol";
  * @dev Mints CLD tokens to providers when they register a new server.
  *      Reward amount depends on hardware tier. Rewards halve every
  *      HALVING_INTERVAL claims (Bitcoin-style decay). One claim per device.
+ *
+ *      Device ids are free to register in ProviderRegistry, so the reward is paid only for a device whose
+ *      tier the attestor (Cloudana's hardware verification key) has recorded with attestTier(). Without
+ *      this, anyone could register fresh ids and claim the GPU_HIGH reward for each, minting without limit.
  */
 contract ProviderMinter {
     enum NodeTier {
@@ -33,6 +37,12 @@ contract ProviderMinter {
     // Track total claims for halving epoch
     uint256 public totalClaims;
 
+    // The only account that may record a device's verified hardware tier.
+    address public immutable attestor;
+
+    // Verified tier per device, stored as tier + 1 (0 = not attested).
+    mapping(bytes32 => uint8) private _attestedTierPlusOne;
+
     event RegistrationRewardClaimed(
         address indexed provider,
         bytes32 indexed deviceId,
@@ -46,10 +56,17 @@ contract ProviderMinter {
     error NotDeviceOwner(bytes32 deviceId, address caller);
     error AlreadyClaimed(bytes32 deviceId);
     error InvalidTier(uint8 tier);
+    error NotAttestor(address caller);
+    error TierNotAttested(bytes32 deviceId);
+    error TierMismatch(bytes32 deviceId, NodeTier attested, NodeTier claimed);
 
-    constructor(address _cldToken, address _providerRegistry) {
+    event TierAttested(bytes32 indexed deviceId, NodeTier tier);
+
+    constructor(address _cldToken, address _providerRegistry, address _attestor) {
+        require(_attestor != address(0), "attestor required");
         cldToken = CLDToken(_cldToken);
         providerRegistry = ProviderRegistry(_providerRegistry);
+        attestor = _attestor;
 
         // Base rewards in whole CLD (scaled at mint)
         baseRewards[NodeTier.CPU_ONLY]   = 500;
@@ -57,6 +74,23 @@ contract ProviderMinter {
         baseRewards[NodeTier.STORAGE]    = 1_000;
         baseRewards[NodeTier.GPU_MID]    = 2_000;
         baseRewards[NodeTier.GPU_HIGH]   = 5_000;
+    }
+
+    /**
+     * @dev Record the verified hardware tier of a device. Attestor only; cannot change after the claim.
+     */
+    function attestTier(bytes32 deviceId, NodeTier tier) external {
+        if (msg.sender != attestor) revert NotAttestor(msg.sender);
+        if (hasClaimed[deviceId]) revert AlreadyClaimed(deviceId);
+        _attestedTierPlusOne[deviceId] = uint8(tier) + 1;
+        emit TierAttested(deviceId, tier);
+    }
+
+    /** @dev The attested tier of a device; reverts when none is recorded. */
+    function attestedTier(bytes32 deviceId) public view returns (NodeTier) {
+        uint8 t = _attestedTierPlusOne[deviceId];
+        if (t == 0) revert TierNotAttested(deviceId);
+        return NodeTier(t - 1);
     }
 
     /**
@@ -79,6 +113,12 @@ contract ProviderMinter {
         // Anti-sybil: one claim per device
         if (hasClaimed[deviceId]) {
             revert AlreadyClaimed(deviceId);
+        }
+
+        // The tier must be the one the attestor verified, not the caller's choice
+        NodeTier verified = attestedTier(deviceId);
+        if (verified != tier) {
+            revert TierMismatch(deviceId, verified, tier);
         }
 
         // Calculate reward with halving
