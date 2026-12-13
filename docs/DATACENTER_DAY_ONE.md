@@ -6,14 +6,14 @@ building. It uses only what is on `main`; nothing here deploys the API or the co
 **The server (from the order, 2026-12-10):** Dell R440, 2× Xeon Silver 4208 (16 cores, 32 threads), 32 GB RAM, 900 GB
 disk, Ubuntu 24.04, root SSH with the key `cloudana-computus-1`, in Manassas, Virginia (region `us-east`).
 **What we promised Computus:** tenants run sandboxed (gVisor), reached only through the relay; outbound mail ports
-blocked; abuse reports answered within 2 business days at `abuse@cloudana.io`. No outbound gateway and no extra IPv4s
+blocked; abuse reports answered within 2 business days at `abuse@afklabs.org`. No outbound gateway and no extra IPv4s
 until after the pilot.
 
 ## 0. Before the hand-over (owner, any day now)
 
 | ✔ | Step | Why |
 |---|---|---|
-| ☐ | `abuse@cloudana.io` receives mail: send a test from another address (OWNER_RUNBOOK step 7) | the 2-business-day promise to Computus |
+| ☐ | `abuse@afklabs.org` receives mail: send a test from another address (docs/ABUSE.md "Set-up") | the 2-business-day promise to Computus |
 | ☐ | On the laptop that answers abuse: `npx wrangler login` works and `CLOUDANA_INTERNAL_KEY` is at hand | `scripts/abuse/lookup.mjs` and `stop.mjs` need both |
 | ☐ | Console → Provide → **Datacenter fleet** → create the fleet, set the payout wallet, copy the token (shown once; never paste it into a chat or email) | the server joins with it |
 | ☐ | The API's `RECOMMENDED_AGENT_VERSION` is the agent the installer pins (1.16.0) and is deployed | automatic updates offer that version |

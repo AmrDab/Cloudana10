@@ -96,7 +96,7 @@ bonds, no bidding. Details: `docs/DECISIONS_CONSENSUS.md`, `docs/TOKENOMICS_USD_
 
 ## Security
 
-Report to `abuse@cloudana.io`. Model, findings and residual risks: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md). The API
+Report to `abuse@afklabs.org`. Model, findings and residual risks: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md). The API
 Worker holds no chain key; node instructions are signed by a funds-less key the agent pins; tenant secrets are sealed
 in the browser to the node and bound to their deployment; containers run capability-dropped on an egress-filtered
 bridge. Testnet contracts are unaudited and testnet CLD has no value.

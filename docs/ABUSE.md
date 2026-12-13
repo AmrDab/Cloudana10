@@ -1,4 +1,4 @@
-# Abuse desk — abuse@cloudana.io
+# Abuse desk — abuse@afklabs.org
 
 How Cloudana answers abuse reports. Data-center partners require it (Computus: **a response within 2 business days**),
 and it protects every provider whose IP address tenant traffic leaves from (docs/TRUST_TIERS.md §4).
@@ -13,9 +13,9 @@ and it protects every provider whose IP address tenant traffic leaves from (docs
 
 ## Mailbox
 
-`abuse@cloudana.io` (also `security@`, `privacy@`) lives in **Microsoft 365**: cloudana.io's mail (MX) is
-`cloudana-io.mail.protection.outlook.com`. Do **not** enable Cloudflare Email Routing; it would replace that MX and break
-the existing mail. Set-up steps are at the end of this file.
+`abuse@afklabs.org` is a **Cloudflare Email Routing** address (afklabs.org's MX is `route{1,2,3}.mx.cloudflare.net`)
+that forwards to the owner's inbox; `security.txt` points there too. cloudana.io's own mailboxes (Microsoft 365 via
+GoDaddy) refuse outside mail today, so don't publish them until that is fixed. Set-up steps are at the end of this file.
 
 ## 1. Find what the report is about
 
@@ -100,15 +100,9 @@ Keep a private case log (date, reporter, deployment id, owner wallet, action, re
 
 ## Set-up (owner, once)
 
-1. **Mailboxes, Microsoft 365** (admin.microsoft.com, signed in as the cloudana.io admin): *Users → Active users →
-   (your user) → Manage username and email* → add the aliases `abuse`, `security`, `privacy` @cloudana.io → Save.
-   They arrive in your inbox. (Or create a free shared mailbox "Abuse" under *Teams & groups → Shared mailboxes* if
-   others will help answer.) Send a test mail to each.
-2. **DNS in Cloudflare** (cloudana.io → DNS → Records), so mail from @cloudana.io isn't treated as spam:
-   - TXT `@` — `v=spf1 include:spf.protection.outlook.com -all`
-   - TXT `_dmarc` — `v=DMARC1; p=none`  (tighten to `p=quarantine` after a few weeks of clean sending)
-   - DKIM: Microsoft Defender portal → *Email & collaboration → Policies → Threat policies → Email authentication
-     settings → DKIM* → cloudana.io → it shows two CNAME records (`selector1._domainkey`, `selector2._domainkey`); add
-     both in Cloudflare with the proxy **off** (DNS only), then press *Enable* in Defender.
+1. **Mailbox** (Cloudflare dashboard → afklabs.org → Email → Email Routing → Routing rules): a rule
+   `abuse@afklabs.org` → *Send to an email* → your verified inbox (or a catch-all that does the same). Then send a test
+   from an address that is **not** the destination inbox (Gmail hides mail you sent to yourself) and check it arrives.
+2. **Replies** go out from your own inbox; quote the reference number so the thread stays together.
 3. **The admin key** for `stop.mjs`: the API's `INTERNAL_API_KEY`, which you already hold (runbook step 8). Keep it in
    your password manager; set it in the shell only when running the script.
