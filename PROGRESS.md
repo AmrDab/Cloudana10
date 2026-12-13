@@ -1195,6 +1195,16 @@ that remained:
   those win over these defaults and must be changed with them (wrangler.toml sets none today).
 - Entry number may need renumbering at merge (entry 50 is the spend-cap PR).
 
+### 58 · Agent 1.16.1: ws and viem security updates (2026-12-13)
+- **Problem.** `npm audit` in `node-agent` reported 2 high advisories: `ws` 8.21 (memory exhaustion through
+  unbounded automatic pong replies) and `viem`, which depends on it. The lockfile also still named the package 1.2.0.
+- **Files.** `node-agent/package-lock.json` (`npm audit fix`: ws 8.23.1, viem 2.58.13 and their dependencies), `node-agent/package.json`
+  1.16.1, the pins that follow it: `install-ubuntu.sh` `AGENT_VERSION`, `multipass-cloud-init.yaml` `DEFAULT`,
+  `client/api/wrangler.toml` `RECOMMENDED_AGENT_VERSION`, and the day-one checklist row.
+- **Results.** `npm audit` 2 high → 0. No source change.
+- **Tests.** `node-agent`: `npm ci && npx tsc --noEmit && npm run selftest && npm run build`, all pass.
+- **Deploy.** Merging publishes the 1.16.1 image. Nodes with automatic updates move to it only after the API is
+  deployed with the new `RECOMMENDED_AGENT_VERSION` (owner); until then they stay on 1.16.0, which never downgrades.
 ## Evidence summary
 
 | Suite | Baseline | Now |
