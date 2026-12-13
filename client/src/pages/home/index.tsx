@@ -8,7 +8,7 @@ import { Paper } from "./paper/Paper";
 export default function HomePage() {
   useEffect(() => {
     captureReferral();
-    document.title = "Cloudana — The proof is the work";
+    document.title = "Cloudana — The open cloud";
   }, []);
   return (
     <MotionConfig reducedMotion="user">

@@ -11,6 +11,14 @@ datacenter"; both words were wrong. **Distributed**, not decentralized: one orch
 The homepage headline stays "The proof is the work." (owner, 2026-12-09: keep the original site; change only
 "decentralized" to "distributed").
 
+**The frame: "the open cloud"** (owner, 2026-12-12). Short name for the category, always next to "Cloudana" ("Cloudana,
+the open cloud"), never as a product name: Google Cloud and OpenStack have both used the phrase. "Open" means four
+things that are true today, and copy says them instead of leaving "open" vague:
+open code (Apache-2.0, public repo), open supply (anyone can provide, home PC to rack), open workloads (any public image,
+your own models), open pricing (public USD prices, the 86/12/2 split in the contract, work proven on-chain).
+Not open, and said plainly when asked: data-center workloads go only to verified fleets (trust tiers), and one
+orchestrator runs the network today.
+
 Say: distributed, orchestration layer, any hardware, verified, encrypted, sandboxed, no open ports.
 Don't say: decentralized (until control is), datacenter (as our category), "AI cloud" (users bring their own models;
 Cloudana never runs, picks or brands one), anything about CLD's price or returns.

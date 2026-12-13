@@ -160,13 +160,14 @@ export function Paper() {
       <main>
         <section className="pp-hero">
           <div className="pp-copy">
-            <p className="pp-eyebrow">Workload orchestration for distributed data infrastructures · Base Sepolia testnet</p>
+            <p className="pp-eyebrow">The open cloud · Base Sepolia testnet</p>
             <h1>
               The proof
               <br />
               <em>is the work.</em>
             </h1>
             <p className="pp-lede">
+              A workload orchestration layer for distributed data infrastructures: open code, open supply, open pricing.
               Send a job; the network picks the hardware and returns the result with its proof. Only checked work mints CLD.
             </p>
             <div className="pp-btns">
