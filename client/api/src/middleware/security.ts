@@ -22,10 +22,6 @@ export function applySecurity(app: AnyHono): void {
 
   // Verification is CPU-heavy on a sampled job (full re-execution of the matrix multiply, 1 in VERIFY_SAMPLE_K).
 
-  // Outbound fetch to a caller-supplied host.
-  app.use("/v1/providers/scan", rateLimit({ bucket: "scan", limit: 10, windowSec: 60 }));
-  app.use("/v1/providers/scan", requireAuth);
-
   // Server-side pinning spends the project's Pinata quota.
   app.use("/v1/ipfs/*", rateLimit({ bucket: "ipfs", limit: 30, windowSec: 60 }));
   app.use("/v1/ipfs/*", requireAuth);

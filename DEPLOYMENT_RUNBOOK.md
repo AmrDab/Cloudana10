@@ -54,7 +54,7 @@ brief relay/hosting outage while it runs),
 `--rotate`; or operators set `CLOUDANA_INSTRUCTION_SIGNER`), `STORAGE_KEK` (never without re-encrypting copies; ask
 first). Session revocation and sign-in nonces live in D1 (`revoked_tokens`, `login_nonces`), not KV. The KV
 namespace carries the IP-keyed public rate limits (the polled and node ones count per isolate), the deposit watcher's
-block cursor and hardware-scan records: running out of its quota degrades the limits to per-isolate memory and stops
+block cursor: running out of its quota degrades the limits to per-isolate memory and stops
 the deposit cursor until 00:00 UTC.
 
 ## 2. Database (D1 `cloudana-db`)

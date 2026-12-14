@@ -17,4 +17,13 @@ class_name = "RelayNode"
 tag = "v1"
 new_sqlite_classes = ["RelayNode"]
 
+# Strict rate-limit counters for the API (src/rate-limiter.ts); memory only, no storage.
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiterDO"
+
+[[migrations]]
+tag = "v2-rate-limiter"
+new_sqlite_classes = ["RateLimiterDO"]
+
 # Secret (same value on cloudana-api): wrangler secret put RELAY_TICKET_SECRET

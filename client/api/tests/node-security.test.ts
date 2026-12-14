@@ -342,7 +342,8 @@ describe("placement gating", () => {
   });
 
   it("containers may not run as root: spec.user 0 / 0:0 is refused, 1000 is fine", async () => {
-    for (const user of ["0", "0:0", "0:1000"]) expect(checkSpec("container", { ...CONTAINER, user }).ok, user).toBe(false);
+    for (const user of ["0", "0:0", "0:1000", "00", "000:0", "1000:0", "1000:00"]) expect(checkSpec("container", { ...CONTAINER, user }).ok, user).toBe(false);
+    expect(checkSpec("container", { ...CONTAINER, user: "10:100" }).ok).toBe(true);
     expect(checkSpec("container", { ...CONTAINER, user: "1000:1000" }).ok).toBe(true);
     expect(checkSpec("container", { ...CONTAINER, user: "65534" }).ok).toBe(true);
   });

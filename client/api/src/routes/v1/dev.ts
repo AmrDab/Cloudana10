@@ -11,7 +11,7 @@ import { createRoute, z } from "@hono/zod-openapi";
 import { getEnv } from "../../config/env.js";
 import { ok, fail } from "../../lib/http.js";
 import { getD1 } from "../../lib/storage.js";
-import { trustedClientIp } from "../../middleware/rate-limit.js";
+import { ipBucket, trustedClientIp } from "../../middleware/rate-limit.js";
 import { creditUcld } from "../../services/balance.service.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 
@@ -30,16 +30,6 @@ const creditsRoute = createRoute({
   security: BEARER_AUTH,
   responses: responses({ 200: json(z.object({ status: z.literal("success"), balanceUcld: z.number().int() }), "Credited") }, 400, 401, 404, 429),
 });
-
-/** The cap bucket for an address: IPv4 as is, IPv6 by its /64 (one host usually owns a whole /64). */
-export function ipBucket(ip: string): string {
-  if (!ip.includes(":")) return ip;
-  const [head, tail = ""] = ip.split("::");
-  const groups = head.split(":").filter(Boolean);
-  const missing = 8 - groups.length - tail.split(":").filter(Boolean).length;
-  const full = [...groups, ...Array<string>(Math.max(0, missing)).fill("0"), ...tail.split(":").filter(Boolean)];
-  return `${full.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":")}::/64`;
-}
 
 /** Take a once-per-day claim on `key`: a new row, or a refresh of one older than the cooldown. False when already claimed. */
 async function claimDaily(key: string, now: number): Promise<boolean> {

@@ -460,7 +460,9 @@ export class DeploymentManager {
       taken.add(p);
       hostPorts.push(p);
     }
-    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true); // validates before touching Docker
+    dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true); // validates before touching Docker
+    const volumes = this.dk.imageVolumes ? await this.dk.imageVolumes(spec.image) : [];
+    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, volumes);
     await this.dk.remove(id); // a stale container with this name would make `docker run` fail
     await this.dk.run(args);
     if (gpus.length) this.o.log(`deployment ${id}: GPU device(s) ${gpus.join(",")}`);

@@ -328,9 +328,10 @@ export function checkSpec(kind: ApiKind, raw: unknown, opts: { templateSecrets?:
       w.access.ssh!.user ??= MACHINE_USER;
     }
   }
-  // Plain containers never run as root (the node refuses it too); workstations keep the image's user model.
-  if (kind !== "workstation" && parsed.data.user && /^0(:|$)/.test(parsed.data.user)) {
-    return { ok: false, code: "validation_failed", message: "spec.user: containers cannot run as root (uid 0)" };
+  // Plain containers never run as root (the node refuses it too); workstations keep the image's user model. Any run of
+  // zeros is uid/gid 0 to Docker ("00", "000:0"), and the root group is refused as well.
+  if (kind !== "workstation" && parsed.data.user && /^(0+(:\d+)?|\d+:0+)$/.test(parsed.data.user)) {
+    return { ok: false, code: "validation_failed", message: "spec.user: containers cannot run as root (uid or gid 0)" };
   }
   if (JSON.stringify(parsed.data).length > CONTAINER_SPEC_MAX_BYTES) {
     return { ok: false, code: "payload_too_large", message: `container spec exceeds ${CONTAINER_SPEC_MAX_BYTES} bytes` };
