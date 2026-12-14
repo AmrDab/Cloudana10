@@ -255,6 +255,8 @@ const BALANCE_COLUMNS = [
   // that wins for all of its nodes. spec.placement.region runs only where they match.
   "ALTER TABLE nodes ADD COLUMN region TEXT",
   "ALTER TABLE fleets ADD COLUMN region_override TEXT",
+  // Provider heartbeat: when the duties cron saw the node stop beating (a "went offline" event); the next beat clears it.
+  "ALTER TABLE nodes ADD COLUMN offline_at INTEGER",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`

@@ -4,6 +4,7 @@ name: Uptime
 # (e.g. "us-east") has at least one node online. A failed run is the alert: GitHub emails the person who last
 # changed this schedule, and the Actions tab shows when it started. scripts/monitor/check.mjs has the logic.
 # Optional variable MONITOR_MIN_NODES: the fewest nodes that may be online network-wide.
+# Optional variable MONITOR_NODES: node addresses (comma-separated) that must each be online (GET /v1/network/nodes).
 on:
   schedule:
     - cron: "*/15 * * * *"
@@ -32,3 +33,4 @@ jobs:
         env:
           MONITOR_REGIONS: ${{ vars.MONITOR_REGIONS }}
           MONITOR_MIN_NODES: ${{ vars.MONITOR_MIN_NODES }}
+          MONITOR_NODES: ${{ vars.MONITOR_NODES }}

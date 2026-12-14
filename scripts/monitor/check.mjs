@@ -5,6 +5,7 @@
 //   node scripts/monitor/check.mjs                     # API reachability only
 //   MONITOR_REGIONS=us-east node scripts/monitor/check.mjs   # also: at least one node online in us-east
 //   MONITOR_MIN_NODES=2 ...                            # also: at least 2 nodes online network-wide
+//   MONITOR_NODES=0xabc…,0xdef… ...                     # also: each of these nodes online (GET /v1/network/nodes)
 
 /** @returns {{ ok: boolean, problems: string[], summary: string }} */
 export function evaluate(body, { regions = [], minNodes = 0 } = {}) {
@@ -24,6 +25,18 @@ export function evaluate(body, { regions = [], minNodes = 0 } = {}) {
     ...regions.map((id) => `${id}: ${byId.get(id)?.nodesOnline ?? 0}`),
   ].join(", ");
   return { ok: problems.length === 0, problems, summary };
+}
+
+/** Problems for watched nodes, from GET /v1/network/nodes: each must be listed and online. */
+export function evaluateNodes(body, watched) {
+  const list = body && Array.isArray(body.nodes) ? body.nodes : null;
+  if (!list) return ["GET /v1/network/nodes did not return a node list"];
+  const byAddr = new Map(list.map((n) => [String(n.address).toLowerCase(), n]));
+  return watched.flatMap((a) => {
+    const n = byAddr.get(a.toLowerCase());
+    if (!n) return [`node ${a} is not listed (unbound or suspended)`];
+    return n.online ? [] : [`node ${a} offline, last heartbeat ${n.lastHeartbeatAgoS ?? "never"} s ago`];
+  });
 }
 
 export function parseRegions(value) {
@@ -51,6 +64,18 @@ async function run() {
     if (!body && attempt < 2) await new Promise((r) => setTimeout(r, 20_000));
   }
   const result = body ? evaluate(body, { regions, minNodes }) : { ok: false, problems: [`API unreachable: ${lastError}`], summary: "API: down" };
+  const watched = parseRegions(process.env.MONITOR_NODES);
+  if (body && watched.length) {
+    let nodes = null;
+    try {
+      const res = await fetch(`${base}/v1/network/nodes`, { signal: AbortSignal.timeout(15_000), headers: { accept: "application/json" } });
+      if (res.ok) nodes = await res.json();
+    } catch {}
+    const problems = evaluateNodes(nodes, watched);
+    result.problems.push(...problems);
+    result.ok = result.problems.length === 0;
+    result.summary += `, watched nodes online: ${watched.length - problems.length}/${watched.length}`;
+  }
   console.log(result.summary);
   for (const p of result.problems) console.log(`::error::${p}`);
   if (process.env.GITHUB_STEP_SUMMARY) {

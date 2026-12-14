@@ -287,7 +287,7 @@ export async function touchNode(
     db
       .prepare(
         "UPDATE nodes SET last_seen = ?1, relay_at = COALESCE(?2, relay_at), agent_version = COALESCE(?3, agent_version), " +
-          `usage_json = ${usage}, usage_at = CASE WHEN ?4 IS NULL THEN usage_at ELSE ?1 END WHERE address = ?5`,
+          `usage_json = ${usage}, usage_at = CASE WHEN ?4 IS NULL THEN usage_at ELSE ?1 END, offline_at = NULL WHERE address = ?5`,
       )
       .bind(now, opts.relay ? now : null, opts.agentVersion ?? null, opts.usage ?? null, key),
     // Known nodes only: any key can sign a heartbeat, and buckets for unknown addresses would only grow the table.

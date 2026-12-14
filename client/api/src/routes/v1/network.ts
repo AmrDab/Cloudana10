@@ -5,6 +5,7 @@ import { getEnv } from "../../config/env.js";
 import { ok } from "../../lib/http.js";
 import { epochOf, lastSettledEpochAt } from "../../services/ledger.service.js";
 import { getPriceQuote } from "../../services/pricing.service.js";
+import { BEATS_PER_HOUR, hourOf, uptimeByNode } from "../../services/node-stats.service.js";
 import { signPublic } from "../../services/public-signing.service.js";
 import { REGIONS, effectiveRegionSql } from "../../services/regions.js";
 import { SignatureSchema } from "./ledger.js";
@@ -160,6 +161,79 @@ networkRouter.openapi(networkRoute, async (c) => {
   };
   // Signed so mirrors and dashboards can prove what the orchestrator claimed at signedAt.
   return ok(c, { ...stats, signature: await signPublic(stats, now) });
+});
+
+const HEARTBEAT_HOURS = 24;
+const share = z.number().nullable();
+const nodesRoute = createRoute({
+  method: "get",
+  path: "/network/nodes",
+  tags: ["Network"],
+  description:
+    "Live heartbeat of every bound, non-suspended node: online now, seconds since its last heartbeat (agents beat every 15 s), " +
+    `uptime shares, and the share of expected beats in each of the last ${HEARTBEAT_HOURS} hours (oldest first). ` +
+    "No payout wallet, IP, agent version or tenant data. Signed like /network.",
+  responses: responses({
+    200: json(
+      z.object({
+        status: z.literal("success"),
+        nodes: z.array(
+          z.object({
+            address: z.string(),
+            region: z.string().nullable(),
+            verified: z.boolean().openapi({ description: "In a verified fleet (docs/TRUST_TIERS.md)" }),
+            online: z.boolean(),
+            lastHeartbeatAgoS: int.nullable(),
+            uptime: z.object({ h24: share, d7: share, d30: share }),
+            hours: z.array(z.number()),
+          }),
+        ),
+        signature: SignatureSchema,
+      }),
+      "Node heartbeats",
+    ),
+  }),
+});
+
+networkRouter.openapi(nodesRoute, async (c) => {
+  const now = Date.now();
+  const cur = hourOf(now);
+  const db = getD1();
+  const [rows, beats, uptime] = await Promise.all([
+    db
+      .prepare(
+        `SELECT n.address, ${effectiveRegionSql("n")} AS region, (f.verified_at IS NOT NULL) AS verified, n.last_seen ` +
+          "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+          "WHERE n.payout IS NOT NULL AND n.state <> 'suspended' ORDER BY n.last_seen DESC",
+      )
+      .all<{ address: string; region: string | null; verified: number; last_seen: number | null }>(),
+    db
+      .prepare("SELECT u.address, u.hour, u.beats FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout IS NOT NULL AND u.hour > ?")
+      .bind(cur - HEARTBEAT_HOURS)
+      .all<{ address: string; hour: number; beats: number }>(),
+    uptimeByNode(null, now),
+  ]);
+  const cutoff = now - getEnv().NODE_ACTIVE_SECONDS * 1000;
+  const nodes = (rows.results ?? []).map((n) => {
+    const mine = (beats.results ?? []).filter((b) => b.address === n.address);
+    return {
+      address: n.address,
+      region: n.region,
+      verified: n.verified === 1,
+      online: (n.last_seen ?? 0) >= cutoff,
+      lastHeartbeatAgoS: n.last_seen ? Math.max(0, Math.round((now - n.last_seen) / 1000)) : null,
+      uptime: uptime.get(n.address) ?? { h24: null, d7: null, d30: null },
+      // The current hour counts pro rata, so a fully live node reads ~1 in every cell.
+      hours: Array.from({ length: HEARTBEAT_HOURS }, (_, i) => {
+        const hour = cur - HEARTBEAT_HOURS + 1 + i;
+        const expected = hour === cur ? ((now % 3_600_000) / 3_600_000) * BEATS_PER_HOUR : BEATS_PER_HOUR;
+        const got = mine.find((b) => b.hour === hour)?.beats ?? 0;
+        return expected > 0 ? Math.round(Math.min(1, got / expected) * 100) / 100 : 0;
+      }),
+    };
+  });
+  c.header("Cache-Control", "public, max-age=30");
+  return ok(c, { nodes, signature: await signPublic({ nodes }, now) });
 });
 
 const RECENT_LIMIT = 12;

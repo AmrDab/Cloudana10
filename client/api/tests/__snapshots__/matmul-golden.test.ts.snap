@@ -172,6 +172,7 @@ exports[`matmul golden snapshot (responses + rows) > records every response and 
         "last_seen": 1790861400000,
         "manifest_json": "{"cpuThreads":8,"ramGB":16,"gpus":[],"os":"test","benchmarkMmacPerSec":100}",
         "net_prefix": null,
+        "offline_at": null,
         "payout": "0x7777777777777777777777777777777777777777",
         "pubkey": null,
         "public_host": null,

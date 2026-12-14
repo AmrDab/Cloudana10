@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluate, parseRegions } from "./check.mjs";
+import { evaluate, evaluateNodes, parseRegions } from "./check.mjs";
 
 const body = (over = {}) => ({
   status: "success",
@@ -50,4 +50,11 @@ test("no watched regions and no minimum only checks the API answered", () => {
 test("parseRegions splits on commas and spaces and drops blanks", () => {
   assert.deepEqual(parseRegions("us-east, eu-west  uk,"), ["us-east", "eu-west", "uk"]);
   assert.deepEqual(parseRegions(undefined), []);
+});
+
+test("watched nodes: online passes, offline and unlisted fail, bad body fails", () => {
+  const body = { nodes: [{ address: "0xAA", online: true, lastHeartbeatAgoS: 5 }, { address: "0xbb", online: false, lastHeartbeatAgoS: 900 }] };
+  assert.deepEqual(evaluateNodes(body, ["0xaa"]), []);
+  assert.deepEqual(evaluateNodes(body, ["0xbb", "0xcc"]), ["node 0xbb offline, last heartbeat 900 s ago", "node 0xcc is not listed (unbound or suspended)"]);
+  assert.equal(evaluateNodes(null, ["0xaa"]).length, 1);
 });

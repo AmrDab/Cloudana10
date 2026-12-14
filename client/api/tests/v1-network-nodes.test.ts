@@ -79,6 +79,25 @@ describe("GET /v1/network/recent", () => {
   });
 });
 
+describe("GET /v1/network/nodes", () => {
+  it("public heartbeat of bound nodes only: online, last beat, 24 hour cells; no payout", async () => {
+    const hour = Math.floor(Date.now() / 3_600_000);
+    await getD1().prepare("INSERT INTO node_uptime (address, hour, beats) VALUES (?, ?, 240)").bind(nodeA, hour - 1).run();
+    const res = await call("/v1/network/nodes");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { nodes: Record<string, unknown>[] };
+    expect(body.nodes.map((n) => n.address).sort()).toEqual([nodeA, nodeB]);
+    const a = body.nodes.find((n) => n.address === nodeA)!;
+    expect(a).toMatchObject({ online: true, verified: false });
+    expect(a.lastHeartbeatAgoS).toBeLessThan(60);
+    expect((a.hours as number[]).length).toBe(24);
+    expect((a.hours as number[])[22]).toBe(1);
+    expect(body.nodes.find((n) => n.address === nodeB)).toMatchObject({ online: false });
+    expect(JSON.stringify(body)).not.toContain(provider.slice(2));
+    await getD1().prepare("DELETE FROM node_uptime WHERE address = ?").bind(nodeA).run(); // the next describe counts uptime
+  });
+});
+
 describe("GET /v1/nodes/mine", () => {
   it("requires a JWT", async () => {
     expect((await call("/v1/nodes/mine")).status).toBe(401);
