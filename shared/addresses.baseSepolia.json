@@ -61,5 +61,21 @@
       "address": "0xF29283Dc81D7Ff69AE6B592d86682Bfb998Ac61A",
       "note": "compromised key — do not use"
     }
-  ]
+  ],
+  "v2": {
+    "CLDTokenV2": "0xD5A056E15068b39A5594E7C3573aEADAA517455d",
+    "CloudanaSettlementV2": "0xcDB23cB00Bba23f2d5E802a52AFEA6b9C1EEf03c",
+    "treasury": "0x9D8Ac203eF2A1d061cC9998207B9f422B10F7943",
+    "guardian": "0x9D8Ac203eF2A1d061cC9998207B9f422B10F7943",
+    "admin": "0x9D8Ac203eF2A1d061cC9998207B9f422B10F7943",
+    "poster": "0x54574cD1e48889b704e0D83B4306B95a4bd59472",
+    "epochSeconds": 3600,
+    "vetoDelaySeconds": 3600,
+    "vestBSeconds": 3600,
+    "genesisTimestamp": 1791331200,
+    "genesisEpoch": 497592,
+    "maxMintBpsPerYear": 1000,
+    "initialSupplyWei": "1000000000000000000000000",
+    "deployedAt": "2026-12-14T06:07:02.483Z"
+  }
 }
