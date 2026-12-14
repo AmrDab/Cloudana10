@@ -50,6 +50,10 @@ export type RunSummary = {
   epochs: EpochOutcome[];
 };
 
+/** Skips other than "no leaves" (e.g. fees above free escrow): epochs that will be retried forever without settling. */
+export const stuckEpochs = (r: RunSummary | null) =>
+  (r?.epochs ?? []).filter((e): e is Extract<EpochOutcome, { action: "skipped" }> => e.action === "skipped" && e.reason !== "no leaves");
+
 const chunk = <T>(xs: T[], n: number): T[][] => {
   const out: T[][] = [];
   for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));

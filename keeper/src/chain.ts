@@ -49,7 +49,9 @@ export function chainFor(chainId: number, rpcUrl: string): ViemChain {
   });
 }
 
-const LOG_LOOKBACK_BLOCKS = 100_000n;
+// Public Base RPCs cap eth_getLogs at 200 blocks: look back in 200-block windows, newest first (~67 min at 2 s blocks).
+const LOG_WINDOW_BLOCKS = 200n;
+const LOG_WINDOWS = 10;
 
 export function createChain(opts: { rpcUrl: string; chainId: number; settlement: Address; posterKey: Hex }): Chain {
   const chain = chainFor(opts.chainId, opts.rpcUrl);
@@ -115,15 +117,21 @@ export function createChain(opts: { rpcUrl: string; chainId: number; settlement:
     getPosterBalance: () => pub.getBalance({ address: account.address }),
     async findPostTx(epoch) {
       try {
-        const latest = await pub.getBlockNumber();
-        const logs = await pub.getLogs({
-          address,
-          event: settlementAbi.find((x) => x.type === "event" && x.name === "EpochPosted") as any,
-          args: { epoch },
-          fromBlock: latest > LOG_LOOKBACK_BLOCKS ? latest - LOG_LOOKBACK_BLOCKS : 0n,
-          toBlock: latest,
-        });
-        return logs.length ? (logs[logs.length - 1].transactionHash as Hex) : null;
+        let to = await pub.getBlockNumber();
+        for (let i = 0; i < LOG_WINDOWS && to >= 0n; i++) {
+          const from = to >= LOG_WINDOW_BLOCKS - 1n ? to - (LOG_WINDOW_BLOCKS - 1n) : 0n;
+          const logs = await pub.getLogs({
+            address,
+            event: settlementAbi.find((x) => x.type === "event" && x.name === "EpochPosted") as any,
+            args: { epoch },
+            fromBlock: from,
+            toBlock: to,
+          });
+          if (logs.length) return logs[logs.length - 1].transactionHash as Hex;
+          if (from === 0n) break;
+          to = from - 1n;
+        }
+        return null;
       } catch {
         return null;
       }
