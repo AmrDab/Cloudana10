@@ -122,8 +122,11 @@ hosting. Deployments arrive on the heartbeat:
   --memory <memMb>m --memory-swap <memMb>m --storage-opt size=<storageMb>m
   --network cld-tenant --cpus <cpu/1000>
   --user <spec.user|1000:1000> -p <hostport>:<port> -e … <image> [command…]`
-  (a `user` of uid 0 is refused — plain containers never run as root;
-  on a `sandbox` node `--runtime=runsc` is added, see "gVisor sandbox" below),
+  (a `user` of uid 0 is refused; on a `sandbox` node `--runtime=runsc` is added,
+  see "gVisor sandbox" below, and a non-GPU container without `user` runs as the
+  image's own user, often root inside the sandbox, with only `IMAGE_USER_CAPS`
+  added back: CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL — what nginx,
+  postgres and most official images need to start),
   one free host port per container port (every port is tracked, so two
   containers never collide). Stop is `docker rm -f cld-<id>`.
   A spec with `gpu.count` gets `--gpus "device=<i>,…" --shm-size=1g` (explicit

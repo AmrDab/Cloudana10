@@ -47,8 +47,18 @@ const USER = /^\d{1,7}(:\d{1,7})?$/;
 /** User-defined bridge every tenant container joins; hardening.ts creates it and installs the egress rules. */
 export const TENANT_NETWORK = "cld-tenant";
 export const PIDS_LIMIT = 512;
-/** Non-root default for plain containers (workstations run the image's user: sshd, code-server…). */
+/** Non-root default for plain containers outside gVisor (workstations run the image's user: sshd, code-server…). */
 export const DEFAULT_USER = "1000:1000";
+/**
+ * Under gVisor a plain container without an explicit user runs as the image's own user, as images expect: nginx,
+ * postgres and most official images start as root, prepare their directories and drop to their own user. Root there
+ * is root of the gVisor sandbox, not of the host kernel (the model machines use: workstation.ts MACHINE_CAPS), and the
+ * egress rules live on the host. It gets back only what such images need: CHOWN, DAC_OVERRIDE and FOWNER to prepare
+ * directories, SETUID and SETGID to drop privileges, KILL for a root master to signal workers running as another user.
+ * Checked on the R440 (2026-12-13) with nginx:1.27, nginx:alpine, postgres:16-alpine and redis:7-alpine.
+ * No NET_RAW, MKNOD, SYS_CHROOT, SETPCAP, SETFCAP or AUDIT_WRITE; no-new-privileges stays.
+ */
+export const IMAGE_USER_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "KILL"];
 /** Tenant env keys that could steal GPUs or drivers from the host; always stripped and set by the agent. */
 const STRIPPED_ENV = /^(NVIDIA_|CUDA_VISIBLE_DEVICES$)/;
 
@@ -154,13 +164,15 @@ export function userArgs(user: string | undefined, fallback: string | undefined)
 export function dockerRunArgs(id: string, spec: ContainerSpec, env: Record<string, string>, hostPorts: number[], relayed = false, devices: number[] = [], sandbox = false): string[] {
   if (typeof spec.image !== "string" || !spec.image || spec.image.startsWith("-")) throw new Error("invalid image");
   if (!(spec.cpu > 0) || !(spec.memMb > 0)) throw new Error("cpu and memMb must be positive");
-  // Plain containers never run as root (the API refuses it too); only workstations keep the image's user.
+  // An explicit root user is refused (the API refuses it too); an image's own root runs only under gVisor (below).
   if (spec.user !== undefined && /^0(:\d{1,7})?$/.test(spec.user)) throw new Error("containers cannot run as root (uid 0)");
   const wanted = Number.isInteger(spec.gpu?.count) && spec.gpu!.count > 0 ? spec.gpu!.count : 0;
   if (devices.length !== wanted || devices.some((d) => !Number.isInteger(d) || d < 0)) throw new Error("GPU devices do not match gpu.count");
   const args = ["run", "-d", "--name", containerName(id), "--restart", "unless-stopped", ...sandboxArgs(sandbox, devices)];
   args.push(...hardeningArgs(spec.memMb, spec.storageMb), "--cpus", String(spec.cpu / 1000));
-  args.push(...userArgs(spec.user, DEFAULT_USER));
+  // gVisor and no explicit user: the image's own user with IMAGE_USER_CAPS. Elsewhere (runc, GPUs): uid 1000, no caps.
+  if (sandbox && devices.length === 0 && spec.user === undefined) args.push(...IMAGE_USER_CAPS.map((c) => `--cap-add=${c}`));
+  else args.push(...userArgs(spec.user, DEFAULT_USER));
   // Explicit indices, never count=N (Docker would hand every container GPU 0); the inner quotes keep one --gpus field.
   if (devices.length) args.push("--gpus", `"device=${devices.join(",")}"`, "--shm-size=1g");
   spec.ports.forEach((p, i) => {

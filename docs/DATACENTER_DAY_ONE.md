@@ -16,7 +16,7 @@ until after the pilot.
 | ☐ | `abuse@cloudana.io` receives mail: send a test from another address (OWNER_RUNBOOK step 7) | the 2-business-day promise to Computus |
 | ☐ | On the laptop that answers abuse: `npx wrangler login` works and `CLOUDANA_INTERNAL_KEY` is at hand | `scripts/abuse/lookup.mjs` and `stop.mjs` need both |
 | ☐ | Console → Provide → **Datacenter fleet** → create the fleet, set the payout wallet, copy the token (shown once; never paste it into a chat or email) | the server joins with it |
-| ☐ | The API's `RECOMMENDED_AGENT_VERSION` is the agent the installer pins (1.16.1) and is deployed | automatic updates offer that version |
+| ☐ | The API's `RECOMMENDED_AGENT_VERSION` is the agent the installer pins (1.17.0) and is deployed | automatic updates offer that version |
 | ☐ | Ask Computus how to reach the server's console (iDRAC/IPMI or their remote hands) if SSH is lost | recovery without a ticket queue |
 
 ## 1. First login and the host (15 min)
@@ -98,7 +98,7 @@ console's "US East · Virginia" choice place work here. For Coder workspaces, se
 | A machine, size S, region us-east: `cloudana ssh`, write a file in `/root`, stop, start | file still there; `uname -r` is gVisor's |
 | An any-image container, e.g. `docker.io/library/nginx:1.27`, region us-east | `https://<id>.cloudana.run` answers |
 | A CPU endpoint from the "AI - CPU" templates with a small model | health check green, a request answers |
-| Inside the machine: `nc -vz -w5 smtp.gmail.com 587` and `curl -m5 http://169.254.169.254/` | both fail (mail ports and private ranges dropped)  `check-node.sh` already tests this from a bare container; this row repeats it inside a real customer machine |
+| Inside the machine: `timeout 6 bash -c '</dev/tcp/smtp.gmail.com/587'` and `curl -m5 http://169.254.169.254/` (the machine image has no `nc`) | both fail (mail ports and private ranges dropped)  `check-node.sh` already tests this from a bare container; this row repeats it inside a real customer machine |
 | Inside the machine: `curl -sI https://example.com` | works (ordinary egress allowed) |
 | Abuse trace: `CLOUDANA_INTERNAL_KEY=… node scripts/abuse/lookup.mjs --node <0x node> --at <now> --dst <example.com's IP>` | names the test machine under **Verified** |
 | Abuse switch on your own test deployment: `node scripts/abuse/stop.mjs <id> "drill"`, then lift the suspension (`DELETE /v1/admin/accounts/{address}/suspend`) | everything of that wallet stops; the suspension lifts |
