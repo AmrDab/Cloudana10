@@ -29,6 +29,11 @@ CLUSTER_S_CAP = "0.5"
 # replayable by anyone from seed_source + job id (DECENTRALIZATION_ROADMAP.md phase 1). Unset, the seed falls back to
 # "local:<ms>" and the draw cannot be checked by third parties. Public RPC; no key.
 CHAIN_RPC_URL = "https://sepolia.base.org"
+# v2 settlement on Base Sepolia (shared/addresses.baseSepolia.json v2; deployed 2026-12-14, admin = the 2-of-3 Safe).
+# Turns on the Deposited watcher and the on-chain subsidy allowance.
+SETTLEMENT_ADDRESS = "0xcDB23cB00Bba23f2d5E802a52AFEA6b9C1EEf03c"
+# D1 (2026-10-28): idle nodes get the orchestrator's own jobs and the unused part of each epoch's subsidy.
+PROTOCOL_WORK = "on"
 # Agent release offered (signed) to nodes that run the cloudana-node unit with auto-update on (node-agent/README.md
 # "Automatic updates"). Raise it only after ghcr.io/amrdab/cloudana-node-agent:<version> is published; never below a
 # release nodes already run (they are never downgraded). Remove the line to offer none.
