@@ -172,7 +172,7 @@ const nodesRoute = createRoute({
   description:
     "Live heartbeat of every bound, non-suspended node: online now, seconds since its last heartbeat (agents beat every 15 s), " +
     `uptime shares, and the share of expected beats in each of the last ${HEARTBEAT_HOURS} hours (oldest first). ` +
-    "No payout wallet, IP or tenant data. Signed like /network.",
+    "No payout wallet, IP, agent version or tenant data. Signed like /network.",
   responses: responses({
     200: json(
       z.object({
@@ -184,8 +184,6 @@ const nodesRoute = createRoute({
             verified: z.boolean().openapi({ description: "In a verified fleet (docs/TRUST_TIERS.md)" }),
             online: z.boolean(),
             lastHeartbeatAgoS: int.nullable(),
-            agentVersion: z.string().nullable(),
-            threads: int.nullable(),
             uptime: z.object({ h24: share, d7: share, d30: share }),
             hours: z.array(z.number()),
           }),
@@ -204,11 +202,11 @@ networkRouter.openapi(nodesRoute, async (c) => {
   const [rows, beats, uptime] = await Promise.all([
     db
       .prepare(
-        `SELECT n.address, ${effectiveRegionSql("n")} AS region, (f.verified_at IS NOT NULL) AS verified, n.last_seen, n.agent_version, ` +
-          "json_extract(n.usage_json, '$.threads') AS threads FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+        `SELECT n.address, ${effectiveRegionSql("n")} AS region, (f.verified_at IS NOT NULL) AS verified, n.last_seen ` +
+          "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
           "WHERE n.payout IS NOT NULL AND n.state <> 'suspended' ORDER BY n.last_seen DESC",
       )
-      .all<{ address: string; region: string | null; verified: number; last_seen: number | null; agent_version: string | null; threads: number | null }>(),
+      .all<{ address: string; region: string | null; verified: number; last_seen: number | null }>(),
     db
       .prepare("SELECT u.address, u.hour, u.beats FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout IS NOT NULL AND u.hour > ?")
       .bind(cur - HEARTBEAT_HOURS)
@@ -224,8 +222,6 @@ networkRouter.openapi(nodesRoute, async (c) => {
       verified: n.verified === 1,
       online: (n.last_seen ?? 0) >= cutoff,
       lastHeartbeatAgoS: n.last_seen ? Math.max(0, Math.round((now - n.last_seen) / 1000)) : null,
-      agentVersion: n.agent_version,
-      threads: typeof n.threads === "number" ? n.threads : null,
       uptime: uptime.get(n.address) ?? { h24: null, d7: null, d30: null },
       // The current hour counts pro rata, so a fully live node reads ~1 in every cell.
       hours: Array.from({ length: HEARTBEAT_HOURS }, (_, i) => {
