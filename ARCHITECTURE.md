@@ -72,7 +72,7 @@ method, path, timestamp, body hash and a single-use nonce (`node-auth.ts`).
 
 **Placement policy** (the network chooses, users do not): static sites → any bound hosting node with room (20);
 containers/workstations/endpoints → fleet nodes that announced `container` (and `gpu`, `any-image` as needed), fit
-CPU/RAM/GPU against the manifest minus a host reserve, ≤ 5 per node, relay nodes only for relayed kinds, public-host
+CPU/RAM/GPU against the manifest minus a host reserve (hostReserve), at most one per 2 GB of tenant RAM (floor 5, ceiling 32), relay nodes only for relayed kinds, public-host
 nodes only for direct workstations, agents ≥ 1.5.0 for anything carrying secrets, no sibling replica on the same node,
 and never a node that just refused the row. Outcomes are recorded as `deployment_events` and (for jobs) as the draw
 record, published signed at `GET /v1/draws/{id}` (seed, eligible set with a keyed operator id in place of wallets — an operator that won a paid job can still be matched to its wallet through the epoch job lists — σ once done).

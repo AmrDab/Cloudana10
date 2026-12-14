@@ -49,9 +49,9 @@ const RTX4090: G = { name: "NVIDIA GeForce RTX 4090", vramGB: 24 };
 const GPU_CAPS = ["matmul", "container", "gpu"];
 
 /** A bound node with the given capabilities and GPUs. */
-async function boundNode(workTypes: string[], gpus: G[] = []) {
+async function boundNode(workTypes: string[], gpus: G[] = [], hw: { cpuThreads: number; ramGB: number } = { cpuThreads: 16, ramGB: 64 }) {
   const node = privateKeyToAccount(generatePrivateKey());
-  const manifest = { cpuThreads: 16, ramGB: 64, gpus, os: "linux" };
+  const manifest = { ...hw, gpus, os: "linux" };
   const res = await signed(node, "/v1/nodes/announce", {
     manifest,
     benchmarkMmacPerSec: 100,
@@ -240,14 +240,40 @@ describe("assignment", () => {
     expect((await heartbeat(await boundNode(["matmul", "container"]))).map((d) => d.id)).toContain(cpu);
   });
 
-  it("keeps the 5-container cap shared with containers", async () => {
+  it("keeps the 5-container cap shared with containers on a small node", async () => {
     const u = await user(1_000_000);
-    const node = await boundNode(GPU_CAPS, [RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090]);
+    // 8 GB: 7 GB for tenants, one per 2 GB would be 3, so the floor of 5 holds (docs/NODE_SLICING.md)
+    const node = await boundNode(GPU_CAPS, [RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090], { cpuThreads: 16, ramGB: 8 });
     for (let i = 0; i < 5; i++) await createId(u.jwt, WS({ gpu: { count: 1 } }));
     const sixth = await createId(u.jwt, WS({ gpu: { count: 1 } }));
     const hb = await heartbeat(node);
     expect(hb).toHaveLength(5);
     expect(hb.map((d) => d.id)).not.toContain(sixth);
+  });
+});
+
+describe("node slicing", () => {
+  it("lets a 32-thread, 32 GB server run 14 CPU workstations, not 5, and keeps 2 threads and 4 GB for itself", async () => {
+    const u = await user(1_000_000);
+    const r440 = await boundNode(["matmul", "container"], [], { cpuThreads: 32, ramGB: 32 });
+    const ids: string[] = [];
+    for (let i = 0; i < 15; i++) ids.push(await createId(u.jwt, WS({ gpu: { count: 0 }, memMb: 2048, cpu: 2000 })));
+    const hb = (await heartbeat(r440)).map((d) => d.id);
+    // 28 GB for tenants = 14 slices of 2 GB; the 15th waits (RAM and the cap agree)
+    expect(hb).toHaveLength(14);
+    expect(hb).not.toContain(ids[14]);
+    expect((await row(ids[14]))!.status).toBe("queued");
+  });
+
+  it("never offers the host's reserved threads", async () => {
+    const u = await user(1_000_000);
+    const node = await boundNode(["matmul", "container"], [], { cpuThreads: 32, ramGB: 64 });
+    // 30 threads for tenants: three 10-thread workstations fit, a fourth does not even though RAM is free
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push(await createId(u.jwt, WS({ gpu: { count: 0 }, memMb: 1024, cpu: 10_000 })));
+    const hb = (await heartbeat(node)).map((d) => d.id);
+    expect(hb).toHaveLength(3);
+    expect(hb).not.toContain(ids[3]);
   });
 });
 

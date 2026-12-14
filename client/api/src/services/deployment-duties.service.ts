@@ -65,7 +65,7 @@ import { readCapped } from "../lib/read-capped.js";
 const HOSTING_PROBES_AT_ONCE = 2;
 import type { NodeManifest } from "./nodes.service.js";
 
-/** Live deployments per node, per kind. */
+/** Live deployments per node, per kind. For containers this is the floor: containerCap() raises it on nodes with more RAM. */
 export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 5 };
 const PROBE_TIMEOUT_MS = 3000;
 /** Probes through the relay cross one more hop (Worker → Durable Object → node socket). */
@@ -76,7 +76,25 @@ const INCONCLUSIVE_MAX = 3;
 /** Hours billed per heartbeat at most (a long-silent orchestrator catches up over a few beats). */
 const MAX_HOURS_PER_BEAT = 24;
 /** RAM kept back for the host when fitting containers onto a node. */
-const HOST_RESERVE_MB = 1024;
+/**
+ * What a node keeps for itself (the OS, Docker, the agent, gVisor's per-sandbox overhead), never offered to tenants:
+ * RAM is an eighth of the node, at least 1 GB and at most 4 GB; CPU is 2 threads on a node with 16 or more, 1 on a node
+ * with 8 or more, none below that. A 32-thread, 32 GB datacenter server keeps 2 threads and 4 GB (docs/NODE_SLICING.md).
+ */
+export function hostReserve(hw: Partial<Pick<NodeManifest, "cpuThreads" | "ramGB">> | null | undefined): { cpuMillis: number; memMb: number } {
+  const threads = Math.max(0, hw?.cpuThreads ?? 0);
+  const ramMb = Math.max(0, (hw?.ramGB ?? 0) * 1024);
+  return {
+    cpuMillis: threads >= 16 ? 2000 : threads >= 8 ? 1000 : 0,
+    memMb: Math.min(4096, Math.max(1024, Math.floor(ramMb / 8))),
+  };
+}
+
+/** Containers + workstations one node may run: one per 2 GB of tenant RAM, never fewer than NODE_CAPACITY.container, at most 32. */
+export const MAX_CONTAINERS_PER_NODE = 32;
+export function containerCap(memCapacityMb: number): number {
+  return Math.min(MAX_CONTAINERS_PER_NODE, Math.max(NODE_CAPACITY.container, Math.floor(Math.max(0, memCapacityMb) / 2048)));
+}
 
 export interface NodeInstruction {
   id: string;
@@ -400,13 +418,15 @@ export async function requeueUnverified(fleetId: string, now = Date.now()): Prom
 type Queued = Pick<DeploymentRow, "id" | "kind" | "spec_json" | "sealed_env" | "workstation" | "parent_id">;
 const QUEUED_COLS = "id, kind, spec_json, sealed_env, workstation, parent_id, status_reason";
 
-/** What a node has in use for containers + workstations (they share NODE_CAPACITY.container). */
+/** What a node has in use for containers + workstations (they share one cap, containerCap). */
 interface NodeState {
   caps: string[];
   gpus: Gpu[];
   /** Millicores / MB the node has for tenants (manifest minus a host reserve). */
   cpuCapacity: number;
   memCapacityMb: number;
+  /** How many containers + workstations it may run (containerCap: scales with its RAM, floor NODE_CAPACITY.container). */
+  containerCap: number;
   containers: number;
   gpusUsed: number;
   cpuUsed: number;
@@ -416,11 +436,14 @@ interface NodeState {
 type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus">;
 
 function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined): NodeState {
+  const reserve = hostReserve(hw);
+  const memCapacityMb = Math.max(0, (hw?.ramGB ?? 0) * 1024 - reserve.memMb);
   return {
     caps,
     gpus: (hw?.gpus ?? []) as Gpu[],
-    cpuCapacity: Math.max(0, (hw?.cpuThreads ?? 0) * 1000),
-    memCapacityMb: Math.max(0, (hw?.ramGB ?? 0) * 1024 - HOST_RESERVE_MB),
+    cpuCapacity: Math.max(0, (hw?.cpuThreads ?? 0) * 1000 - reserve.cpuMillis),
+    memCapacityMb,
+    containerCap: containerCap(memCapacityMb),
     containers: 0,
     gpusUsed: 0,
     cpuUsed: 0,
@@ -437,7 +460,7 @@ const gpusHeld = (r: Pick<DeploymentRow, "workstation" | "spec_json">) => gpuReq
  * GPUs, ≤ 5 per node, and the spec's cpu/memMb must fit what the node has left.
  */
 function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState): boolean {
-  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= NODE_CAPACITY.container) return false;
+  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= n.containerCap) return false;
   const spec = specOf(q);
   if (n.cpuUsed + (spec.cpu ?? 0) > n.cpuCapacity || n.memUsedMb + (spec.memMb ?? 0) > n.memCapacityMb) return false;
   return gpusFit(n.gpus, n.gpusUsed, gpuRequest(q));
@@ -713,7 +736,7 @@ async function assign(
     .all<Pick<DeploymentRow, "workstation" | "spec_json">>();
   const state = nodeState(capabilities, hw);
   for (const r of live.results ?? []) addUsage(state, r, 1);
-  if (state.containers >= NODE_CAPACITY.container) return;
+  if (state.containers >= state.containerCap) return;
   // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
   // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
   const queued = await db
@@ -722,7 +745,7 @@ async function assign(
   const fleetVerified = (queued.results?.length ?? 0) > 0 && (await isFleetVerified(fleetId));
   const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
-    if (state.containers >= NODE_CAPACITY.container) break;
+    if (state.containers >= state.containerCap) break;
     if (q.status_reason === gpuRefusalReason(node) || q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
     // A workstation needs a verified public host, unless the relay carries its SSH and WebSockets (relay-streams).
     if (q.workstation && !publicHost && !(relayed && capabilities.includes(STREAMS_CAPABILITY))) continue;
