@@ -225,8 +225,15 @@ async function main() {
   check(after(a, "--user") === "65534:65534", "spec user honoured");
   throws(() => dockerRunArgs("c1", { ...spec, user: "root" }, {}, [1, 2]), /invalid user/, "non-numeric user refused");
   throws(() => dockerRunArgs("c1", { ...spec, user: "0:0 --privileged" }, {}, [1, 2]), /invalid user/, "user injection refused");
-  for (const u of ["0", "0:0", "0:1000"]) throws(() => dockerRunArgs("c1", { ...spec, user: u }, {}, [1, 2]), /cannot run as root/, `uid 0 refused (${u})`);
+  for (const u of ["0", "0:0", "0:1000", "00", "000:0", "1000:0", "1000:00"]) throws(() => dockerRunArgs("c1", { ...spec, user: u }, {}, [1, 2]), /cannot run as root/, `uid or gid 0 refused (${u})`);
+  check(after(dockerRunArgs("c1", { ...spec, user: "10:100" }, {}, [1, 2]), "--user") === "10:100", "uid 10:100 allowed (zeros inside a number are fine)");
   throws(() => dockerRunArgs("c1", { ...spec, storageMb: 0 }, {}, [1, 2]), /storageMb/, "missing storage cap refused");
+  {
+    const v = dockerRunArgs("c1", spec, {}, [1, 2], false, [], true, ["/var/lib/postgresql/data", "/data"]);
+    check(v.join(" ").includes(`--mount type=tmpfs,destination=/var/lib/postgresql/data,tmpfs-size=${spec.storageMb}m`), "image VOLUME shadowed by a capped tmpfs");
+    check(v.filter((x) => x === "--mount").length === 2, "one tmpfs per image VOLUME");
+    for (const p of ["/x,destination=/etc", "relative", "/a b", "/x=1"]) throws(() => dockerRunArgs("c1", spec, {}, [1, 2], false, [], true, [p]), /image volume path not supported/, `unsafe volume path refused (${p})`);
+  }
   check(sanitizeTenantEnv({ NVIDIA_VISIBLE_DEVICES: "all" }, [1, 3]).NVIDIA_VISIBLE_DEVICES === "1,3", "workstation devices listed explicitly");
   // gVisor: `sandbox` → --runtime=runsc on every non-GPU container; never on GPU ones; nothing without `sandbox`.
   check(!dockerRunArgs("c1", spec, {}, [1, 2]).some((x) => x.startsWith("--runtime")), "no sandbox → default runtime");

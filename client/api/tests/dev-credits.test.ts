@@ -2,7 +2,8 @@ import { setupV1Db } from "./helpers/v1-db.js";
 import { describe, it, expect, beforeAll } from "vitest";
 import { buildApp } from "../src/app.js";
 import { generateToken } from "../src/middleware/auth.js";
-import { ASN_DAILY_CLAIM_CAP, ipBucket } from "../src/routes/v1/dev.js";
+import { ASN_DAILY_CLAIM_CAP } from "../src/routes/v1/dev.js";
+import { ipBucket } from "../src/middleware/rate-limit.js";
 import { resetEnv } from "../src/config/env.js";
 import { getBalanceUcld } from "../src/services/balance.service.js";
 

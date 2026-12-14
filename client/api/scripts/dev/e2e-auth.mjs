@@ -23,10 +23,6 @@ out.balanceFakeBearer = (await j("/payments/balance", { headers: H("0x0000000000
 out.balanceQueryAddress = (await j("/payments/balance?address=0x000000000000000000000000000000000000dEaD")).s;
 out.historyNoAuth = (await j("/payments/history")).s;
 out.convertPublic = (await j("/payments/convert?usd=1")).b;
-out.scanNoAuth = (await j("/providers/scan", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint: "http://169.254.169.254" }) })).s;
-out.scanPrivateIp = await j("/providers/scan", { method: "POST", headers: H(jwt), body: JSON.stringify({ endpoint: "http://169.254.169.254/latest" }) });
-out.scanLocalhost = (await j("/providers/scan", { method: "POST", headers: H(jwt), body: JSON.stringify({ endpoint: "http://localhost:4040" }) })).b?.error;
-out.scanFtp = (await j("/providers/scan", { method: "POST", headers: H(jwt), body: JSON.stringify({ endpoint: "ftp://1.2.3.4" }) })).b?.error;
 out.ipfsNoAuth = (await j("/ipfs/pin", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).s;
 out.ipfsNoSecret = (await j("/ipfs/pin", { method: "POST", headers: H(jwt), body: JSON.stringify({ content: { a: 1 } }) })).s;
 

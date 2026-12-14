@@ -16,7 +16,7 @@ until after the pilot.
 | ☐ | `abuse@afklabs.org` receives mail: send a test from another address (docs/ABUSE.md "Set-up") | the 2-business-day promise to Computus |
 | ☐ | On the laptop that answers abuse: `npx wrangler login` works and `CLOUDANA_INTERNAL_KEY` is at hand | `scripts/abuse/lookup.mjs` and `stop.mjs` need both |
 | ☐ | Console → Provide → **Datacenter fleet** → create the fleet, set the payout wallet, copy the token (shown once; never paste it into a chat or email) | the server joins with it |
-| ☐ | The API's `RECOMMENDED_AGENT_VERSION` is the agent the installer pins (1.17.0) and is deployed | automatic updates offer that version |
+| ☐ | The API's `RECOMMENDED_AGENT_VERSION` is the agent the installer pins (1.17.1) and is deployed | automatic updates offer that version |
 | ☐ | Ask Computus how to reach the server's console (iDRAC/IPMI or their remote hands) if SSH is lost | recovery without a ticket queue |
 
 ## 1. First login and the host (15 min)

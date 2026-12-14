@@ -74,7 +74,7 @@ enqueue, assignment, node-signed submit), `nodes` (announce, bind, heartbeat wit
 `nodes-deployments` (status reports), `nodes-storage` (provider copies), `deployments` (static sites, containers,
 workstations, GPU endpoints; gateway route; admin stop), `fleets`, `ledger`, `admin-epochs` (keeper), `network`
 (public stats), `verify-feed` (browser verifiers), `templates` + `admin-templates`, `payments` (off unless
-`STRIPE_ENABLED`), `ipfs`, `hardware-scan`, `pouw` (read-only legacy views), `waitlist`.
+`STRIPE_ENABLED`), `ipfs`, `pouw` (read-only legacy views), `waitlist`.
 
 ### Three identities
 

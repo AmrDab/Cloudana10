@@ -51,6 +51,17 @@ export interface RateLimiter {
 
 const limiters = new Map<string, RateLimiter>();
 
+/** The strict counter (RateLimiterDO), as rate-limit.ts calls it; structural so the Node runtime needs no Worker types. */
+export interface StrictCounter {
+  hit(key: string, limit: number, windowSec: number): Promise<{ success: boolean; remaining: number }>;
+}
+let strict: StrictCounter | null = null;
+
+/** Worker start-up: the RATE_LIMITER Durable Object namespace, when bound, counts every shared window ≤ 60 s exactly. */
+export function setStrictCounter(counter: StrictCounter | null): void {
+  strict = counter;
+}
+
 /** Worker start-up: every binding named `RL_<limit>_<period>` serves the shared buckets with that limit and window. */
 export function setRateLimiters(env: Record<string, unknown>): void {
   limiters.clear();
@@ -109,14 +120,37 @@ async function bump(key: string, windowSec: number, store: "shared" | "memory"):
   }
 }
 
+/** The cap bucket for an address: IPv4 as is, IPv6 by its /64 (one host usually owns a whole /64). */
+export function ipBucket(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.split("::");
+  const groups = head.split(":").filter(Boolean);
+  const missing = 8 - groups.length - tail.split(":").filter(Boolean).length;
+  const full = [...groups, ...Array<string>(Math.max(0, missing)).fill("0"), ...tail.split(":").filter(Boolean)];
+  return `${full.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 export function rateLimit(opts: RateLimitOptions) {
   return createMiddleware(async (c: Context, next: Next) => {
-    const id = (opts.keyBy ?? clientIp)(c);
+    // Per-IP limits count IPv6 per /64: one host rotating its addresses would otherwise get a fresh limit each time.
+    const id = opts.keyBy ? opts.keyBy(c) : ipBucket(clientIp(c));
     c.header("X-RateLimit-Limit", String(opts.limit));
-    // The binding keeps its own window and reports only pass/fail (no Remaining header); a failing binding falls
-    // through to the KV / memory counter below.
-    const limiter = (opts.store ?? "shared") === "shared" ? limiters.get(`${opts.limit}/${opts.windowSec}`) : undefined;
-    const verdict = limiter ? await limiter.limit({ key: `${opts.bucket}:${id}` }).then((r) => r.success, () => null) : null;
+    const shared = (opts.store ?? "shared") === "shared";
+    const key = `${opts.bucket}:${id}`;
+    // Exact counter first (windows ≤ 60 s); else the approximate binding, which reports only pass/fail (no Remaining
+    // header). Either failing falls through to the KV / memory counter below.
+    let verdict: boolean | null = null;
+    if (shared && strict && opts.windowSec <= 60) {
+      verdict = await strict.hit(key, opts.limit, opts.windowSec).then((r) => {
+        c.header("X-RateLimit-Remaining", String(r.remaining));
+        return r.success;
+      }, (err) => {
+        console.warn("[rate-limit] strict counter failed, falling back:", err instanceof Error ? err.message : String(err));
+        return null;
+      });
+    }
+    const limiter = shared && verdict === null ? limiters.get(`${opts.limit}/${opts.windowSec}`) : undefined;
+    if (limiter) verdict = await limiter.limit({ key }).then((r) => r.success, () => null);
     let over = verdict === false;
     if (verdict === null) {
       const window = Math.floor(Date.now() / 1000 / opts.windowSec);
