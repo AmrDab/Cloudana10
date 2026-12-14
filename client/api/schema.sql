@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   -- live deployments re-queued, no relay ticket)
   state TEXT NOT NULL DEFAULT 'active', state_reason TEXT, state_at INTEGER,
   usage_json TEXT, usage_at INTEGER, -- last heartbeat usage report (load, memory, disk, per-deployment CPU/memory)
-  region TEXT -- derived from request.cf at announce / heartbeat (docs/REGIONS.md); a fleet's region_override wins
+  region TEXT, -- derived from request.cf at announce / heartbeat (docs/REGIONS.md); a fleet's region_override wins
+  offline_at INTEGER -- set by the duties cron when the heartbeats stop (a "went offline" event), cleared by the next beat
 );
 
 CREATE TABLE IF NOT EXISTS work_jobs (

@@ -43,7 +43,7 @@ import {
   type DeploymentRow,
 } from "./deployments.service.js";
 import { compareVersions } from "./instruction-signing.service.js";
-import { pruneNodeStats } from "./node-stats.service.js";
+import { markOfflineNodes, pruneNodeStats } from "./node-stats.service.js";
 
 /** Whether a node's agent opens v2 (deployment-bound) sealed secrets; older agents never get a deployment that has any. */
 export const opensSealedV2 = (agentVersion: string | null | undefined): boolean =>
@@ -1351,6 +1351,8 @@ export async function runDeploymentDuties(
 }
 
 export interface DutiesCronResult {
+  /** Provider heartbeat: nodes newly seen offline ("went offline" events written). */
+  offline: number;
   requeued: number;
   /** B-9: live deployments taken back from a node no longer in the fleet they are pinned to. */
   mispinned: number;
@@ -1390,8 +1392,9 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
+  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
+    ["offline", () => markOfflineNodes(now, getEnv().NODE_ACTIVE_SECONDS)],
     ["requeued", () => requeueDeadNodeDeployments(now)],
     ["mispinned", () => requeueMispinned(now)],
     ["stuck", () => requeueStuckAssigned(now)],
