@@ -85,7 +85,8 @@ else
   if [ -z "$caps" ]; then
     fail "no capabilities line yet"
   else
-    for c in container sandbox egress-v2 egress-log encrypted-volumes relay; do
+    # "relay" is announced to the API, not printed here; "relay connected" below covers it.
+    for c in container sandbox egress-v2 egress-log encrypted-volumes; do
       grep -qw -- "$c" <<<"$caps" && pass "capability $c" || fail "capability $c missing: the lines above 'capabilities:' in docker logs cloudana-node say why"
     done
     grep -qw -- any-image <<<"$caps" && pass "capability any-image" || warn "capability any-image missing"
@@ -96,7 +97,10 @@ fi
 
 if [ "${CLOUDANA_CHECK_NET:-1}" != 0 ] && docker network inspect cld-tenant >/dev/null 2>&1; then
   section "Tenant network (from a gVisor container, like a customer's)"
-  box() { timeout 40 docker run --rm --runtime=runsc --network cld-tenant alpine sh -c "$1" >/dev/null 2>&1; }
+  # Same DNS as a customer container: the agent mounts public resolvers (gVisor can't reach Docker's 127.0.0.11).
+  resolv="${CLOUDANA_VOLUME_DIR:-/var/lib/cloudana/volumes}/resolv.conf"
+  dns=(); [ -f "$resolv" ] && dns=(-v "$resolv:/etc/resolv.conf:ro")
+  box() { timeout 40 docker run --rm --runtime=runsc --network cld-tenant "${dns[@]}" alpine sh -c "$1" >/dev/null 2>&1; }
   box 'nc -z -w5 smtp.gmail.com 587' && fail "outbound mail port 587 is open from the tenant network" || pass "outbound mail (587) blocked"
   box 'nc -z -w5 smtp.gmail.com 25' && fail "outbound mail port 25 is open from the tenant network" || pass "outbound mail (25) blocked"
   box 'wget -q -T5 -O- http://169.254.169.254/' && fail "cloud metadata address reachable from the tenant network" || pass "metadata address blocked"
