@@ -1,8 +1,9 @@
 import { toast } from "sonner";
-import { getAccount, watchAccount } from "@wagmi/core";
+import { disconnect, getAccount, watchAccount } from "@wagmi/core";
 import { ApiError, DEV_BURNER, isOffline, signIn } from "@/lib/cld";
 import { wagmiConfig } from "@/lib/wagmi-config";
 import { appKit } from "@/context/wallet-context";
+import { isUnauthorized } from "@/lib/wallet-errors";
 
 /** Human sentence for an API failure (offline is calm, not alarming). */
 export function errText(e: unknown): string {
@@ -37,8 +38,14 @@ let pending: Promise<unknown> | null = null;
 /** Sign in with the connected wallet, connecting one first if needed (or the local test wallet). One flow at a time. */
 export async function signInWithToast() {
   if (pending) return pending;
-  pending = (DEV_BURNER ? Promise.resolve(true) : connectWallet())
-    .then((connected) => (connected ? signIn() : null))
+  const attempt = () => (DEV_BURNER ? Promise.resolve(true) : connectWallet()).then((connected) => (connected ? signIn() : null));
+  pending = attempt()
+    .catch(async (e) => {
+      // A stale remembered connection: forget it and connect afresh once (the wallet then asks the user).
+      if (DEV_BURNER || !isUnauthorized(e)) throw e;
+      await disconnect(wagmiConfig);
+      return attempt();
+    })
     .then((s) => {
       if (!s) return null;
       toast.success("Signed in", { description: s.burner ? "Test wallet · this browser only" : undefined });
