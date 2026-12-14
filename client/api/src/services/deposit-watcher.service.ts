@@ -24,7 +24,9 @@ const L = log.api;
 export const DEPOSITED_EVENT = parseAbiItem("event Deposited(address indexed from, address indexed user, uint256 amount)");
 export const DEPOSIT_CURSOR_KEY = "deposit-watcher:cursor";
 /** Public RPCs cap eth_getLogs ranges; stay well under and catch up over several runs. */
-export const MAX_BLOCKS_PER_RUN = 2000n;
+// Public Base RPCs refuse eth_getLogs over more than 200 blocks (-32614); a larger window made every run after a stall
+// throw and the cursor never moved again. ~30 blocks/min, so 200 per one-minute run still catches up.
+export const MAX_BLOCKS_PER_RUN = 200n;
 const WEI_PER_UCLD = 10n ** 12n;
 
 export interface DepositLog {

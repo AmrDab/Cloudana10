@@ -5,7 +5,7 @@
 import { formatEther, type Address, type Hex } from "viem";
 import { createApi } from "./api";
 import { createChain } from "./chain";
-import { runOnce, type RunSummary } from "./run";
+import { runOnce, stuckEpochs, type RunSummary } from "./run";
 
 export interface Env {
   API_URL: string;
@@ -92,6 +92,15 @@ async function health(env: Env): Promise<Response> {
     body.ok = false;
     body.healthError = e?.message ?? String(e);
   }
+  // A skip other than "no leaves" means an epoch is not settling (e.g. fees above free escrow) and will be retried
+  // forever: not healthy, though no call failed.
+  const stuck = stuckEpochs(lastRun);
+  if (stuck.length) {
+    body.ok = false;
+    body.stuckEpochs = stuck.length;
+    body.stuckReason = stuck[0].reason;
+  }
+  if (lastError) body.ok = false;
   return new Response(JSON.stringify(body, null, 2), {
     status: body.ok ? 200 : 503,
     headers: { "content-type": "application/json", "cache-control": "no-store" },

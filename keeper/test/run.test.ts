@@ -8,7 +8,7 @@ import type { Api, EpochPayload } from "../src/api";
 import type { Chain, ClaimEntry, OnChainEpoch, PostArgs } from "../src/chain";
 import { EpochStatus, FLAG_A_CLAIMED, FLAG_B_CLAIMED, FLAG_B_VOID } from "../src/abi";
 import { buildTree, UCLD_TO_WEI } from "../src/tree";
-import { processEpoch, runOnce, type Deps } from "../src/run";
+import { processEpoch, runOnce, stuckEpochs, type Deps } from "../src/run";
 
 const addr = (tag: string) => getAddress("0x" + keccak256(toHex(tag)).slice(26));
 const EPOCH_SECONDS = 3600n, VETO = 3600n, VEST = 3600n;
@@ -374,5 +374,19 @@ describe("safety and recovery", () => {
     const r = await processEpoch(deps, asStrings);
     expect(r).toMatchObject({ action: "posted" });
     expect((await chain.getEpoch(1000n)).totalLaneA).toBe(10n * UCLD_TO_WEI);
+  });
+});
+
+describe("stuckEpochs", () => {
+  it("counts skips that will repeat forever, not empty epochs", () => {
+    const r = {
+      startedAt: "", finishedAt: "", closedNow: 0,
+      epochs: [
+        { epoch: 1, action: "skipped" as const, reason: "no leaves" },
+        { epoch: 2, action: "skipped" as const, reason: "fees 5 exceed free escrow 0" },
+      ],
+    };
+    expect(stuckEpochs(r).map((e) => e.epoch)).toEqual([2]);
+    expect(stuckEpochs(null)).toEqual([]);
   });
 });
