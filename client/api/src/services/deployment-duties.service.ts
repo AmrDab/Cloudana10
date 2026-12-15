@@ -70,6 +70,8 @@ import type { NodeManifest } from "./nodes.service.js";
  * node's own bookkeeping (probes, relay routes), far above what the resources of a typical server allow.
  */
 export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 50 };
+/** Containers on a node outside a verified fleet: its cpu, memory and disk are self-reported, so a node that overstates them draws no more tenants than before. */
+const UNVERIFIED_NODE_CONTAINERS = 5;
 const PROBE_TIMEOUT_MS = 3000;
 /** Probes through the relay cross one more hop (Worker → Durable Object → node socket). */
 const RELAY_PROBE_TIMEOUT_MS = 5000;
@@ -405,7 +407,7 @@ export async function requeueUnverified(fleetId: string, now = Date.now()): Prom
 type Queued = Pick<DeploymentRow, "id" | "kind" | "spec_json" | "sealed_env" | "workstation" | "parent_id">;
 const QUEUED_COLS = "id, kind, spec_json, sealed_env, workstation, parent_id, status_reason";
 
-/** What a node has in use for containers + workstations (they share NODE_CAPACITY.container). */
+/** What a node has in use for containers + workstations (they share its maxContainers). */
 interface NodeState {
   caps: string[];
   gpus: Gpu[];
@@ -414,6 +416,8 @@ interface NodeState {
   memCapacityMb: number;
   /** MB of disk for tenants' storage and volumes; Infinity when the agent does not report its disk (before 1.18.0). */
   diskCapacityMb: number;
+  /** NODE_CAPACITY.container in a verified fleet, else UNVERIFIED_NODE_CONTAINERS. */
+  maxContainers: number;
   containers: number;
   gpusUsed: number;
   cpuUsed: number;
@@ -423,13 +427,14 @@ interface NodeState {
 
 type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus" | "diskGB">;
 
-function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined): NodeState {
+function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined, fleetVerified: boolean): NodeState {
   return {
     caps,
     gpus: (hw?.gpus ?? []) as Gpu[],
     cpuCapacity: Math.max(0, (hw?.cpuThreads ?? 0) * 1000),
     memCapacityMb: Math.max(0, (hw?.ramGB ?? 0) * 1024 - HOST_RESERVE_MB),
     diskCapacityMb: hw?.diskGB ? Math.max(0, hw.diskGB * 1024 - diskReserveMb(hw.diskGB)) : Infinity,
+    maxContainers: fleetVerified ? NODE_CAPACITY.container : UNVERIFIED_NODE_CONTAINERS,
     containers: 0,
     gpusUsed: 0,
     cpuUsed: 0,
@@ -468,10 +473,10 @@ const gpusHeld = (r: Pick<DeploymentRow, "workstation" | "spec_json">) => gpuReq
 
 /**
  * docs/WORKSTATIONS.md §3 + spec: container capability, gpu capability if GPUs are asked for, free matching
- * GPUs, under NODE_CAPACITY.container, and the spec's cpu, memory and disk (storage + volume) fit what the node has left.
+ * GPUs, under the node's maxContainers, and the spec's cpu, memory and disk (storage + volume) fit what the node has left.
  */
 function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState): boolean {
-  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= NODE_CAPACITY.container) return false;
+  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= n.maxContainers) return false;
   const spec = specOf(q);
   if (n.cpuUsed + (spec.cpu ?? 0) > n.cpuCapacity || n.memUsedMb + (spec.memMb ?? 0) > n.memCapacityMb) return false;
   if (n.diskUsedMb + diskMbOf(spec) > n.diskCapacityMb) return false;
@@ -747,19 +752,20 @@ async function assign(
     .prepare(`SELECT workstation, spec_json FROM deployments WHERE node = ? AND kind = 'container' AND status IN ${LIVE}`)
     .bind(node)
     .all<Pick<DeploymentRow, "workstation" | "spec_json">>();
-  const state = nodeState(capabilities, hw);
-  for (const r of live.results ?? []) addUsage(state, r, 1);
-  state.diskUsedMb += (await keptVolumeMb(now, node)).get(node) ?? 0;
-  if (state.containers >= NODE_CAPACITY.container) return;
   // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
   // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
   const queued = await db
     .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 ORDER BY created_at LIMIT 50`)
     .all<Queued & Pick<DeploymentRow, "status_reason">>();
-  const fleetVerified = (queued.results?.length ?? 0) > 0 && (await isFleetVerified(fleetId));
+  if (!queued.results?.length) return;
+  const fleetVerified = await isFleetVerified(fleetId);
+  const state = nodeState(capabilities, hw, fleetVerified);
+  for (const r of live.results ?? []) addUsage(state, r, 1);
+  if (state.containers >= state.maxContainers) return;
+  state.diskUsedMb += (await keptVolumeMb(now, node)).get(node) ?? 0;
   const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
-    if (state.containers >= NODE_CAPACITY.container) break;
+    if (state.containers >= state.maxContainers) break;
     if (q.status_reason === gpuRefusalReason(node) || q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
     // A workstation needs a verified public host, unless the relay carries its SSH and WebSockets (relay-streams).
     if (q.workstation && !publicHost && !(relayed && capabilities.includes(STREAMS_CAPABILITY))) continue;
@@ -827,7 +833,7 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
     const caps = JSON.parse(n.work_types ?? "[]") as string[];
     if (!caps.includes("container")) continue;
     states.set(n.address, {
-      ...nodeState(caps, JSON.parse(n.manifest_json ?? "{}")),
+      ...nodeState(caps, JSON.parse(n.manifest_json ?? "{}"), !!n.fleet_verified),
       victims: [],
       publicHost: !!n.public_host,
       sealedV2: opensSealedV2(n.agent_version),

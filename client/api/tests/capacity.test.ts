@@ -13,6 +13,7 @@ import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld } from "../src/services/balance.service.js";
+import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 
 let app: ReturnType<typeof buildApp>;
 let seq = 0;
@@ -38,8 +39,8 @@ async function signed(node: PrivateKeyAccount, path: string, payload: unknown = 
 let owner: { addr: string; jwt: string };
 let fleetId: string;
 
-/** An active node in the verified fleet: 64 threads, 256 GB, and `diskGB` when given. */
-async function node(diskGB?: number) {
+/** An active node in the verified fleet (or `fleet`): 64 threads, 256 GB, and `diskGB` when given. */
+async function node(diskGB?: number, fleet = fleetId) {
   const n = privateKeyToAccount(generatePrivateKey());
   const res = await signed(n, "/v1/nodes/announce", {
     manifest: { cpuThreads: 64, ramGB: 256, gpus: [], os: "linux", ...(diskGB !== undefined && { diskGB }) },
@@ -52,7 +53,7 @@ async function node(diskGB?: number) {
   expect(res.status).toBe(200);
   await getD1()
     .prepare("UPDATE nodes SET payout = ?, fleet_id = ?, state = 'active', last_seen = ? WHERE address = ?")
-    .bind(owner.addr, fleetId, Date.now(), n.address.toLowerCase())
+    .bind(owner.addr, fleet, Date.now(), n.address.toLowerCase())
     .run();
   return n;
 }
@@ -62,12 +63,14 @@ const beat = async (n: PrivateKeyAccount) => {
   expect(res.status).toBe(200);
 };
 
-const spec = (storageMb: number) => ({ image: "nginx:1", ports: [{ container: 80 }], cpu: 250, memMb: 256, storageMb });
-async function deploy(storageMb: number) {
+/** Community hosts run curated images only. */
+const CURATED_IMAGE = CPU_SERVING_TEMPLATES[0].image!;
+const spec = (storageMb: number, trust?: string) => ({ image: trust ? CURATED_IMAGE : "nginx:1", ports: [{ container: 80 }], cpu: 250, memMb: 256, storageMb, ...(trust && { trust }) });
+async function deploy(storageMb: number, trust?: string) {
   const res = await call("/v1/deployments", {
     method: "POST",
     headers: { Authorization: `Bearer ${owner.jwt}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "cap", kind: "container", spec: spec(storageMb) }),
+    body: JSON.stringify({ name: "cap", kind: "container", spec: spec(storageMb, trust) }),
   });
   expect(res.status).toBe(201);
   return (await res.json()).id as string;
@@ -82,7 +85,7 @@ async function clear() {
 
 describe("placement by cpu, memory and disk", () => {
   beforeAll(async () => {
-    await setupV1Db({ DEV_MODE: "true" });
+    await setupV1Db({ DEV_MODE: "true", COMMUNITY_HOSTING: "on" });
     app = buildApp({ runtime: "node" });
     owner = { addr: "0x" + "ca".repeat(20), jwt: await generateToken("0x" + "ca".repeat(20)) };
     await creditUcld(owner.addr, 100_000_000);
@@ -99,6 +102,16 @@ describe("placement by cpu, memory and disk", () => {
     for (let i = 0; i < 8; i++) await deploy(1024);
     await beat(n);
     expect(await onNode(n)).toBe(8);
+  });
+
+  it("a node outside a verified fleet keeps the old cap of 5 (its resources are self-reported)", async () => {
+    await clear();
+    await getD1().prepare("INSERT OR IGNORE INTO fleets (id, owner, name, token_hash, created_at) VALUES ('flt_capacity000000002', ?, 'Loose', 'cap-u', 1)").bind(owner.addr).run();
+    const n = await node(2000, "flt_capacity000000002");
+    await getD1().prepare("UPDATE nodes SET work_types = ? WHERE address = ?").bind(JSON.stringify(["matmul", "container", "any-image", "sandbox", "egress-v2"]), n.address.toLowerCase()).run();
+    for (let i = 0; i < 8; i++) await deploy(1024, "community");
+    await beat(n);
+    expect(await onNode(n)).toBe(5);
   });
 
   it("stops at the disk: 40 GB less the 20 GB reserve holds two 8 GB containers, the third waits", async () => {
