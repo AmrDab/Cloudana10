@@ -74,6 +74,7 @@ export interface DeploymentRecord {
   kind: Kind;
   port: number | null; // host port HTTP is served on: the site, the first container port, a workstation's web port (null: none)
   ports?: number[]; // every host port it holds (absent on records written by agents < 1.1.0: then [port])
+  portNames?: (string | null)[]; // container: the spec's port names, index for index with ports (1.20.0, named ports)
   /** Served through the relay: listens / is published on 127.0.0.1 and reports no endpoint. Fixed at start. */
   relayed?: boolean;
   specHash: string; // sha256 hex of JSON.stringify(spec)
@@ -196,10 +197,25 @@ export class DeploymentManager {
     return port === null || relayed ? undefined : `http://${this.o.publicHost}:${port}`;
   }
 
-  /** Where the relay forwards a request for deployment `id`: its local HTTP port and kind; null when not served here. */
-  localTarget(id: string): { port: number; kind: Kind } | null {
-    const r = this.records.get(id);
+  /**
+   * Where the relay forwards a request for `dep`: the deployment's local HTTP port and kind; null when not served here.
+   * `dep` may be `<id>--<name>` (named ports, A4): the host port of the container port so named, only when relayed.
+   */
+  localTarget(dep: string): { port: number; kind: Kind } | null {
+    const named = this.namedPort(dep);
+    if (named !== undefined) return named;
+    const r = this.records.get(dep);
     return r && r.port !== null ? { port: r.port, kind: r.kind } : null;
+  }
+
+  /** `<id>--<name>`: the named port's target (null: no such deployment or name here); undefined: `dep` names no port. */
+  private namedPort(dep: string): { port: number; kind: Kind } | null | undefined {
+    const i = dep.indexOf("--");
+    if (i < 0) return undefined;
+    const r = this.records.get(dep.slice(0, i));
+    const at = r?.portNames?.indexOf(dep.slice(i + 2)) ?? -1;
+    const port = r && r.relayed && at >= 0 ? r.ports?.[at] : undefined;
+    return port !== undefined ? { port, kind: r!.kind } : null;
   }
 
   /**
@@ -208,6 +224,9 @@ export class DeploymentManager {
    * a workstation's web port. "refused": it runs here but has no such port; null: not here.
    */
   streamPort(id: string, cls: "ssh" | "web"): number | "refused" | null {
+    // A named port's WebSockets (`<id>--<name>`, class web): that port, nothing else.
+    const named = this.namedPort(id);
+    if (named !== undefined) return named === null ? null : cls === "web" ? named.port : "refused";
     const r = this.records.get(id);
     if (!r) return null;
     if (!r.relayed || r.kind === "static") return "refused";
@@ -438,7 +457,8 @@ export class DeploymentManager {
     }
     // The port HTTP is served on (what the relay forwards to): a workstation's web port (none when SSH-only), else the first.
     const port = (kind === "workstation" && !(cmd.spec as WorkstationSpec).access.web ? undefined : ports[0]) ?? null;
-    this.records.set(id, { id, kind, port, ports, specHash, startedAt: Date.now(), ...extra, ...(relayed && { relayed }) });
+    const names = kind === "container" ? ((cmd.spec as ContainerSpec).ports ?? []).map((p) => (typeof p.name === "string" ? p.name : null)) : [];
+    this.records.set(id, { id, kind, port, ports, specHash, startedAt: Date.now(), ...extra, ...(relayed && { relayed }), ...(names.some(Boolean) && { portNames: names }) });
     this.save();
     this.o.log(`deployment ${id}: ${kind} running${ports.length === 0 ? "" : ` on :${ports.join(",")}`}${relayed ? " (relayed)" : ""}`);
     await this.send(id, extra.report ?? { status: "running", endpoint: this.endpoint(port, relayed) });

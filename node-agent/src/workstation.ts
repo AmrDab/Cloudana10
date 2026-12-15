@@ -65,6 +65,7 @@ function port(p: unknown, what: string): number {
  * runs under runsc (docs/TRUST_TIERS.md §4–§5). `encrypted-volumes` when the operator opted in and the LUKS round trip
  * passed at boot (volumes.ts encryptedVolumesSelfCheck): workstation volumes that ask for it are encrypted at rest.
  * `container-volumes` (1.19.0) with containers: plain containers mount spec.volume (older agents ignored it).
+ * `named-ports` (1.20.0) with containers: a relayed request for `<id>--<name>` reaches the container port named so.
  */
 export function workTypes(containersReady: boolean, gpus: GpuInfo[], anyImage = false, sandbox = false, encryptedVolumes = false): string[] {
   return [
@@ -72,7 +73,7 @@ export function workTypes(containersReady: boolean, gpus: GpuInfo[], anyImage = 
     "int8-mlp",
     "int8-model",
     "hosting",
-    ...(containersReady ? ["container", "container-volumes"] : []),
+    ...(containersReady ? ["container", "container-volumes", "named-ports"] : []),
     ...(containersReady && gpus.length > 0 ? ["gpu"] : []),
     ...(containersReady && anyImage ? ["any-image"] : []),
     ...(containersReady ? ["egress-v2"] : []),

@@ -17,7 +17,7 @@ Phase A: any image, persistent, controllable
 - [x] A2b Bill kept volumes while stopped (owner decision 3): hourly on the node's heartbeat; out of credits warns, never deletes
 - [ ] C1 prerequisite: volume key escrow (wrapped copy, owner decision 2) lands with backups
 - [x] A3 Stop/start for every kind: without a volume, POST /start re-queues it (any node, first hour held). Crash restarts were already Docker's `--restart unless-stopped`
-- [ ] A4 Services: several ports per deployment (`<id>--<name>.cloudana.run`, edge port 8443), TCP health checks
+- [x] A4 Named ports: `ports[].name` served at `<id>--<name>.cloudana.run` (HTTP + WebSockets through the relay, agent 1.20.0 `named-ports`). No relay protocol change (dep `<id>--<name>`). Dropped: edge port 8443 (a named port gives the same on 443). Later: TCP health checks
 - [ ] A5 Machines-style API: versioned `PATCH /config` (image rollout, resize), `GET /wait`, labels, idempotency keys
 Phase B: scale to zero
 - [ ] B1 Idle autostop on the agent; wake on request (gateway holds the request, internal wake, relay nudge); wake rate limits

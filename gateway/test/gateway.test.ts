@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
-import { handle, deploymentIdFromHost, isPublicHttpEndpoint, ORIGIN_TIMEOUT_MS, RETRY_BODY_MAX, sha256Hex, STATIC_CACHE_MAX_BYTES, STATIC_CACHE_ORIGIN, STATIC_CACHE_TTL_SECONDS, type Deps, type Env } from "../src/index.js";
+import { handle, deploymentIdFromHost, portNameFromHost, isPublicHttpEndpoint, ORIGIN_TIMEOUT_MS, RETRY_BODY_MAX, sha256Hex, STATIC_CACHE_MAX_BYTES, STATIC_CACHE_ORIGIN, STATIC_CACHE_TTL_SECONDS, type Deps, type Env } from "../src/index.js";
 
 const ID = "6f1c2a3e-1111-4222-8333-444455556666";
 const ENV: Env = { API_URL: "https://api.example.test", SITES_DOMAIN: "sites.example.test" };
@@ -48,6 +48,13 @@ describe("host parsing", () => {
     expect(deploymentIdFromHost("notauuid.sites.example.test", "sites.example.test")).toBeNull();
     expect(deploymentIdFromHost(`${ID}.evil.example.test`, "sites.example.test")).toBeNull();
     expect(deploymentIdFromHost(`a.${ID}.sites.example.test`, "sites.example.test")).toBeNull();
+    // Named ports (hosting foundations A4): <id>--<name>, the name as the API allows it.
+    expect(deploymentIdFromHost(`${ID}--phone.sites.example.test`, "sites.example.test")).toBe(ID);
+    expect(portNameFromHost(`${ID}--phone.sites.example.test`, "sites.example.test")).toBe("phone");
+    expect(portNameFromHost(`${ID}.sites.example.test`, "sites.example.test")).toBeNull();
+    expect(deploymentIdFromHost(`${ID}--9x.sites.example.test`, "sites.example.test")).toBeNull();
+    expect(deploymentIdFromHost(`${ID}--a-b.sites.example.test`, "sites.example.test")).toBeNull();
+    expect(deploymentIdFromHost(`${ID}--${"a".repeat(16)}.sites.example.test`, "sites.example.test")).toBeNull();
   });
 
   it("rejects private and non-http endpoints", () => {
@@ -257,6 +264,24 @@ describe("relay", () => {
     const h = new Headers(r.asked[0].init.headers);
     expect(r.asked[0].node).toBe(NODE_A);
     expect([h.get("x-relay-dep"), h.get("x-relay-class"), h.get("x-relay-path")]).toEqual([ID, "site", "/a/b?c=1"]);
+  });
+
+  it("sends a named port to the node as <dep>--<name>, for relayed containers only", async () => {
+    const m = mockFetch(relayed("container"), () => {
+      throw new Error("no direct origin");
+    });
+    const r = relays(() => html("ok"));
+    const host = `${ID}--phone.sites.example.test`;
+    expect((await handle(req("/x", {}, host), ENV, { ...deps(m.fetch), relay: r.relay })).status).toBe(200);
+    expect(new Headers(r.asked[0].init.headers).get("x-relay-dep")).toBe(`${ID}--phone`);
+    for (const kind of ["static", "endpoint"] as const) {
+      const m2 = mockFetch(relayed(kind), () => {
+        throw new Error("no direct origin");
+      });
+      const r2 = relays(() => html("no"));
+      expect((await handle(req("/", {}, host), ENV, { ...deps(m2.fetch), relay: r2.relay })).status).toBe(404);
+      expect(r2.asked).toHaveLength(0);
+    }
   });
 
   it("passes every method, the body, cookies and auth to a container, and keeps its cookies host-only", async () => {
