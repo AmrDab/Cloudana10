@@ -10,12 +10,14 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount, generatePrivateKey, type PrivateKeyAccount } from "viem/accounts";
 import { buildApp } from "../src/app.js";
+import { resetEnv } from "../src/config/env.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld } from "../src/services/balance.service.js";
 import { BEST_FIT_GRACE_MS } from "../src/services/deployment-duties.service.js";
 import { enqueueWorkJob } from "../src/services/jobs.service.js";
+import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 import { A, B, n } from "./helpers/sampled.js";
 
 let app: ReturnType<typeof buildApp>;
@@ -47,12 +49,12 @@ const RECOMMENDED = "1.20.0";
 type Box = { node: PrivateKeyAccount; agentVersion: string };
 
 /** An active node bound to `fleet` with `cpuThreads` and `ramGB`, on `agentVersion`; online now. */
-async function box(cpuThreads: number, ramGB: number, agentVersion = RECOMMENDED, fleet = VERIFIED): Promise<Box> {
+async function box(cpuThreads: number, ramGB: number, agentVersion = RECOMMENDED, fleet = VERIFIED, extraCaps: string[] = []): Promise<Box> {
   const node = privateKeyToAccount(generatePrivateKey());
   const res = await signed(node, "/v1/nodes/announce", {
     manifest: { cpuThreads, ramGB, gpus: [], os: "linux", diskGB: 500 },
     benchmarkMmacPerSec: 100,
-    workTypes: ["matmul", "hosting", "container", "any-image"],
+    workTypes: ["matmul", "hosting", "container", "any-image", ...extraCaps],
     pubkey: node.publicKey.slice(2),
     publicHost: "127.0.0.1",
     agentVersion,
@@ -78,8 +80,9 @@ async function deploy(extra: Record<string, unknown> = {}) {
     headers: { Authorization: `Bearer ${owner.jwt}`, "Content-Type": "application/json" },
     body: JSON.stringify({ name: "fit", kind: "container", spec: { image: "nginx:1", ports: [{ container: 80 }], cpu: 2000, memMb: 4096, storageMb: 1024, ...extra } }),
   });
-  expect(res.status).toBe(201);
-  return (await res.json()).id as string;
+  const body = await res.json();
+  expect(res.status, JSON.stringify(body)).toBe(201);
+  return body.id as string;
 }
 const placed = async (id: string) =>
   (await getD1().prepare("SELECT status, node FROM deployments WHERE id = ?").bind(id).first<{ status: string; node: string | null }>())!;
@@ -171,10 +174,10 @@ describe("best fit wins, nothing starves", () => {
     expect(await placed(ids[1])).toEqual(queued);
   });
 
-  it("static sites follow the same rule: the node on an older agent leaves a fresh site to the recommended one", async () => {
+  it("static sites are first come: the first node that heartbeats takes a fresh site, even with a better node online", async () => {
     await clear();
     const old = await box(32, 32, "1.13.0");
-    const current = await box(6, 8);
+    await box(64, 64); // more room and on the recommended agent, online
     const files = [{ path: "index.html", contentBase64: Buffer.from("<h1>fit</h1>").toString("base64") }];
     const res = await call("/v1/deployments", {
       method: "POST",
@@ -184,25 +187,24 @@ describe("best fit wins, nothing starves", () => {
     expect(res.status).toBe(201);
     const id = (await res.json()).id as string;
     await beat(old);
-    expect(await placed(id)).toEqual(queued);
-    await beat(current);
-    expect(await placed(id)).toEqual(on(current));
+    expect(await placed(id)).toEqual(on(old));
   });
 
-  it("capacity is self-reported: a node outside a verified fleet announcing more room does not draw a fresh site away", async () => {
+  it("capacity is self-reported: a node outside a verified fleet announcing more room does not draw fresh work away", async () => {
     await clear();
-    const verified = await box(6, 8);
-    await box(256, 1024, RECOMMENDED, UNVERIFIED); // claims far more than the verified node, online
-    const files = [{ path: "index.html", contentBase64: Buffer.from("<h1>fit</h1>").toString("base64") }];
-    const res = await call("/v1/deployments", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${owner.jwt}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "site", kind: "static", spec: { files } }),
-    });
-    expect(res.status).toBe(201);
-    const id = (await res.json()).id as string;
-    await beat(verified);
-    expect(await placed(id)).toEqual(on(verified));
+    const sandboxed = ["sandbox", "egress-v2"]; // both may take trust "community"
+    const verified = await box(6, 8, RECOMMENDED, VERIFIED, sandboxed);
+    await box(256, 1024, RECOMMENDED, UNVERIFIED, sandboxed); // claims far more than the verified node, online
+    process.env.COMMUNITY_HOSTING = "on"; // closed in production today; open, an unverified node could be a rival
+    resetEnv();
+    try {
+      const id = await deploy({ trust: "community", image: CPU_SERVING_TEMPLATES[0].image }); // community hosts run curated images
+      await beat(verified);
+      expect(await placed(id)).toEqual(on(verified));
+    } finally {
+      delete process.env.COMMUNITY_HOSTING;
+      resetEnv();
+    }
   });
 
   it("the node skipping a row counts it on the better node, so the next row goes where there is room", async () => {
