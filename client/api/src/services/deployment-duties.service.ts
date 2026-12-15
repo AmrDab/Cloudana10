@@ -697,6 +697,9 @@ export async function startAgain(owner: string, id: string, secrets?: { sealedEn
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
   if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
   if (row.kind === "static" || !specOf(row).volume) return startFresh(row, secrets, now);
+  // A plain container whose volume was never made (no node) or not kept (keepDays 0) has nothing to resume: it starts
+  // again on a fresh one, anywhere.
+  if (!row.workstation && (!row.node || !specOf(row).volume!.keepDays)) return startFresh(row, secrets, now);
   if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
   if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
   const keepDays = specOf(row).volume?.keepDays ?? 0;

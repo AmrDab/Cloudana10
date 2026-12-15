@@ -266,5 +266,16 @@ describe("volumes on plain containers", () => {
     expect((await res.json()).error.message).toMatch(/revoked or removed/);
     expect((await getBalanceUcld(owner.addr)).heldUcld).toBe(held);
     await getD1().prepare("UPDATE fleets SET revoked_at = NULL WHERE id = ?").bind(FLEET).run();
+
+    // keepDays 0: its volume went with the stop, so start again re-queues it on a fresh one.
+    const n2 = await node(VOLUME_AGENT);
+    const zero = (await (await authed("POST", "/v1/deployments", { name: "z", kind: "container", spec: { ...SPEC, volume: { sizeGb: 1, keepDays: 0 } } })).json()).id as string;
+    await beat(n2);
+    await report(n2, zero, { status: "running", endpoint: "http://127.0.0.1:42001" });
+    await authed("DELETE", `/v1/deployments/${zero}`);
+    await beat(n2);
+    await report(n2, zero, { status: "stopped" });
+    expect((await authed("POST", `/v1/deployments/${zero}/start`)).status).toBe(200);
+    expect(await row(zero)).toMatchObject({ status: "queued", node: null });
   });
 });
