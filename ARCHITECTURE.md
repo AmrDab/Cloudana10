@@ -101,7 +101,7 @@ entries.
 
 ## 4. Edge
 
-The gateway resolves `<uuid>.cloudana.run` → `GET /v1/deployments/{id}/route` (internal key, cached 30 s) →
+The gateway resolves `<uuid>.cloudana.run` → `GET /v1/deployments/{id}/route` (internal key, cached 5 s, 2 s when not running) →
 `{ relayed, targets[{node, dep}], kind, auth, keys }` → `RelayNode(node).fetch("/proxy")` with `x-relay-dep`,
 `x-relay-class`, `x-relay-path`. Static sites: GET/HEAD only, cookie-less, `CSP: sandbox allow-scripts allow-forms
 allow-popups`. Containers and endpoints on the separate user-content domain: all methods, cookies kept host-only,

@@ -4,7 +4,7 @@ Cloudflare Worker that serves hosted Cloudana sites at `https://{deploymentId}.s
 
 ```
 visitor → *.sites.cloudana.io (this Worker)
-            │  GET {API_URL}/v1/deployments/{id}/route   (public; cached 30 s in caches.default)
+            │  GET {API_URL}/v1/deployments/{id}/route   (public; cached in caches.default: 5 s while running, 2 s otherwise)
             │  → { state, endpoint }
             └─ GET/HEAD http://<node>:<port>/path         (10 s timeout) → response + security headers
 ```

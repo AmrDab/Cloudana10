@@ -171,14 +171,22 @@ describe("proxy", () => {
     expect(m.calls.map((c) => c.url)).toEqual([`${ENV.API_URL}/v1/deployments/${ID}/route`]); // the route says it is static
   });
 
-  it("uses the route cache so the API is asked once per 30 s", async () => {
+  it("uses the route cache so the API is asked once per 5 s while running", async () => {
     const cache = memCache();
     const m = mockFetch(running, () => html("ok"));
     const d = deps(m.fetch, cache);
     await handle(req("/"), ENV, d);
     await handle(req("/b"), ENV, d);
     expect(m.calls.filter((c) => c.url.startsWith(ENV.API_URL!))).toHaveLength(1);
-    expect(cache.store.get(`${ENV.API_URL}/v1/deployments/${ID}/route`)?.headers.get("cache-control")).toBe("public, max-age=30");
+    expect(cache.store.get(`${ENV.API_URL}/v1/deployments/${ID}/route`)?.headers.get("cache-control")).toBe("public, max-age=5");
+  });
+
+  it("keeps a route that is not running (not found, stopped, starting) only 2 s, so a start again shows at once", async () => {
+    for (const fixture of [{ status: 404 }, { status: 200, body: { id: ID, state: "stopped", endpoint: null, kind: "static" } }, { status: 200, body: { id: ID, state: "queued", endpoint: null, kind: "static" } }]) {
+      const cache = memCache();
+      await handle(req("/"), ENV, deps(mockFetch(fixture, () => html("never")).fetch, cache));
+      expect(cache.store.get(`${ENV.API_URL}/v1/deployments/${ID}/route`)?.headers.get("cache-control")).toBe("public, max-age=2");
+    }
   });
 });
 
@@ -424,6 +432,17 @@ describe("relay", () => {
       expect((await ask(post({ authorization: `Bearer ${KEY}` }), endpoint({ keys: [] })).run()).status).toBe(401);
     });
 
+    it("says a stopped or failed endpoint is gone before asking for a key", async () => {
+      for (const state of ["stopped", "failed"]) {
+        const t = ask(post(), { status: 200, body: { ...endpoint().body, state, targets: [] } });
+        const res = await t.run();
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as Json).error).toMatchObject({ code: "not_found", state });
+      }
+      // Still starting: the key check stays first.
+      expect((await ask(post(), { status: 200, body: { ...endpoint().body, state: "assigned", targets: [] } }).run()).status).toBe(401);
+    });
+
     it("passes the caller's own Authorization to a public endpoint", async () => {
       const t = ask(post({ authorization: "Bearer the-apps-own-token" }), endpoint({ auth: "public", keys: undefined }));
       expect(((await (await t.run()).json()) as Json).auth).toBe("Bearer the-apps-own-token");
@@ -548,7 +567,7 @@ describe("static site cache (B-21)", () => {
     await handle(req("/nolen"), ENV, d);
     await handle(req("/big"), ENV, d);
     expect([...cache.store.keys()].filter((k) => k.startsWith(STATIC_CACHE_ORIGIN))).toEqual([]);
-    // Other routes (their own caches: the route above is cached 30 s under this id).
+    // Other routes (their own caches: the route above is cached 5 s under this id).
     const containerCache = memCache();
     const c = mockFetch(relayedStatic({ kind: "container" }), noOrigin);
     expect((await handle(req("/"), ENV, { ...deps(c.fetch, containerCache), relay: r.relay })).status).toBe(200);
@@ -566,7 +585,7 @@ describe("static site cache (B-21)", () => {
     const r = relayStub(() => page("v1"));
     const m = mockFetch(relayedStatic(), noOrigin);
     expect((await handle(req("/"), ENV, { ...deps(m.fetch, cache), relay: r.relay })).status).toBe(200);
-    // Drop the cached route (its 30 s would otherwise still say running) and keep the cached page.
+    // Drop the cached route (its 5 s would otherwise still say running) and keep the cached page.
     for (const k of [...cache.store.keys()]) if (k.startsWith(ENV.API_URL!)) cache.store.delete(k);
     const stopped = mockFetch(relayedStatic({ state: "stopped" }), noOrigin);
     const res = await handle(req("/"), ENV, { ...deps(stopped.fetch, cache), relay: r.relay });
