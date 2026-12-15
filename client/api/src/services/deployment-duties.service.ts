@@ -11,7 +11,7 @@
  * Per-node duties run inside that node's heartbeat (runDeploymentDuties):
  *   N1. auto-stop this node's workstations past maxHours
  *   N2. assign queued deployments this node can run (capability + fleet + trust tier + region + resource fit; GPUs for workstations),
- *       leaving a fresh one to a better-fitting live node (best fit, BEST_FIT_GRACE_MS)
+ *       leaving a fresh container/workstation to a better-fitting live node (best fit, BEST_FIT_GRACE_MS)
  *   N3. probe this node's running/unreachable deployments that are due (content hash when the row has one)
  *   N4. bill this node's running deployments for each full hour since last_billed_at
  *   N5. return the node's instructions: "start" for assigned, "stop" for stopped-but-unconfirmed
@@ -805,8 +805,8 @@ const onRecommended = (agentVersion: string | null | undefined) => {
   return !!target && !!agentVersion && compareVersions(agentVersion, target) >= 0;
 };
 
-/** A live node best fit compares against: its view, plus what it serves (static sites, endpoints it has a replica of). */
-type Rival = NodeView & { address: string; recommended: boolean; statics: number; parents: Set<string> };
+/** A live node best fit compares against: its view, plus the endpoints it has a replica of. */
+type Rival = NodeView & { address: string; recommended: boolean; parents: Set<string> };
 
 /**
  * Every node that could claim new hosting work now (bound, active, seen within NODE_ACTIVE_SECONDS, and a relay node
@@ -852,7 +852,6 @@ async function liveNodes(now: number): Promise<Rival[]> {
       fleetVerified: !!n.fleet_verified,
       region: n.region,
       recommended: onRecommended(n.agent_version),
-      statics: 0,
       parents: new Set(),
     });
   }
@@ -869,8 +868,7 @@ async function liveNodes(now: number): Promise<Rival[]> {
     const s = out.get(r.node!);
     if (!s) continue;
     if (r.status === "stopped" || r.status === "failed") s.diskUsedMb += keptMb(r, now);
-    else if (r.kind === "static") s.statics++;
-    else {
+    else if (r.kind !== "static") {
       addUsage(s, r, 1);
       if (r.parent_id) s.parents.add(r.parent_id);
     }
@@ -894,7 +892,7 @@ function betterRival(rivals: Rival[], node: string, mine: number[], takes: (r: R
  * `container` AND belong to a fleet (testnet: home nodes do compute + static hosting only). While the relay runs, a
  * node off the relay takes workstations only. A deployment pinned to a fleet (B-9) goes only to that fleet's nodes.
  * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows). A deployment with a region goes only to nodes in it (regionAllows).
- * A fresh deployment that a better-fitting live node can take is left to that node (best fit, BEST_FIT_GRACE_MS).
+ * A fresh container or workstation that a better-fitting live node can take is left to that node (best fit, BEST_FIT_GRACE_MS).
  */
 async function assign(
   node: string,
@@ -925,16 +923,7 @@ async function assign(
       for (const q of queued.results ?? []) {
         if (taken >= room) break;
         if (q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
-        if (fresh(q)) {
-          rivals ??= await liveNodes(now);
-          const self = rivals.find((r) => r.address === node);
-          const takes = (r: Rival) => r.caps.includes("hosting") && reachableFor({ workstation: 0 }, r.relayed) && r.statics < NODE_CAPACITY.static && !refusedBy(q, r.address);
-          const better = self && betterRival(rivals, node, fitScore(self, self.fleetVerified, self.recommended), takes);
-          if (better) {
-            better.statics++; // it claims this one on its own heartbeat
-            continue;
-          }
-        }
+        // Static sites are first come: tiny, so waiting for a better node costs more than it saves.
         if (await claim(node, q, now, relayed)) taken++;
       }
     }

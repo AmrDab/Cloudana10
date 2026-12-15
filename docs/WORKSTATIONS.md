@@ -46,7 +46,8 @@ proof. Minimum 50 µCLD/h as before.
 - Assignment filter: `container` capability, `gpu` capability if `gpu.count > 0`, enough free GPUs (node.gpus −
   GPUs used by its running workstations), `minVramGb`, `class` (datacenter = name matches A100|H100|L40|A10|T4|V100|RTX 6000 Ada…,
   consumer = everything else), max 5 containers per node (existing).
-- **Best fit, nothing starves** (containers, workstations, machines, endpoint replicas and static sites): a node claims
+- **Best fit, nothing starves** (containers, workstations, machines and endpoint replicas; static sites are first come,
+  they are small): a node claims
   queued work on its own heartbeat, but while a deployment has been queued for less than 30 s (`BEST_FIT_GRACE_MS`,
   two 15 s heartbeats) a node that fits it skips it when another node seen in the last `NODE_ACTIVE_SECONDS`, passing
   every same rule (capabilities, trust tier, fleet pin, region, relay, image, secrets, sibling replica, cpu/memory/disk),
