@@ -7,6 +7,15 @@
     <title>Cloudana — The open cloud</title>
     <meta name="description" content="The open cloud. A workload orchestration layer for distributed data infrastructures: home PCs to full racks. Work is assigned by the orchestrator, checked, and paid in CLD." />
     <meta name="theme-color" content="#07090D" />
+    <script>
+      // Homepage light/dark before first paint: the visitor's choice, else the system's (Paper.tsx useTheme, litepaper.html).
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem("cld.theme"); } catch (e) {}
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+      })();
+    </script>
     <meta property="og:title" content="Cloudana — The proof is the work" />
     <meta property="og:description" content="The open cloud. A workload orchestration layer for distributed data infrastructures: home PCs to full racks. Work is assigned, checked, and paid in CLD." />
     <meta property="og:type" content="website" />
