@@ -50,8 +50,10 @@ proof. Minimum 50 µCLD/h as before.
   queued work on its own heartbeat, but while a deployment has been queued for less than 30 s (`BEST_FIT_GRACE_MS`,
   two 15 s heartbeats) a node that fits it skips it when another node seen in the last `NODE_ACTIVE_SECONDS`, passing
   every same rule (capabilities, trust tier, fleet pin, region, relay, image, secrets, sibling replica, cpu/memory/disk),
-  fits it better; that node claims it on its next heartbeat. Better = on `RECOMMENDED_AGENT_VERSION` (or newer) first,
-  then most memory left after placing it, then most CPU left; a tie stays with the node that asked. After the grace any
+  fits it better; that node claims it on its next heartbeat. Better = in a verified fleet first (capacity is
+  self-reported, so an unverified node cannot draw work away by announcing more than it has), then on
+  `RECOMMENDED_AGENT_VERSION` (or newer), then most memory left after placing it, then most CPU left; a tie stays with
+  the node that asked. After the grace any
   node that fits takes it. Re-queued work keeps its `created_at`, so it is usually past the grace already.
 - **Preemption:** when an on-demand workstation/container is queued and no node can take it, the orchestrator stops
   the youngest `interruptible` workstation on a node that would then fit, event "preempted by on-demand work",

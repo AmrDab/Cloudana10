@@ -1,7 +1,8 @@
 /**
  * Best fit, nothing starves (docs/WORKSTATIONS.md §3). Placement stays pull-based (a node claims queued work on its own
  * heartbeat), but while a deployment is fresh (BEST_FIT_GRACE_MS) a node that fits it skips it when another live node
- * that passes every same rule is a better fit: on the recommended agent first, then most memory left, then most CPU.
+ * that passes every same rule is a better fit: in a verified fleet first, then on the recommended agent, then most memory
+ * left, then most CPU.
  * After the grace any node that fits takes it.
  */
 import { setupV1Db } from "./helpers/v1-db.js";
@@ -186,6 +187,22 @@ describe("best fit wins, nothing starves", () => {
     expect(await placed(id)).toEqual(queued);
     await beat(current);
     expect(await placed(id)).toEqual(on(current));
+  });
+
+  it("capacity is self-reported: a node outside a verified fleet announcing more room does not draw a fresh site away", async () => {
+    await clear();
+    const verified = await box(6, 8);
+    await box(256, 1024, RECOMMENDED, UNVERIFIED); // claims far more than the verified node, online
+    const files = [{ path: "index.html", contentBase64: Buffer.from("<h1>fit</h1>").toString("base64") }];
+    const res = await call("/v1/deployments", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${owner.jwt}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "site", kind: "static", spec: { files } }),
+    });
+    expect(res.status).toBe(201);
+    const id = (await res.json()).id as string;
+    await beat(verified);
+    expect(await placed(id)).toEqual(on(verified));
   });
 
   it("the node skipping a row counts it on the better node, so the next row goes where there is room", async () => {

@@ -790,11 +790,12 @@ const refusedBy = (q: Pick<DeploymentRow, "status_reason">, node: string) =>
 export const BEST_FIT_GRACE_MS = 30_000;
 
 /**
- * How well a node fits a deployment needing `cpu` millicores and `memMb`: [on the recommended agent version (or newer),
- * MB of memory left after placing it, millicores left]. Compared in that order (memory runs out first on these boxes);
- * a tie keeps the heartbeating node.
+ * How well a node fits a deployment needing `cpu` millicores and `memMb`: [in a verified fleet, on the recommended agent
+ * version (or newer), MB of memory left after placing it, millicores left]. Compared in that order (memory runs out first
+ * on these boxes); a tie keeps the heartbeating node. Verified first: capacity is self-reported, so a node outside a
+ * verified fleet cannot draw work away from one by announcing more than it has.
  */
-const fitScore = (n: NodeState, recommended: boolean, cpu = 0, memMb = 0) => [recommended ? 1 : 0, n.memCapacityMb - n.memUsedMb - memMb, n.cpuCapacity - n.cpuUsed - cpu];
+const fitScore = (n: NodeState, verified: boolean, recommended: boolean, cpu = 0, memMb = 0) => [verified ? 1 : 0, recommended ? 1 : 0, n.memCapacityMb - n.memUsedMb - memMb, n.cpuCapacity - n.cpuUsed - cpu];
 const beats = (a: number[], b: number[]) => {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
   return false;
@@ -882,7 +883,7 @@ function betterRival(rivals: Rival[], node: string, mine: number[], takes: (r: R
   let best: Rival | null = null;
   for (const r of rivals) {
     if (r.address === node || !takes(r)) continue;
-    const score = fitScore(r, r.recommended, cpu, memMb);
+    const score = fitScore(r, r.fleetVerified, r.recommended, cpu, memMb);
     if (beats(score, mine)) [best, mine] = [r, score];
   }
   return best;
@@ -928,7 +929,7 @@ async function assign(
           rivals ??= await liveNodes(now);
           const self = rivals.find((r) => r.address === node);
           const takes = (r: Rival) => r.caps.includes("hosting") && reachableFor({ workstation: 0 }, r.relayed) && r.statics < NODE_CAPACITY.static && !refusedBy(q, r.address);
-          const better = self && betterRival(rivals, node, fitScore(self, self.recommended), takes);
+          const better = self && betterRival(rivals, node, fitScore(self, self.fleetVerified, self.recommended), takes);
           if (better) {
             better.statics++; // it claims this one on its own heartbeat
             continue;
@@ -972,7 +973,7 @@ async function assign(
       const spec = specOf(q);
       const takes = (r: Rival) =>
         r.caps.includes("container") && !!r.fleetId && !refusedBy(q, r.address) && canTake(q, r) && (!q.parent_id || (r.relayed && !r.parents.has(q.parent_id))) && fits(q, r);
-      const better = betterRival(rivals, node, fitScore(state, onRecommended(agentVersion), spec.cpu, spec.memMb), takes, spec.cpu, spec.memMb);
+      const better = betterRival(rivals, node, fitScore(state, fleetVerified, onRecommended(agentVersion), spec.cpu, spec.memMb), takes, spec.cpu, spec.memMb);
       if (better) {
         // It claims this one on its own heartbeat: count it there, so the next queued row is not promised the same room.
         addUsage(better, q, 1);
