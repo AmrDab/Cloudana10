@@ -65,8 +65,11 @@ import { readCapped } from "../lib/read-capped.js";
 const HOSTING_PROBES_AT_ONCE = 2;
 import type { NodeManifest } from "./nodes.service.js";
 
-/** Live deployments per node, per kind. */
-export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 5 };
+/**
+ * Live deployments per node, per kind. Containers are placed by cpu, memory and disk (fits); 50 is only a guard on the
+ * node's own bookkeeping (probes, relay routes), far above what the resources of a typical server allow.
+ */
+export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 50 };
 const PROBE_TIMEOUT_MS = 3000;
 /** Probes through the relay cross one more hop (Worker → Durable Object → node socket). */
 const RELAY_PROBE_TIMEOUT_MS = 5000;
@@ -77,6 +80,8 @@ const INCONCLUSIVE_MAX = 3;
 const MAX_HOURS_PER_BEAT = 24;
 /** RAM kept back for the host when fitting containers onto a node. */
 const HOST_RESERVE_MB = 1024;
+/** Disk kept back for the host (images, logs, the agent): 10 % of the node's disk, at least 20 GB. */
+const diskReserveMb = (diskGB: number) => Math.max(20 * 1024, diskGB * 1024 * 0.1);
 
 export interface NodeInstruction {
   id: string;
@@ -407,13 +412,16 @@ interface NodeState {
   /** Millicores / MB the node has for tenants (manifest minus a host reserve). */
   cpuCapacity: number;
   memCapacityMb: number;
+  /** MB of disk for tenants' storage and volumes; Infinity when the agent does not report its disk (before 1.18.0). */
+  diskCapacityMb: number;
   containers: number;
   gpusUsed: number;
   cpuUsed: number;
   memUsedMb: number;
+  diskUsedMb: number;
 }
 
-type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus">;
+type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus" | "diskGB">;
 
 function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined): NodeState {
   return {
@@ -421,11 +429,37 @@ function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined)
     gpus: (hw?.gpus ?? []) as Gpu[],
     cpuCapacity: Math.max(0, (hw?.cpuThreads ?? 0) * 1000),
     memCapacityMb: Math.max(0, (hw?.ramGB ?? 0) * 1024 - HOST_RESERVE_MB),
+    diskCapacityMb: hw?.diskGB ? Math.max(0, hw.diskGB * 1024 - diskReserveMb(hw.diskGB)) : Infinity,
     containers: 0,
     gpusUsed: 0,
     cpuUsed: 0,
     memUsedMb: 0,
+    diskUsedMb: 0,
   };
+}
+
+/** Disk a deployment holds on its node: its writable layer cap plus its volume. */
+const diskMbOf = (spec: Partial<ContainerSpec & WorkstationSpec>) => (spec.storageMb ?? 0) + (spec.volume?.sizeGb ?? 0) * 1024;
+
+/**
+ * MB of disk per node held by ended workstations whose volume the node still keeps (volumeKeptUntil): no longer live,
+ * but their volume can be started again there, so it stays counted. All nodes, or only `node`.
+ */
+async function keptVolumeMb(now: number, node?: string): Promise<Map<string, number>> {
+  const rows = await getD1()
+    .prepare(
+      "SELECT workstation, status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
+        "WHERE kind = 'container' AND workstation = 1 AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
+        (node ? "AND node = ?" : ""),
+    )
+    .bind(...(node ? [now - 31 * 86_400_000, node] : [now - 31 * 86_400_000]))
+    .all<Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
+  const out = new Map<string, number>();
+  for (const r of rows.results ?? []) {
+    if (volumeKeptUntil(r, now) === null) continue;
+    out.set(r.node!, (out.get(r.node!) ?? 0) + (specOf(r).volume?.sizeGb ?? 0) * 1024);
+  }
+  return out;
 }
 
 const specOf = (r: Pick<DeploymentRow, "spec_json">) => JSON.parse(r.spec_json) as ContainerSpec & Partial<WorkstationSpec>;
@@ -434,12 +468,13 @@ const gpusHeld = (r: Pick<DeploymentRow, "workstation" | "spec_json">) => gpuReq
 
 /**
  * docs/WORKSTATIONS.md §3 + spec: container capability, gpu capability if GPUs are asked for, free matching
- * GPUs, ≤ 5 per node, and the spec's cpu/memMb must fit what the node has left.
+ * GPUs, under NODE_CAPACITY.container, and the spec's cpu, memory and disk (storage + volume) fit what the node has left.
  */
 function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState): boolean {
   if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= NODE_CAPACITY.container) return false;
   const spec = specOf(q);
   if (n.cpuUsed + (spec.cpu ?? 0) > n.cpuCapacity || n.memUsedMb + (spec.memMb ?? 0) > n.memCapacityMb) return false;
+  if (n.diskUsedMb + diskMbOf(spec) > n.diskCapacityMb) return false;
   return gpusFit(n.gpus, n.gpusUsed, gpuRequest(q));
 }
 
@@ -460,6 +495,7 @@ function addUsage(n: NodeState, r: Pick<DeploymentRow, "workstation" | "spec_jso
   n.gpusUsed += sign * gpusHeld(r);
   n.cpuUsed += sign * (spec.cpu ?? 0);
   n.memUsedMb += sign * (spec.memMb ?? 0);
+  n.diskUsedMb += sign * diskMbOf(spec);
 }
 
 /**
@@ -713,6 +749,7 @@ async function assign(
     .all<Pick<DeploymentRow, "workstation" | "spec_json">>();
   const state = nodeState(capabilities, hw);
   for (const r of live.results ?? []) addUsage(state, r, 1);
+  state.diskUsedMb += (await keptVolumeMb(now, node)).get(node) ?? 0;
   if (state.containers >= NODE_CAPACITY.container) return;
   // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
   // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
@@ -818,6 +855,10 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
     if (!s) continue;
     addUsage(s, r, 1);
     if (r.workstation && (JSON.parse(r.spec_json) as WorkstationSpec).tier === "interruptible") s.victims.push(r);
+  }
+  for (const [node, mb] of await keptVolumeMb(now)) {
+    const s = states.get(node);
+    if (s) s.diskUsedMb += mb;
   }
   let preempted = 0;
   for (const q of queued.results) {

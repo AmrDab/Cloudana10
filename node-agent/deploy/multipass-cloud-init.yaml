@@ -53,7 +53,7 @@ write_files:
       #   good     10 minutes after a start, if the agent still runs: record its tag as the last one that worked.
       set -uo pipefail
       IMAGE=ghcr.io/amrdab/cloudana-node-agent
-      DEFAULT=1.17.1
+      DEFAULT=1.18.0
       WANT_FILE=/etc/cloudana/agent-tag
       GOOD_FILE=/etc/cloudana/agent-tag.good
       TRIES_FILE=/var/lib/cloudana/agent-tag.tries

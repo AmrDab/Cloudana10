@@ -69,6 +69,7 @@ const AnnounceSchema = z.object({
     ramGB: z.number().min(0).max(1e5),
     gpus: z.array(z.object({ name: z.string().max(128), vramGB: z.number().min(0).max(1e4) })).max(64),
     os: z.string().max(128),
+    diskGB: z.number().min(0).max(1e7).optional(),
   }),
   benchmarkMmacPerSec: z.number().min(0).max(1e9),
   /** Work types and capabilities: "matmul", plus "hosting" (static sites) / "container" (Docker present) / "gpu" (Docker + nvidia-smi) / "any-image" (uncurated images) / "relay" (serves through the relay socket) / "relay-streams" (SSH and WebSockets through it) / "sandbox" (non-GPU containers under gVisor) / "egress-v2" (outbound mail ports blocked). */
@@ -434,6 +435,7 @@ const MyNodeSchema = z.object({
       ramGB: z.number(),
       gpus: z.array(z.object({ name: z.string(), vramGB: z.number() })),
       os: z.string(),
+      diskGB: z.number().optional(),
       benchmarkMmacPerSec: z.number().optional(),
     })
     .nullable(),
