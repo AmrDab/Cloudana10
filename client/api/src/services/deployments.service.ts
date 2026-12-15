@@ -102,6 +102,8 @@ export interface DeploymentRow {
    * that node restarted): no re-queue moves it elsewhere; if it cannot start there it goes back to stopped.
    */
   volume_node: string | null;
+  /** Stopped with its volume kept: storage billed up to here (null: from stopped_at). */
+  volume_billed_at?: number | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;

@@ -57,7 +57,7 @@ home volume of 10–100 GB. Worked out with the default rates, 730 hours a month
 | L: 4 vCPU, 8 GB | 0.028 + 0.016 + 0.0005 = $0.0445 | + $0.002 | **$0.0465** | $33.95 | 0.465 |
 
 Each further 10 GB of volume adds $0.001/h ($0.73 a month): an L with the 100 GB maximum is $0.0545/h ($39.79 a month).
-A stopped machine's volume is billed at the volume rate while it is kept (`keepDays`). During the beta machines are paid
+A stopped deployment's volume (machines, workstations, containers) is billed at the volume rate, per full hour, while it is kept (`keepDays`), and its node's provider earns it. Without credits the hour is not charged and the volume still stays until its keep period ends. During the beta machines are paid
 from the balance, which free test credits fill (10 CLD per claim: about 74 hours of an S).
 
 ## December 2026 revision (proposed 2026-12-11)

@@ -11,7 +11,9 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
-import { creditUcld } from "../src/services/balance.service.js";
+import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
+import { usdToUcld } from "../src/services/deployment-spec.js";
+import { getEnv } from "../src/config/env.js";
 import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 
 let app: ReturnType<typeof buildApp>;
@@ -141,5 +143,49 @@ describe("volumes on plain containers", () => {
     });
     if (ep.status === 201) expect(JSON.parse((await row((await ep.json()).id))!.spec_json).volume).toBeUndefined();
     else expect(ep.status).toBe(400);
+  });
+
+  it("bills a kept volume per hour while stopped, pays the node, never past the keep period, and never deletes it for want of credits", async () => {
+    await clear();
+    const n = await node(VOLUME_AGENT);
+    const id = (await (await authed("POST", "/v1/deployments", { name: "v", kind: "container", spec: SPEC })).json()).id as string;
+    await beat(n);
+    await report(n, id, { status: "running", endpoint: "http://127.0.0.1:42001" });
+    await authed("DELETE", `/v1/deployments/${id}`);
+    await beat(n);
+    await report(n, id, { status: "stopped" });
+    const fee = usdToUcld(10 * getEnv().PRICE_VOLUME_USD_PER_GB_HOUR);
+    const bills = async () => (await getD1().prepare("SELECT COUNT(*) c, COALESCE(SUM(fee_ucld),0) s FROM deployment_bills WHERE deployment_id = ?").bind(id).first<{ c: number; s: number }>())!;
+    const before = await bills();
+
+    // Stopped 3 h 10 min ago: three hours of storage.
+    const stoppedAt = Date.now() - 3 * 3_600_000 - 600_000;
+    await getD1().prepare("UPDATE deployments SET stopped_at = ?, stop_acked_at = ? WHERE id = ?").bind(stoppedAt, stoppedAt, id).run();
+    const bal = (await getBalanceUcld(owner.addr)).balanceUcld;
+    await beat(n);
+    expect((await bills()).c - before.c).toBe(3);
+    expect((await bills()).s - before.s).toBe(3 * fee);
+    expect(bal - (await getBalanceUcld(owner.addr)).balanceUcld).toBe(3 * fee);
+    await beat(n); // nothing more is due within the hour
+    expect((await bills()).c - before.c).toBe(3);
+
+    // Past the keep period (7 days): billed up to its end only.
+    const old = Date.now() - 10 * 86_400_000;
+    await getD1().prepare("UPDATE deployments SET stopped_at = ?, stop_acked_at = ?, volume_billed_at = ? WHERE id = ?").bind(old, old, old + 7 * 86_400_000 - 2 * 3_600_000, id).run();
+    await beat(n);
+    expect((await bills()).c - before.c).toBe(5);
+    await beat(n);
+    expect((await bills()).c - before.c).toBe(5);
+
+    // Out of credits: not charged, a warning, and the volume stays (no purge).
+    const poor = Date.now() - 2 * 3_600_000 - 60_000;
+    await getD1().prepare("UPDATE deployments SET stopped_at = ?, stop_acked_at = ?, volume_billed_at = NULL WHERE id = ?").bind(poor, poor, id).run();
+    await getD1().prepare("UPDATE balances SET balance_ucld = 0 WHERE address = ?").bind(owner.addr).run();
+    expect((await getBalanceUcld(owner.addr)).balanceUcld).toBe(0);
+    await beat(n);
+    expect((await bills()).c - before.c).toBe(5);
+    expect(await row(id)).toMatchObject({ purge_pending: 0, status: "stopped" });
+    const events = (await getD1().prepare("SELECT message FROM deployment_events WHERE deployment_id = ?").bind(id).all<{ message: string }>()).results!;
+    expect(events.some((e) => /not charged \(out of credits\)/.test(e.message))).toBe(true);
   });
 });

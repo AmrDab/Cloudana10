@@ -54,7 +54,7 @@ export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
 import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
-import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -1246,6 +1246,52 @@ async function bill(node: string, now: number): Promise<void> {
   }
 }
 
+/**
+ * Rows whose kept volume has a full hour of storage left to bill inside its keep period: ended, stop confirmed, not
+ * purged, and billed-to (volume_billed_at, never before the latest stop) + 1 h ≤ stopped_at + volume.keepDays (the same keep period volumeKeptUntil() gives).
+ */
+const KEPT_VOLUME_SQL =
+  "status IN ('stopped','failed') AND stop_acked_at IS NOT NULL AND purge_pending = 0 AND stopped_at IS NOT NULL " +
+  "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) + 3600000 <= stopped_at + COALESCE(json_extract(spec_json, '$.volume.keepDays'), 0) * 86400000";
+
+/**
+ * N4b. Kept volumes are billed while stopped (owner decision 2026-12-14): volume.sizeGb × PRICE_VOLUME per full hour from
+ * the stop until the keep period ends (or a purge or a new start ends it first). Each hour is claimed on the row
+ * first (volume_billed_at), then held and charged like any hour, so the node's provider earns it. An owner out of
+ * credits is not billed and the volume is not cut short: it stays until its keep period ends, with a warning.
+ */
+async function billKeptVolumes(node: string, now: number): Promise<void> {
+  const db = getD1();
+  const rows = await db
+    .prepare(`SELECT * FROM deployments WHERE node = ? AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?`)
+    .bind(node, now - HOUR_MS)
+    .all<DeploymentRow>();
+  for (const row of rows.results ?? []) {
+    const until = row.stopped_at! + (specOf(row).volume?.keepDays ?? 0) * 86_400_000;
+    const fee = usdToUcld((specOf(row).volume?.sizeGb ?? 0) * getEnv().PRICE_VOLUME_USD_PER_GB_HOUR);
+    let from = Math.max(row.volume_billed_at ?? 0, row.stopped_at!); // billed-to before the latest stop (a run since) does not count
+    for (let h = 0; h < MAX_HOURS_PER_BEAT && from + HOUR_MS <= Math.min(now, until); h++) {
+      const next = from + HOUR_MS;
+      const claimed = await db
+        .prepare(
+          "UPDATE deployments SET volume_billed_at = ? WHERE id = ? AND status IN ('stopped','failed') AND purge_pending = 0 AND stop_acked_at IS NOT NULL " +
+            "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) = ?",
+        )
+        .bind(next, row.id, from)
+        .run();
+      if ((claimed.meta?.changes ?? 0) === 0) break; // started again, purged or billed by a concurrent beat
+      from = next;
+      if (fee <= 0) continue;
+      const paid = (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
+      if (!paid) {
+        await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (out of credits); it stays until ${new Date(until).toISOString()}`, now);
+        break;
+      }
+      await addEvent(row.id, "info", `billed ${fee} µCLD for one hour of kept volume (${specOf(row).volume?.sizeGb} GB)`, now);
+    }
+  }
+}
+
 /** N5. */
 async function instructions(node: string): Promise<NodeInstruction[]> {
   const db = getD1();
@@ -1327,6 +1373,8 @@ export interface NodeActivity {
   stale: number;
   /** Unexpired matmul assignments for this node (jobs.service getActiveAssignment would return one). */
   assignedJobs: number;
+  /** Stopped rows whose kept volume owes a full hour of storage. */
+  keptDue?: number;
 }
 
 export async function nodeActivity(node: string, now = Date.now()): Promise<NodeActivity> {
@@ -1342,11 +1390,12 @@ export async function nodeActivity(node: string, now = Date.now()): Promise<Node
         (SELECT COUNT(*) FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0) AS queuedContainer,
         (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND (status = 'assigned' OR (status IN ('stopped','failed') AND stop_acked_at IS NULL))) AS owed,
         (SELECT COUNT(*) FROM deployment_stale_nodes WHERE node = ?1) AS stale,
-        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs`,
+        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs,
+        (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?2) AS keptDue`,
     )
     .bind(node, now - HOUR_MS, now - env.DEPLOY_PROBE_SECONDS * 1000, now)
     .first<NodeActivity>();
-  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0 };
+  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0, keptDue: 0 };
 }
 
 /**
@@ -1381,6 +1430,7 @@ export async function runDeploymentDuties(
     ["assign", couldAssign, () => assign(node, caps, hw, row.fleet_id ?? null, now, relayed, !!row.public_host, row.agent_version ?? null)],
     ["probe", act.probeDue > 0, () => probe(node, now)],
     ["bill", act.billable > 0, () => bill(node, now)],
+    ["bill-volumes", (act.keptDue ?? 0) > 0, () => billKeptVolumes(node, now)],
   ];
   // Any step that ran may have changed what is owed (assign claims a start; auto-stop, a failed probe or an empty
   // balance owe a stop): then the instructions are read regardless of the snapshot taken before.
