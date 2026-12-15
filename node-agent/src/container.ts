@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import net from "node:net";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_VOLUME_DIR } from "./volumes.ts";
@@ -324,6 +325,29 @@ export function dockerLogs(id: string, tail = 100, maxChars = LOGS_MAX_CHARS): P
   });
 }
 
+/**
+ * Something answers on 127.0.0.1:`port`: a TCP connection opens and the peer does not close it within `holdMs` (or it
+ * sends data first). Docker's userland proxy accepts on a published port before the app listens, then drops the
+ * connection when the container refuses it; that counts as not answering.
+ */
+export function portAnswers(port: number, holdMs = 300, deadlineMs = 2000): Promise<boolean> {
+  return new Promise((resolve) => {
+    let held: NodeJS.Timeout | undefined;
+    const done = (ok: boolean) => {
+      clearTimeout(held);
+      clearTimeout(deadline);
+      sock.destroy();
+      resolve(ok);
+    };
+    const sock = net.connect({ host: "127.0.0.1", port });
+    const deadline = setTimeout(() => done(false), deadlineMs);
+    sock.once("connect", () => (held = setTimeout(() => done(true), holdMs)));
+    sock.once("data", () => done(true));
+    sock.once("error", () => done(false));
+    sock.once("close", () => done(false));
+  });
+}
+
 /** The Docker operations DeploymentManager uses — injectable so selftests run without Docker. */
 export const realDocker = {
   run: dockerRun,
@@ -334,6 +358,13 @@ export const realDocker = {
   gpuDevices: dockerGpuDevices,
   logs: dockerLogs,
   imageVolumes: dockerImageVolumes,
+  portAnswers,
 };
-/** imageVolumes is optional so selftest fakes without it start containers with no shadowed paths. */
-export type DockerOps = Omit<typeof realDocker, "imageVolumes"> & { imageVolumes?: (image: string) => Promise<string[]> };
+/**
+ * imageVolumes is optional so selftest fakes without it start containers with no shadowed paths; portAnswers so they
+ * report running without waiting for a port.
+ */
+export type DockerOps = Omit<typeof realDocker, "imageVolumes" | "portAnswers"> & {
+  imageVolumes?: (image: string) => Promise<string[]>;
+  portAnswers?: (port: number) => Promise<boolean>;
+};

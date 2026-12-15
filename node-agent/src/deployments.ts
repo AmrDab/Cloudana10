@@ -128,6 +128,8 @@ export interface ManagerOptions {
   probe?: (url: string) => Promise<boolean>;
   /** Between health polls (default 3 s; selftests shorten it). */
   healthPollMs?: number;
+  /** A container without a health path reports running once its first port answers, or after this long (default 60 s). */
+  portWaitMs?: number;
   report: Reporter;
   log: (msg: string) => void;
 }
@@ -510,6 +512,7 @@ export class DeploymentManager {
     await this.dk.run(args);
     if (gpus.length) this.o.log(`deployment ${id}: GPU device(s) ${gpus.join(",")}`);
     if (spec.health) await this.waitHealthy(id, hostPorts[0], spec.health);
+    else if (hostPorts.length) await this.waitPort(id, hostPorts[0]);
     return { ports: hostPorts, ...(gpus.length && { gpus }), ...(spec.volume && { keepDays: keepDaysOf(spec) }) };
   }
 
@@ -529,6 +532,25 @@ export class DeploymentManager {
       if (!(await this.dk.running(id))) throw new StartError("container exited before it became healthy", await this.dk.logs(id));
       if (Date.now() >= deadline) throw new StartError(`not healthy after ${grace} s (GET ${path} never answered 2xx)`, await this.dk.logs(id));
       await new Promise((r) => setTimeout(r, this.o.healthPollMs ?? 3000));
+    }
+  }
+
+  /**
+   * A container without a health path: `running` waits (bounded) until its first port answers on 127.0.0.1, so the URL
+   * serves when the owner is told it runs. On timeout it reports running anyway, as before, and logs it.
+   */
+  private async waitPort(id: string, port: number): Promise<void> {
+    if (!this.dk.portAnswers) return;
+    const waitMs = this.o.portWaitMs ?? 60_000;
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      if (this.cancel.has(id)) throw new StopRequested();
+      if (await this.dk.portAnswers(port)) return;
+      if (Date.now() >= deadline) {
+        this.o.log(`deployment ${id}: port ${port} did not answer within ${Math.round(waitMs / 1000)} s; reporting running anyway`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 500));
     }
   }
 
