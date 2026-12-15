@@ -34,6 +34,8 @@ import {
   COMMUNITY_CAPABILITIES,
   CONTAINER_VOLUMES_CAPABILITY,
   ENCRYPTED_VOLUMES_CAPABILITY,
+  NAMED_PORTS_CAPABILITY,
+  portNames,
   type ApiKind,
   type ContainerSpec,
   type DeploymentKind,
@@ -335,6 +337,7 @@ export function toDeployment(
     ...(detail && r.last_logs && { logs: r.last_logs }),
     ...(r.workstation ? workstationView(r, spec as WorkstationSpec, nodeGpus, now, detail) : {}),
     ...(!r.workstation && (spec as ContainerSpec).volume && { resumableUntil: volumeKeptUntil(r, now) }),
+    ...(r.kind === "container" && portNames(spec).length && { portUrls: Object.fromEntries(portNames(spec).map((n) => [n, `https://${r.id}--${n}.${sitesDomain()}`])) }),
   };
 }
 
@@ -499,6 +502,7 @@ function neededCapability(kind: ApiKind, spec: unknown): string {
   if ((c.gpu?.count ?? 0) > 0) return "gpu";
   if (c.volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
   if (c.volume && kind === "container") return CONTAINER_VOLUMES_CAPABILITY;
+  if (portNames(c).length) return NAMED_PORTS_CAPABILITY;
   return "container";
 }
 
@@ -962,6 +966,7 @@ export async function publicRoute(id: string): Promise<PublicRoute | null> {
     targets: running && row.node ? [{ node: row.node, dep: row.id }] : [],
     endpoint: running && !row.relayed ? row.endpoint : null,
     ...(running && row.relayed && row.node && (await nodeStreams(row.node)) && { streams: true }),
+    ...(row.kind === "container" && portNames(JSON.parse(row.spec_json)).length && { ports: portNames(JSON.parse(row.spec_json)) }),
   };
 }
 

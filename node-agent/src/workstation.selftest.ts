@@ -71,13 +71,13 @@ async function main() {
   check(diskOf(["/missing"], fakeFs).diskGB === undefined, "diskOf: unreadable → not reported");
   check((diskOf(["/"]).diskGB ?? 0) > 0, "diskOf: the real root filesystem has a size");
   check(workTypes(false, []).join() === "matmul,int8-mlp,int8-model,hosting", "no docker, no gpu");
-  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
+  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
   check(workTypes(false, gpus).join() === "matmul,int8-mlp,int8-model,hosting", "gpu without docker is not advertised");
-  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,egress-v2", "docker + gpu");
-  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,any-image,egress-v2", "any-image opt-in");
+  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,egress-v2", "docker + gpu");
+  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,any-image,egress-v2", "any-image opt-in");
   check(workTypes(false, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting", "any-image needs containers");
-  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,egress-v2,sandbox", "runsc registered → sandbox");
-  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
+  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,egress-v2,sandbox", "runsc registered → sandbox");
+  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
   check(workTypes(false, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting", "sandbox and egress-v2 need containers");
 
   // Token
@@ -331,6 +331,15 @@ async function main() {
   throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/" }), /invalid volume mount/, "volume at / refused");
   throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/v/../etc" }), /invalid volume mount/, "volume source with .. refused");
   check(after(dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/var/lib/cloudana/volumes/x/data" }), "--mount") === "type=bind,source=/var/lib/cloudana/volumes/x/data,target=/data", "encrypted volume bind-mounted");
+  // Named ports (1.20.0): `<id>--<name>` reaches the port so named, only when relayed; WebSockets only on class web.
+  const np = { image: "nginx:1", ports: [{ container: 8080 }, { container: 8081, name: "phone" }], cpu: 500, memMb: 512, storageMb: 1024 };
+  await vm.handle({ id: "np1", action: "start", kind: "container", spec: np, imageAllowed: true, relayed: true });
+  const npHost = vruns.get("np1")!.filter((a) => /^127\.0\.0\.1:\d+:808[01]$/.test(a)).map((a) => Number(a.split(":")[1]));
+  check(vm.localTarget("np1")?.port === npHost[0] && vm.localTarget("np1--phone")?.port === npHost[1], "default and named port map to their host ports");
+  check(vm.localTarget("np1--nope") === null && vm.localTarget("zz--phone") === null, "unknown name or deployment: not served");
+  check(vm.streamPort("np1--phone", "web") === npHost[1] && vm.streamPort("np1--phone", "ssh") === "refused", "named port takes web streams only");
+  await vm.handle({ id: "np2", action: "start", kind: "container", spec: np, imageAllowed: true, relayed: false });
+  check(vm.localTarget("np2--phone") === null, "named ports only through the relay");
   const slashed = dockerRunArgs("x", pg, {}, [42001], false, [], false, ["/var/lib/postgresql/data"], { target: "/var/lib/postgresql/data/" });
   check(after(slashed, "-v") === "cld-x:/var/lib/postgresql/data" && !slashed.some((a) => a.includes("destination=/var/lib/postgresql/data")), "trailing-slash workdir: one mount, image VOLUME not shadowed");
   rmSync(vDir, { recursive: true, force: true });

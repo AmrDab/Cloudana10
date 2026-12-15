@@ -20,7 +20,7 @@ import { fleetForToken } from "../../services/fleets.service.js";
 import { getActiveAssignment } from "../../services/jobs.service.js";
 import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
-import { CONTAINER_VOLUMES_CAPABILITY, endpointAllowed } from "../../services/deployment-spec.js";
+import { CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
 import { AUTO_UPDATE_CAPABILITY, agentUpdateFor, agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
@@ -43,7 +43,8 @@ const TAGS = ["Nodes"];
 /** "encrypted-volumes" (LUKS workstation volumes, agents ≥ 1.12.0): machines need it (docs/WORKSTATIONS.md §11). */
 /** "egress-log" (agents ≥ 1.15.0): tenant connection metadata kept on the node, answered to egress queries (docs/ABUSE.md). */
 /** "container-volumes" (agents ≥ 1.19.0): plain containers mount spec.volume (hosting foundations A2). */
-const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY, CONTAINER_VOLUMES_CAPABILITY];
+/** "named-ports" (agents ≥ 1.20.0): relayed requests for <id>--<name> reach the container port named so (A4). */
+const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY, CONTAINER_VOLUMES_CAPABILITY, NAMED_PORTS_CAPABILITY];
 const NODE_SIGNED =
   "Node-signed: X-Node, X-Node-Timestamp (ms, ±60 s), X-Nonce (16 bytes hex, single use within 120 s), " +
   "X-Node-Signature = personal_sign(\"<METHOD> <path> <timestamp> <sha256(body) hex> <nonce>\").";

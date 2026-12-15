@@ -7,7 +7,7 @@ export type ContainerSpec = {
   image: string;
   command?: string[];
   env?: Record<string, string>;
-  ports: { container: number; protocol?: "tcp" }[];
+  ports: { container: number; protocol?: "tcp"; name?: string }[];
   cpu: number; // millicores
   memMb: number;
   storageMb: number;
