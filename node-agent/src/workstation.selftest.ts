@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { diskOf, parseNvidiaSmi } from "./hardware.ts";
-import { parseDeviceRequests, type DockerOps } from "./container.ts";
+import { dockerRunArgs, parseDeviceRequests, type DockerOps } from "./container.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { DeploymentManager, httpOk, type StatusBody } from "./deployments.ts";
@@ -71,13 +71,13 @@ async function main() {
   check(diskOf(["/missing"], fakeFs).diskGB === undefined, "diskOf: unreadable → not reported");
   check((diskOf(["/"]).diskGB ?? 0) > 0, "diskOf: the real root filesystem has a size");
   check(workTypes(false, []).join() === "matmul,int8-mlp,int8-model,hosting", "no docker, no gpu");
-  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
+  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
   check(workTypes(false, gpus).join() === "matmul,int8-mlp,int8-model,hosting", "gpu without docker is not advertised");
-  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,egress-v2", "docker + gpu");
-  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,any-image,egress-v2", "any-image opt-in");
+  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,egress-v2", "docker + gpu");
+  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,any-image,egress-v2", "any-image opt-in");
   check(workTypes(false, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting", "any-image needs containers");
-  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,egress-v2,sandbox", "runsc registered → sandbox");
-  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
+  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,egress-v2,sandbox", "runsc registered → sandbox");
+  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
   check(workTypes(false, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting", "sandbox and egress-v2 need containers");
 
   // Token
@@ -294,6 +294,45 @@ async function main() {
   // A GPU replica refused by a node whose GPU is taken: "not enough free GPUs" (the API re-queues it).
   await e3.handle({ id: "ep4", action: "start", kind: "container", spec: { ...replica, gpu: { count: 2 } }, imageAllowed: false, relayed: true });
   check(reports.at(-1)?.status === "failed" && reports.at(-1)?.message === "not enough free GPUs", "GPU shortage is reported as such");
+  // Volumes on plain containers (1.19.0): mounted at workdir, kept keepDays after a stop, reused on the next start,
+  // erased by a purge; an image VOLUME under the mount point is left to the volume, not shadowed by a tmpfs.
+  const vDir = mkdtempSync(path.join(os.tmpdir(), "cld-cv-"));
+  const vols = new Set<string>();
+  const vruns = new Map<string, string[]>();
+  const vfake: DockerOps = {
+    ...fake,
+    run: async (args) => (vruns.set(args[args.indexOf("--name") + 1].slice(4), args), "cid"),
+    remove: async () => {},
+    volumeEnsure: async (id) => (vols.has(id) ? "reused" : (vols.add(id), "created")),
+    volumeRemove: async (id) => (vols.delete(id), true),
+    imageVolumes: async () => ["/var/lib/postgresql/data", "/cache"],
+  };
+  const vm = new DeploymentManager({ ...gopts, gpuCount: 0, dataDir: vDir, docker: vfake, report: async (_i, b) => (reports.push(b), true) });
+  const pg = { image: "postgres:16", ports: [{ container: 5432 }], cpu: 500, memMb: 512, storageMb: 1024, volume: { sizeGb: 5, keepDays: 3 }, workdir: "/var/lib/postgresql" };
+  await vm.handle({ id: "cv1", action: "start", kind: "container", spec: pg, imageAllowed: true });
+  const va = vruns.get("cv1")!;
+  check(reports.at(-1)?.status === "running" && vols.has("cv1"), "container volume created and started");
+  check(after(va, "-v") === "cld-cv1:/var/lib/postgresql", "volume mounted at workdir");
+  check(!va.some((a) => a.includes("destination=/var/lib/postgresql/data")) && va.some((a) => a.includes("destination=/cache,")), "image VOLUME under workdir not shadowed; others still are");
+  await vm.handle({ id: "cv1", action: "stop", kind: "container", spec: pg });
+  const kv = vm.keptVolumes().find((v) => v.id === "cv1");
+  check(vols.has("cv1") && !!kv && Math.abs(kv.keepUntil - (Date.now() + 3 * 86_400_000)) < 60_000, "stop keeps the container's volume keepDays");
+  await vm.handle({ id: "cv1", action: "start", kind: "container", spec: pg, imageAllowed: true });
+  check(reports.at(-1)?.status === "running" && !vm.keptVolumes().some((v) => v.id === "cv1"), "start again reuses the kept volume");
+  await vm.handle({ id: "cv1", action: "purge", kind: "container", spec: null });
+  check(!vols.has("cv1"), "purge erases the container's volume");
+  // No volume: nothing created, nothing kept.
+  await vm.handle({ id: "cv2", action: "start", kind: "container", spec: { ...pg, volume: undefined, workdir: undefined }, imageAllowed: true });
+  await vm.handle({ id: "cv2", action: "stop", kind: "container", spec: null });
+  check(!vols.has("cv2") && !vm.keptVolumes().some((v) => v.id === "cv2") && !vruns.get("cv2")!.includes("-v"), "container without a volume: none made or kept");
+  // An encrypted volume on a node without encrypted volumes is unservable here, never run on a plain one.
+  await vm.handle({ id: "cv3", action: "start", kind: "container", spec: { ...pg, volume: { sizeGb: 5, keepDays: 3, encrypted: true } }, imageAllowed: true });
+  check(reports.at(-1)?.status === "failed" && /no encrypted volumes/.test(reports.at(-1)?.message ?? "") && !vruns.has("cv3"), "encrypted volume refused without LUKS support");
+  throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/" }), /invalid volume mount/, "volume at / refused");
+  throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/v/../etc" }), /invalid volume mount/, "volume source with .. refused");
+  check(after(dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/var/lib/cloudana/volumes/x/data" }), "--mount") === "type=bind,source=/var/lib/cloudana/volumes/x/data,target=/data", "encrypted volume bind-mounted");
+  rmSync(vDir, { recursive: true, force: true });
+
   delete process.env.CLOUDANA_ANY_IMAGE;
   rmSync(epDir, { recursive: true, force: true });
 

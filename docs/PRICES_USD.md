@@ -22,7 +22,7 @@ Every price is what the user pays per hour; the provider is minted 86 % of it, t
 | vCPU | $0.00002/h | **$0.007/h** (was $0.010 until the 2026-12 revision) | Fargate $0.0405, Fargate Spot $0.0124 |
 | RAM | $0.00001/GB-h | **$0.002/GB-h** (was $0.0012) | Fargate $0.0044 |
 | Container disk | $0.000002/GB-h | **$0.00005/GB-h** (≈ $0.04/GB-month; was $0.0001) | Fargate $0.000111 |
-| Workstation volume | $0.0000002/GB-h | **$0.0001/GB-h** | EBS gp3 ≈ $0.00011 |
+| Volume (workstations and containers) | $0.0000002/GB-h | **$0.0001/GB-h** | EBS gp3 ≈ $0.00011 |
 | GPU, standard (under 40 GB) | $0.0002/h | **$0.30/h** | RTX 4090 $0.34–0.50 on demand; 3090 $0.12–0.22 |
 | GPU, large (40–80 GB, A100, L40S, A6000) | $0.0006/h | **$1.20/h** | A100 80 GB $1.39–1.59 |
 | GPU, H100-class (H100, H200, B200, GH200) | $0.0006/h | **$2.00/h** | H100 $1.15–3.49, Akash $2.72, AWS P5 $6.88 |

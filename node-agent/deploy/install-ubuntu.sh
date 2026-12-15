@@ -21,7 +21,7 @@
 #                           own firewall rules and access are left alone.
 set -euo pipefail
 
-AGENT_VERSION="${CLOUDANA_AGENT_VERSION:-1.18.0}"
+AGENT_VERSION="${CLOUDANA_AGENT_VERSION:-1.19.0}"
 MACHINE_IMAGE="ghcr.io/amrdab/cloudana-machine:1.1.0"
 export DEBIAN_FRONTEND=noninteractive
 

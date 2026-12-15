@@ -54,7 +54,7 @@ export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
 import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
-import { COMMUNITY_CAPABILITIES, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -447,18 +447,18 @@ function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined,
 const diskMbOf = (spec: Partial<ContainerSpec & WorkstationSpec>) => (spec.storageMb ?? 0) + (spec.volume?.sizeGb ?? 0) * 1024;
 
 /**
- * MB of disk per node held by ended workstations whose volume the node still keeps (volumeKeptUntil): no longer live,
+ * MB of disk per node held by ended deployments whose volume the node still keeps (volumeKeptUntil): no longer live,
  * but their volume can be started again there, so it stays counted. All nodes, or only `node`.
  */
 async function keptVolumeMb(now: number, node?: string): Promise<Map<string, number>> {
   const rows = await getD1()
     .prepare(
-      "SELECT workstation, status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
-        "WHERE kind = 'container' AND workstation = 1 AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
+      "SELECT status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
+        "WHERE kind = 'container' AND json_extract(spec_json, '$.volume') IS NOT NULL AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
         (node ? "AND node = ?" : ""),
     )
     .bind(...(node ? [now - 31 * 86_400_000, node] : [now - 31 * 86_400_000]))
-    .all<Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
+    .all<Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
   const out = new Map<string, number>();
   for (const r of rows.results ?? []) {
     if (volumeKeptUntil(r, now) === null) continue;
@@ -484,11 +484,12 @@ function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState)
 }
 
 /**
- * The capabilities a node needs for a container row: container, gpu when GPUs are asked for, any-image when the image
+ * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume, gpu when GPUs are asked for, any-image when the image
  * is not curated (the agent refuses it otherwise), and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams).
  */
 const neededCapabilities = (q: Pick<DeploymentRow, "workstation" | "spec_json">) => [
   "container",
+  ...(!q.workstation && specOf(q).volume ? [CONTAINER_VOLUMES_CAPABILITY] : []),
   ...((gpuRequest(q)?.count ?? 0) > 0 ? ["gpu"] : []),
   ...(imageAllowed(String(specOf(q).image ?? "")) ? [] : [ANY_IMAGE_CAPABILITY]),
   ...requiredCapabilities(specOf(q)),
@@ -635,7 +636,7 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 }
 
 /**
- * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped workstation (or a failed one whose volume is still kept) starts
+ * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped deployment with a volume (or a failed one whose volume is still kept) starts
  * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
  * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
  * sends `start` with the spec and, for an encrypted volume, the sealed key stored for (id, node): the same key, so the
@@ -651,7 +652,7 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 export async function startAgain(owner: string, id: string, secrets?: { sealedEnv: string; node?: string }, now = Date.now()): Promise<StartResult> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
+  if (!specOf(row).volume) return { ok: false, code: "validation_failed", message: "only a deployment with a volume can be started again (its volume is kept on its node)" };
   const suspension = await accountSuspension(row.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
   if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
@@ -1612,7 +1613,7 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
   }
   const message = report.message ?? "";
   if (report.logs) await db.prepare("UPDATE deployments SET last_logs = ? WHERE id = ?").bind(report.logs, id).run();
-  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && row.workstation && (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.encrypted) {
+  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && specOf(row).volume?.encrypted) {
     return reopenVolume(row, node, now);
   }
   const gpuRefusal = report.status === "failed" && row.kind === "container" && GPU_REFUSAL.test(message);

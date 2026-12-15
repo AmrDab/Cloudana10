@@ -2,13 +2,13 @@
  * Deployment specs and protocol price (docs/V3_CONTRACT.md §3).
  *
  *   StaticSpec    { files: { path, contentBase64 }[] }   index.html required; ≤ 2 MB decoded
- *   ContainerSpec { image, command?, env?, ports[], cpu (millicores), memMb, storageMb, placement?, trust? }   ≤ 32 KB as JSON
- *   WorkstationSpec = ContainerSpec & { gpu?, tier, maxHours, access, volume?, workdir? }   (docs/WORKSTATIONS.md §1)
+ *   ContainerSpec { image, command?, env?, ports[], cpu (millicores), memMb, storageMb, placement?, trust?, volume?, workdir? }   ≤ 32 KB as JSON
+ *   WorkstationSpec = ContainerSpec & { gpu?, tier, maxHours, access }   (docs/WORKSTATIONS.md §1)
  *
  * Price per hour, in US dollars (docs/PRICES_USD.md), converted to µCLD at USD_PER_CLD when the deployment is
  * created: static = PRICE_HOSTING; container = cpu/1000 × CPU + memMb/1024 × MEM + storageMb/1024 × STORAGE
- *   + gpu.count × the GPU price of its tier, at least PRICE_HOSTING.
- * Workstation = (container formula + volume.sizeGb × VOLUME) × (1 − INTERRUPTIBLE_DISCOUNT if interruptible).
+ *   + gpu.count × the GPU price of its tier + volume.sizeGb × VOLUME, at least PRICE_HOSTING.
+ * Workstation = container formula × (1 − INTERRUPTIBLE_DISCOUNT if interruptible).
  */
 import { z } from "@hono/zod-openapi";
 import { getEnv } from "../config/env.js";
@@ -72,6 +72,8 @@ export const MACHINE_USER = "root";
 const MACHINE_LOGINS = ["root", "cloudana"];
 /** Agent capability: workstation volumes encrypted at rest (node-agent/src/volumes.ts). */
 export const ENCRYPTED_VOLUMES_CAPABILITY = "encrypted-volumes";
+/** Agent capability (≥ 1.19.0): plain containers mount spec.volume. Older agents would ignore it and run on no volume. */
+export const CONTAINER_VOLUMES_CAPABILITY = "container-volumes";
 /** Agent capability: non-GPU containers under gVisor. */
 export const SANDBOX_CAPABILITY = "sandbox";
 
@@ -160,10 +162,25 @@ export const ContainerSpecSchema = z.object({
    * verified; community = nodes that advertise the sandbox and egress-v2 capabilities.
    */
   trust: z.enum(TRUST_TIERS).default("verified"),
+  /**
+   * A persistent volume on the node, mounted at workdir (hosting foundations A2): it outlives restarts, is kept keepDays
+   * after a stop (the deployment can be started again there) and is erased by a purge. Containers need an agent that
+   * announces `container-volumes`; workstations have always had it.
+   */
+  volume: z
+    .object({
+      sizeGb: z.number().int().min(1).max(500),
+      keepDays: z.number().int().min(0).max(30),
+      /** LUKS-encrypted on the node with a key sealed to it (docs/WORKSTATIONS.md §11.3); needs `encrypted-volumes`. Always on for machines. */
+      encrypted: z.boolean().optional(),
+    })
+    .optional(),
+  /** Where the volume is mounted. Agent default /workspace. */
+  workdir: z.string().max(200).regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path").optional(),
 });
 
 /** Endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth; no gpu (or count 0) serves from CPU. */
-export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true }).extend({
+export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true, volume: true, workdir: true }).extend({
   port: z.number().int().min(1).max(65535),
   replicas: z.number().int().min(1).max(8).default(1),
   auth: z.enum(["public", "key"]).default("key"),
@@ -194,17 +211,7 @@ const WorkstationFields = z.object({
       })
       .optional(),
   }),
-  volume: z
-    .object({
-      sizeGb: z.number().int().min(1).max(500),
-      keepDays: z.number().int().min(0).max(30),
-      /** LUKS-encrypted on the node with a key sealed to it (docs/WORKSTATIONS.md §11.3); needs `encrypted-volumes`. Always on for machines. */
-      encrypted: z.boolean().optional(),
-    })
-    .optional(),
   // Template run fields for the node agent (§5/§6); copied from the template at create when absent.
-  /** Where the volume is mounted. Agent default /workspace. */
-  workdir: z.string().max(200).regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path").optional(),
   /** Container port sshd listens on. Agent default 22. */
   sshPort: z.number().int().min(1).max(65535).optional(),
   /** Env var the node fills with a random web token (Jupyter, code-server). */
@@ -318,7 +325,7 @@ export function checkSpec(kind: ApiKind, raw: unknown, opts: { templateSecrets?:
     }
     delete (parsed.data as { expectsSecrets?: boolean }).expectsSecrets;
   }
-  // Only workstations have volumes; a machine image anywhere else is just an image (the curated list decides).
+  // A machine image anywhere but a workstation is just an image (the curated list decides).
   if (kind === "workstation") {
     const w = parsed.data as WorkstationSpec;
     if (isMachine(w)) {
@@ -361,12 +368,9 @@ export function priceUsdPerHour(kind: ApiKind, spec: StaticSpec | ContainerSpec 
     (c.cpu / 1000) * env.PRICE_CPU_USD_PER_HOUR +
     (c.memMb / 1024) * env.PRICE_MEM_USD_PER_GB_HOUR +
     (c.storageMb / 1024) * env.PRICE_STORAGE_USD_PER_GB_HOUR +
-    (c.gpu?.count ?? 0) * gpuPriceUsd(requestTier(c.gpu?.class));
-  if (kind === "workstation") {
-    const w = spec as WorkstationSpec;
-    usd += (w.volume?.sizeGb ?? 0) * env.PRICE_VOLUME_USD_PER_GB_HOUR;
-    if (w.tier === "interruptible") usd *= 1 - env.INTERRUPTIBLE_DISCOUNT;
-  }
+    (c.gpu?.count ?? 0) * gpuPriceUsd(requestTier(c.gpu?.class)) +
+    (c.volume?.sizeGb ?? 0) * env.PRICE_VOLUME_USD_PER_GB_HOUR;
+  if (kind === "workstation" && (spec as WorkstationSpec).tier === "interruptible") usd *= 1 - env.INTERRUPTIBLE_DISCOUNT;
   return Math.max(min, usd);
 }
 

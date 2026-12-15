@@ -13,7 +13,9 @@ First user: Notcho's per-user desktop computers, moving off Fly Machines. Every 
 ## Build order (small PRs, each shippable; design notes in the session, file pointers per PR)
 Phase A: any image, persistent, controllable
 - [x] A1 Capacity by cpu/mem/disk (manifest `volumeFreeGB`), replacing the 5-containers-per-node cap
-- [ ] A2 Volumes as a resource: `volumes` table + CRUD, `mounts` on containers, LUKS reuse (`node-agent/src/volumes.ts`), keys per volume with a wrapped copy (KEK) for restore, stopped volumes billed
+- [x] A2 Volumes on any container: `spec.volume` + `workdir` (Docker or LUKS volume, kept keepDays, start again, purge), agent 1.19.0 `container-volumes`. Simpler than a separate `volumes` table: the volume lives and dies with its deployment, and A5's PATCH /config keeps it across image changes
+- [ ] A2b Bill kept volumes while stopped (owner decision 3)
+- [ ] C1 prerequisite: volume key escrow (wrapped copy, owner decision 2) lands with backups
 - [ ] A3 Stop/start for every kind (generalise `startAgain`), `on-failure` restart
 - [ ] A4 Services: several ports per deployment (`<id>--<name>.cloudana.run`, edge port 8443), TCP health checks
 - [ ] A5 Machines-style API: versioned `PATCH /config` (image rollout, resize), `GET /wait`, labels, idempotency keys

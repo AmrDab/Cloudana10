@@ -380,7 +380,7 @@ describe("start again (resume)", () => {
     expect((await authed(bob.jwt, "DELETE", `/v1/deployments/${queued}`)).status).toBe(200);
     await refused(bob.jwt, queued, 409, /never reached a node/);
     const site = await authed(bob.jwt, "POST", "/v1/deployments", { name: "c", kind: "container", spec: { image: "nginx:alpine", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024 } });
-    await refused(bob.jwt, (await site.json()).id, 400, /only a workstation or machine/);
+    await refused(bob.jwt, (await site.json()).id, 400, /only a deployment with a volume/);
   });
 
   it("refuses a node placement would no longer choose: fleet un-verified or revoked, a capability gone, draining", async () => {

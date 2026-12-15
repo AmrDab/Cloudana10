@@ -20,7 +20,7 @@ import { fleetForToken } from "../../services/fleets.service.js";
 import { getActiveAssignment } from "../../services/jobs.service.js";
 import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
-import { endpointAllowed } from "../../services/deployment-spec.js";
+import { CONTAINER_VOLUMES_CAPABILITY, endpointAllowed } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
 import { AUTO_UPDATE_CAPABILITY, agentUpdateFor, agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
@@ -42,7 +42,8 @@ const TAGS = ["Nodes"];
 /** "sandbox" (non-GPU containers under gVisor) and "egress-v2" (mail ports blocked): trust "community" needs both (docs/TRUST_TIERS.md). */
 /** "encrypted-volumes" (LUKS workstation volumes, agents ≥ 1.12.0): machines need it (docs/WORKSTATIONS.md §11). */
 /** "egress-log" (agents ≥ 1.15.0): tenant connection metadata kept on the node, answered to egress queries (docs/ABUSE.md). */
-const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY];
+/** "container-volumes" (agents ≥ 1.19.0): plain containers mount spec.volume (hosting foundations A2). */
+const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY, CONTAINER_VOLUMES_CAPABILITY];
 const NODE_SIGNED =
   "Node-signed: X-Node, X-Node-Timestamp (ms, ±60 s), X-Nonce (16 bytes hex, single use within 120 s), " +
   "X-Node-Signature = personal_sign(\"<METHOD> <path> <timestamp> <sha256(body) hex> <nonce>\").";
@@ -73,7 +74,7 @@ const AnnounceSchema = z.object({
   }),
   benchmarkMmacPerSec: z.number().min(0).max(1e9),
   /** Work types and capabilities: "matmul", plus "hosting" (static sites) / "container" (Docker present) / "gpu" (Docker + nvidia-smi) / "any-image" (uncurated images) / "relay" (serves through the relay socket) / "relay-streams" (SSH and WebSockets through it) / "sandbox" (non-GPU containers under gVisor) / "egress-v2" (outbound mail ports blocked). */
-  workTypes: z.array(z.string().max(64)).min(1).max(16),
+  workTypes: z.array(z.string().max(64)).min(1).max(32),
   /** Uncompressed secp256k1 public key of the node key ("04" + 128 hex, no 0x); sealed secrets are encrypted to it. */
   pubkey: z
     .string()
