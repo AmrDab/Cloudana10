@@ -240,14 +240,14 @@ describe("assignment", () => {
     expect((await heartbeat(await boundNode(["matmul", "container"]))).map((d) => d.id)).toContain(cpu);
   });
 
-  it("keeps the 5-container cap shared with containers", async () => {
+  it("places by the node's room, not a fixed cap of 5: the free GPUs bound it here", async () => {
     const u = await user(1_000_000);
-    const node = await boundNode(GPU_CAPS, [RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090]);
-    for (let i = 0; i < 5; i++) await createId(u.jwt, WS({ gpu: { count: 1 } }));
-    const sixth = await createId(u.jwt, WS({ gpu: { count: 1 } }));
+    const node = await boundNode(GPU_CAPS, [RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090, RTX4090]);
+    for (let i = 0; i < 7; i++) await createId(u.jwt, WS({ gpu: { count: 1 } }));
+    const eighth = await createId(u.jwt, WS({ gpu: { count: 1 } }));
     const hb = await heartbeat(node);
-    expect(hb).toHaveLength(5);
-    expect(hb.map((d) => d.id)).not.toContain(sixth);
+    expect(hb).toHaveLength(7); // 7 GPUs; 16 threads and 64 GB would hold more
+    expect(hb.map((d) => d.id)).not.toContain(eighth);
   });
 });
 

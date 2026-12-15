@@ -3,7 +3,7 @@
 import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { parseNvidiaSmi } from "./hardware.ts";
+import { diskOf, parseNvidiaSmi } from "./hardware.ts";
 import { parseDeviceRequests, type DockerOps } from "./container.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -60,6 +60,16 @@ async function main() {
   check(gpus.length === 2 && gpus[0].name === "NVIDIA GeForce RTX 4090" && gpus[0].vramGB === 24, "parse nvidia-smi");
   check(gpus[1].vramGB === 80, "parse vram GB");
   check(parseNvidiaSmi("Tesla T4, [N/A]")[0].vramGB === 0, "unparseable vram → 0");
+
+  // Disk size for placement: the first readable path wins, whole GB rounded down; nothing readable → no diskGB.
+  const fakeFs = (p: string) => {
+    if (p === "/missing") throw new Error("ENOENT");
+    return p === "/vols" ? { blocks: 2_400_000_000, bsize: 1024 } : { blocks: 10, bsize: 4096 };
+  };
+  check(diskOf(["/missing", "/vols", "/"], fakeFs).diskGB === 2288, "diskOf: volume dir's disk in whole GB");
+  check(diskOf(["/missing", "/tiny"], fakeFs).diskGB === undefined, "diskOf: under 1 GB → not reported");
+  check(diskOf(["/missing"], fakeFs).diskGB === undefined, "diskOf: unreadable → not reported");
+  check((diskOf(["/"]).diskGB ?? 0) > 0, "diskOf: the real root filesystem has a size");
   check(workTypes(false, []).join() === "matmul,int8-mlp,int8-model,hosting", "no docker, no gpu");
   check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
   check(workTypes(false, gpus).join() === "matmul,int8-mlp,int8-model,hosting", "gpu without docker is not advertised");

@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { statfsSync } from "node:fs";
 import os from "node:os";
+import { DEFAULT_VOLUME_DIR } from "./volumes.ts";
 
 export interface GpuInfo {
   name: string;
@@ -11,6 +13,8 @@ export interface Manifest {
   ramGB: number;
   os: string;
   gpus: GpuInfo[];
+  /** Size of the disk holding volumes (and, on one-disk servers, Docker's data): the API places storage against it. */
+  diskGB?: number;
 }
 
 export function detectHardware(): Manifest {
@@ -19,7 +23,22 @@ export function detectHardware(): Manifest {
     ramGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     os: os.platform(),
     gpus: detectGpus(),
+    ...diskOf([process.env.CLOUDANA_VOLUME_DIR?.trim() || DEFAULT_VOLUME_DIR, "/"]),
   };
+}
+
+/** `{ diskGB }` of the first path that exists, rounded down to whole GB; {} when none can be read (then no disk check). */
+export function diskOf(paths: string[], statfs: (p: string) => { blocks: number; bsize: number } = statfsSync): { diskGB?: number } {
+  for (const p of paths) {
+    try {
+      const s = statfs(p);
+      const gb = Math.floor((s.blocks * s.bsize) / 1024 ** 3);
+      if (gb > 0) return { diskGB: gb };
+    } catch {
+      // missing path: try the next
+    }
+  }
+  return {};
 }
 
 /**

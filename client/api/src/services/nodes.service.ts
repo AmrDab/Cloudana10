@@ -56,6 +56,8 @@ export interface NodeManifest {
   ramGB: number;
   gpus: { name: string; vramGB: number }[];
   os: string;
+  /** Size of the disk holding the node's container data and volumes (agent ≥ 1.18.0); tenants get it less a reserve. */
+  diskGB?: number;
 }
 
 export const BIND_MAX_AGE_MS = 10 * 60_000;

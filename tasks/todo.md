@@ -1,3 +1,39 @@
+# Hosting foundations: host any workload, anywhere (plan 2026-12-14; owner approved "go with your recommendations, start phase A")
+
+First user: Notcho's per-user desktop computers, moving off Fly Machines. Every item is generic.
+
+## Compatibility test (done 2026-12-14, R440, the agent's exact sandbox flags)
+- [x] Notcho image (5.28 GB) built on the R440 from `git archive` (nothing published)
+- [x] Boots in ~6 s under gVisor: XFCE, TigerVNC, noVNC, daemon :8080, :8081, clawdcursor; 343 MiB idle of 4 GiB
+- [x] Persistent home works as a bind mount (stands in for a volume)
+- [ ] `sudo`: blocked by `no-new-privileges` (VPN helper, admin installs)
+- [ ] Chrome: its own sandbox cannot start under gVisor (needs namespaces; SYS_ADMIN does not help). Runs with `--no-sandbox`
+- Host: Xeon 4208, 32 threads, 31 GB, 2.2 TB **spinning** disk, KVM available
+
+## Build order (small PRs, each shippable; design notes in the session, file pointers per PR)
+Phase A: any image, persistent, controllable
+- [x] A1 Capacity by cpu/mem/disk (manifest `volumeFreeGB`), replacing the 5-containers-per-node cap
+- [ ] A2 Volumes as a resource: `volumes` table + CRUD, `mounts` on containers, LUKS reuse (`node-agent/src/volumes.ts`), keys per volume with a wrapped copy (KEK) for restore, stopped volumes billed
+- [ ] A3 Stop/start for every kind (generalise `startAgain`), `on-failure` restart
+- [ ] A4 Services: several ports per deployment (`<id>--<name>.cloudana.run`, edge port 8443), TCP health checks
+- [ ] A5 Machines-style API: versioned `PATCH /config` (image rollout, resize), `GET /wait`, labels, idempotency keys
+Phase B: scale to zero
+- [ ] B1 Idle autostop on the agent; wake on request (gateway holds the request, internal wake, relay nudge); wake rate limits
+- [ ] B2 Spinning-disk hygiene: IO weights, loop direct-io, pre-pull on image change
+Phase C: safe for paying users, and for anything
+- [ ] C1 Encrypted incremental volume backups to R2 (while stopped), restore and migrate to another node
+- [ ] C2 MicroVM isolation class (Kata + Cloud Hypervisor on KVM nodes): Chrome's sandbox, sudo, VPN/tun, nested containers
+- [ ] C3 `cloudana proxy` raw TCP (databases), then private networking per owner
+
+Notcho pilot (internal testers) after A1–A5 + B1–B2: Chrome runs with `--no-sandbox` inside gVisor.
+Paying Notcho users after C1 + C2 and a second server.
+
+## Owner decisions (approved 2026-12-14: 1–3 as recommended; 4 is the owner's purchase)
+1. Pilot Chrome with `--no-sandbox` under gVisor for internal testers only; paying users wait for C2 (recommended)
+2. Volume key escrow (wrapped copy held by Cloudana) so backups and moves are possible; disclosed in TRUST_TIERS (recommended)
+3. Bill kept volumes while stopped, as docs/PRICES_USD.md already says (recommended)
+4. SSD for the R440 Docker storage (purchase; ask Computus)
+
 # Cloudana — Operational Audit & Fixes
 
 ## Findings (verified against live prod 2026-05-27)
