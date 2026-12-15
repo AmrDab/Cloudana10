@@ -362,6 +362,9 @@ const CLEAR_ASSIGNMENT =
 export const sortedCandidates = (candidates: Candidate[]): Candidate[] =>
   [...candidates].sort(byAddress).map((c) => ({ address: c.address, payout: c.payout, weight: c.weight }));
 
+/** The node (`nodes` row) is in a fleet the operator verified and has not revoked. */
+const VERIFIED_FLEET_SQL = "EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL)";
+
 /** Protocol jobs are matmul n = 64: 25 KB of matrices per job, verified like any job. shortcut: one size, until jobs are metered by work. */
 const PROTOCOL_N = 64;
 
@@ -369,6 +372,8 @@ const PROTOCOL_N = 64;
  * Protocol work (owner decision D1, 2026-10-28): while no user job is queued, issue one matmul job per idle node, with no
  * owner fee. It is assigned, verified, sampled and clawed exactly like paid work; its lane B is set at close from
  * what is left of the epoch's budget (ledger.service fitProtocolB). A protocol job nobody took in 10 min is dropped.
+ * Only nodes in a verified fleet take protocol work (owner decision 2026-12-14): the subsidy has no paying user behind
+ * it, so a few self-made payout wallets on unverified nodes could otherwise pass the cluster gate and take the budget.
  * Returns the number issued. Off unless PROTOCOL_WORK=on.
  */
 export async function issueProtocolWork(now = Date.now()): Promise<number> {
@@ -382,8 +387,9 @@ export async function issueProtocolWork(now = Date.now()): Promise<number> {
   if (queued?.users) return 0;
   const idle = (await db
     .prepare(
-      "SELECT work_types FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ? " +
-        "AND address NOT IN (SELECT node FROM work_jobs WHERE status = 'assigned' AND node IS NOT NULL)",
+      "SELECT work_types FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ? AND " +
+        VERIFIED_FLEET_SQL +
+        " AND address NOT IN (SELECT node FROM work_jobs WHERE status = 'assigned' AND node IS NOT NULL)",
     )
     .bind(now - env.NODE_ACTIVE_SECONDS * 1000)
     .all<{ work_types: string | null }>()).results ?? [];
@@ -416,13 +422,16 @@ export async function runAssignment(now = Date.now()): Promise<number> {
     .run();
 
   const queued = await db
-    .prepare("SELECT id, work_type FROM work_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 50")
-    .all<{ id: string; work_type: string }>();
+    .prepare("SELECT id, work_type, protocol FROM work_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 50")
+    .all<{ id: string; work_type: string; protocol: number }>();
   if (!queued.results?.length) return 0;
 
   // Every live node takes part in the cluster gate (D2: an operator busy on a job is still an operator); only the
   // draw is among the idle ones.
-  const live = (await db.prepare("SELECT * FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ?").bind(now - env.NODE_ACTIVE_SECONDS * 1000).all<NodeRow>()).results ?? [];
+  const live = (await db
+    .prepare(`SELECT *, ${VERIFIED_FLEET_SQL} AS fleet_verified FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ?`)
+    .bind(now - env.NODE_ACTIVE_SECONDS * 1000)
+    .all<NodeRow & { fleet_verified: number }>()).results ?? [];
   const busy = new Set(((await db.prepare("SELECT DISTINCT node FROM work_jobs WHERE status = 'assigned' AND node IS NOT NULL").all<{ node: string }>()).results ?? []).map((r) => r.node));
   const pool = new Map(live.filter((n) => !busy.has(n.address)).map((n) => [n.address, n]));
   if (pool.size === 0) return 0;
@@ -433,11 +442,12 @@ export async function runAssignment(now = Date.now()): Promise<number> {
     const wt = getWorkType(job.work_type);
     if (!wt) continue;
     const need = wt.requirements({ n: 0, matrixA: [], matrixB: [] }).workType;
-    const fits = (n: NodeRow) =>
+    const fits = (n: NodeRow & { fleet_verified: number }) =>
       (JSON.parse(n.work_types ?? "[]") as string[]).includes(need) &&
+      (!job.protocol || n.fleet_verified === 1) &&
       // A type that needs a newer agent is drawn only among nodes on it (int8-mlp ≥ 1.7.0); the network floor is unchanged.
       (!wt.minAgent || (!!n.agent_version && compareVersions(n.agent_version, wt.minAgent) >= 0));
-    const candidate = (n: NodeRow): Candidate => ({ address: n.address, payout: n.payout!, weight: n.throughput_mmac_s });
+    const candidate = (n: NodeRow & { fleet_verified: number }): Candidate => ({ address: n.address, payout: n.payout!, weight: n.throughput_mmac_s });
     const eligible = [...pool.values()].filter(fits).map(candidate);
     if (eligible.length === 0) continue;
 

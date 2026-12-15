@@ -4,6 +4,14 @@ This is the consensus of a Fable review panel: token economics, payments and dem
 `CAPABILITY_MATRIX.md` for what is live, built or still waiting on an owner step (contract deploy and keeper:
 `docs/OWNER_RUNBOOK.md`; the relay secret, gateway domain and first node are done since 2026-10-18). The text below is kept as the decision record.
 
+> **Decided (2026-12-14, owner: "go with your recommendations") — settlement review follow-ups.**
+> - **C1 — fund the escrow:** the Safe deposits 100 CLD with `depositFor(Safe, 100 CLD)`, so epochs with fees can be
+>   posted (fees burned must not exceed the free escrow; the backlog was 26 epochs and 0.24 CLD).
+> - **H2 — protocol subsidy for verified fleets only:** only nodes in a verified, unrevoked fleet take protocol
+>   work (`jobs.service` issuance and assignment). Paid work and its subsidy are unchanged.
+> - **H3 — guardian watcher:** an automated watcher holding `GUARDIAN_ROLE` vetoes posted epochs whose root does not
+>   match the API's, within the 1 h veto window. The Safe stays guardian as well.
+
 > **Decided (2026-12-01, owner): fee split 86 % provider / 12 % treasury / 2 % net burn (was 95 / 3 / 2).** Ledger
 > constants `LANE_A_PER_MILLE` 860, `TREASURY_PER_MILLE` 120; the settlement contract's bounds (treasury ≥ 3 %,
 > A + treasury ≤ 98 %) are unchanged. Self-dealing still loses: 0.86 + ρ ≤ 0.90 < 1. The 20-year sim
