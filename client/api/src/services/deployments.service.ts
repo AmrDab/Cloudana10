@@ -966,6 +966,7 @@ export async function publicRoute(id: string): Promise<PublicRoute | null> {
     targets: running && row.node ? [{ node: row.node, dep: row.id }] : [],
     endpoint: running && !row.relayed ? row.endpoint : null,
     ...(running && row.relayed && row.node && (await nodeStreams(row.node)) && { streams: true }),
+    ...(row.kind === "container" && portNames(JSON.parse(row.spec_json)).length && { ports: portNames(JSON.parse(row.spec_json)) }),
   };
 }
 

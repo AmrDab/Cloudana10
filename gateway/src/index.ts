@@ -86,6 +86,8 @@ export interface Route {
   keys?: string[];
   /** The serving node takes relay byte streams (`relay-streams`): WebSocket upgrades can be passed through. */
   streams?: boolean;
+  /** Containers: the declared port names (each served at `<id>--<name>`). */
+  ports?: string[];
 }
 
 export const ROUTE_TTL_SECONDS = 30;
@@ -169,7 +171,7 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
     else {
       const body = (await res.json()) as {
         state: RouteState; endpoint: string | null; kind?: Route["kind"]; relayed?: boolean; targets?: Target[]; auth?: Route["auth"]; keys?: string[];
-        streams?: boolean;
+        streams?: boolean; ports?: unknown;
       };
       route = {
         found: true,
@@ -181,6 +183,7 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
         ...(body.auth && { auth: body.auth }),
         ...(Array.isArray(body.keys) && { keys: body.keys }),
         ...(body.streams === true && { streams: true }),
+        ...(Array.isArray(body.ports) && { ports: body.ports.filter((p): p is string => typeof p === "string") }),
       };
     }
   } catch {
@@ -246,7 +249,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   const site = route.kind === "static";
   // A named port is a relayed container's: the node maps "<dep>--<name>" to the port so named (or answers not_serving).
   if (port) {
-    if (site || endpoint || !route.relayed) return errorPage(404, "This site is not here", "This deployment has no port by that name.", id);
+    if (site || endpoint || !route.relayed || !route.ports?.includes(port)) return errorPage(404, "This site is not here", "This deployment has no port by that name.", id);
     route = { ...route, targets: route.targets?.map((t) => ({ ...t, dep: `${t.dep}--${port}` })) };
   }
   // Only relayed containers and endpoints carry other methods and bodies; static sites and legacy direct origins stay GET/HEAD.

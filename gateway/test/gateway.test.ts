@@ -267,13 +267,16 @@ describe("relay", () => {
   });
 
   it("sends a named port to the node as <dep>--<name>, for relayed containers only", async () => {
-    const m = mockFetch(relayed("container"), () => {
+    const m = mockFetch(relayed("container", undefined, { ports: ["phone"] }), () => {
       throw new Error("no direct origin");
     });
     const r = relays(() => html("ok"));
     const host = `${ID}--phone.sites.example.test`;
     expect((await handle(req("/x", {}, host), ENV, { ...deps(m.fetch), relay: r.relay })).status).toBe(200);
     expect(new Headers(r.asked[0].init.headers).get("x-relay-dep")).toBe(`${ID}--phone`);
+    // A name the deployment did not declare never reaches the node.
+    expect((await handle(req("/x", {}, `${ID}--other.sites.example.test`), ENV, { ...deps(m.fetch), relay: r.relay })).status).toBe(404);
+    expect(r.asked).toHaveLength(1);
     for (const kind of ["static", "endpoint"] as const) {
       const m2 = mockFetch(relayed(kind), () => {
         throw new Error("no direct origin");

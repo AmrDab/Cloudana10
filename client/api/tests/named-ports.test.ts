@@ -79,7 +79,7 @@ const SPEC = { image: "nginx:1", ports: [{ container: 8080 }, { container: 8081,
 
 describe("named ports", () => {
   beforeAll(async () => {
-    await setupV1Db({ DEV_MODE: "true", RELAY_TICKET_SECRET: "r".repeat(40) });
+    await setupV1Db({ DEV_MODE: "true", RELAY_TICKET_SECRET: "r".repeat(40), INTERNAL_API_KEY: "k".repeat(32) });
     app = buildApp({ runtime: "node" });
     owner = { addr: "0x" + "cd".repeat(20), jwt: await generateToken("0x" + "cd".repeat(20)) };
     await creditUcld(owner.addr, 100_000_000);
@@ -99,6 +99,7 @@ describe("named ports", () => {
     const fresh = await node(NAMED_AGENT);
     expect((await beat(fresh)).find((i) => i.id === id)).toMatchObject({ action: "start", spec: { ports: [{ container: 8080 }, { container: 8081, name: "phone" }] } });
     const view = (await (await authed("GET", `/v1/deployments/${id}`)).json()).deployment;
+    expect((await (await app.request(`/v1/deployments/${id}/route`, { headers: { "x-internal-key": "k".repeat(32) } })).json()).ports).toEqual(["phone"]);
     expect(view.portUrls).toEqual({ phone: expect.stringMatching(new RegExp(`^https://${id}--phone\\.`)) });
   });
 });

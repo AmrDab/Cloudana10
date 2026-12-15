@@ -82,6 +82,9 @@ interface Stream {
   closed: boolean;
 }
 
+/** The deployment a dep names: `<id>--<port name>` (a named port, A4) counts against `<id>`'s caps. */
+const depBase = (dep: string) => dep.split("--", 1)[0];
+
 export class StreamHub {
   private streams = new Map<number, Stream>();
   private tcp = new Map<number, ByteStream>();
@@ -113,7 +116,7 @@ export class StreamHub {
    */
   openStream(dep: string, port: PortClass): ByteStream {
     let ofDep = 0;
-    for (const t of this.tcp.values()) if (t.dep === dep) ofDep++;
+    for (const t of this.tcp.values()) if (depBase(t.dep) === depBase(dep)) ofDep++;
     const full = this.open >= MAX_STREAMS - PROBE_SLOTS || this.tcp.size >= MAX_TCP_STREAMS || ofDep >= MAX_TCP_STREAMS_PER_DEP;
     const s = full ? 0 : this.id();
     const st: ByteStream = new ByteStream(s, dep, {
@@ -142,7 +145,7 @@ export class StreamHub {
     if (this.open >= (req.probe ? MAX_STREAMS : MAX_STREAMS - PROBE_SLOTS)) return relayError("busy");
     if (!req.probe) {
       let ofDep = 0;
-      for (const st of this.streams.values()) if (st.dep === req.dep) ofDep++;
+      for (const st of this.streams.values()) if (depBase(st.dep) === depBase(req.dep)) ofDep++;
       if (ofDep >= MAX_STREAMS_PER_DEP) return relayError("busy");
     }
     // Refuse here what the agent would refuse: a request it can't parse must never sit in a slot until it times out.

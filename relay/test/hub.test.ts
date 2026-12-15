@@ -204,6 +204,17 @@ describe("StreamHub request limits (review fixes)", () => {
     expect(hub.open).toBe(17); // another tenant still gets through
   });
 
+  it("counts a deployment's named ports (<id>--<name>) against its one cap", async () => {
+    const { hub } = setup();
+    for (let i = 0; i < 16; i++) void hub.proxy({ dep: `hog--p${i % 4}`, cls: "endpoint", method: "GET", path: "/sse", headers: [], body: null });
+    await tick();
+    for (const dep of ["hog", "hog--zz"]) {
+      expect((await hub.proxy({ dep, cls: "endpoint", method: "GET", path: "/", headers: [], body: null })).headers.get("x-relay-error")).toBe("busy");
+    }
+    for (let i = 0; i < 8; i++) hub.openStream(`ws--p${i % 2}`, "web");
+    expect(await hub.openStream("ws--p2", "web").opened).toBe("busy");
+  });
+
   it("keeps the request Content-Length for the app", async () => {
     const { hub, ctl } = setup();
     void hub.proxy({ dep: "d", cls: "endpoint", method: "POST", path: "/", headers: [["content-length", "3"]], body: body(new Uint8Array(3)) });

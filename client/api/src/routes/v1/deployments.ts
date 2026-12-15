@@ -548,6 +548,7 @@ const routeRoute = createRoute({
           auth: z.enum(["public", "key"]).optional(),
           keys: z.array(z.string()).optional(),
           streams: z.boolean().optional().openapi({ description: "Running, relayed, and the node carries byte streams (relay-streams): WebSocket upgrades pass through" }),
+          ports: z.array(z.string()).optional().openapi({ description: "Containers: the named ports, each served at <id>--<name>" }),
         }),
         "Route",
       ),
