@@ -10,7 +10,8 @@
  *
  * Per-node duties run inside that node's heartbeat (runDeploymentDuties):
  *   N1. auto-stop this node's workstations past maxHours
- *   N2. assign queued deployments this node can run (capability + fleet + trust tier + region + resource fit; GPUs for workstations)
+ *   N2. assign queued deployments this node can run (capability + fleet + trust tier + region + resource fit; GPUs for workstations),
+ *       leaving a fresh one to a better-fitting live node (best fit, BEST_FIT_GRACE_MS)
  *   N3. probe this node's running/unreachable deployments that are due (content hash when the row has one)
  *   N4. bill this node's running deployments for each full hour since last_billed_at
  *   N5. return the node's instructions: "start" for assigned, "stop" for stopped-but-unconfirmed
@@ -42,7 +43,7 @@ import {
   volumeKeptUntil,
   type DeploymentRow,
 } from "./deployments.service.js";
-import { compareVersions } from "./instruction-signing.service.js";
+import { compareVersions, recommendedAgentVersion } from "./instruction-signing.service.js";
 import { markOfflineNodes, pruneNodeStats } from "./node-stats.service.js";
 
 /** Whether a node's agent opens v2 (deployment-bound) sealed secrets; older agents never get a deployment that has any. */
@@ -406,7 +407,7 @@ export async function requeueUnverified(fleetId: string, now = Date.now()): Prom
 }
 
 type Queued = Pick<DeploymentRow, "id" | "kind" | "spec_json" | "sealed_env" | "workstation" | "parent_id">;
-const QUEUED_COLS = "id, kind, spec_json, sealed_env, workstation, parent_id, status_reason";
+const QUEUED_COLS = "id, kind, spec_json, sealed_env, workstation, parent_id, status_reason, created_at";
 
 /** What a node has in use for containers + workstations (they share its maxContainers). */
 interface NodeState {
@@ -453,20 +454,20 @@ const diskMbOf = (spec: Partial<ContainerSpec & WorkstationSpec>) => (spec.stora
  */
 async function keptVolumeMb(now: number, node?: string): Promise<Map<string, number>> {
   const rows = await getD1()
-    .prepare(
-      "SELECT status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
-        "WHERE kind = 'container' AND json_extract(spec_json, '$.volume') IS NOT NULL AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
-        (node ? "AND node = ?" : ""),
-    )
+    .prepare(`SELECT status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments WHERE ${MAYBE_KEPT_SQL} ` + (node ? "AND node = ?" : ""))
     .bind(...(node ? [now - 31 * 86_400_000, node] : [now - 31 * 86_400_000]))
     .all<Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
   const out = new Map<string, number>();
-  for (const r of rows.results ?? []) {
-    if (volumeKeptUntil(r, now) === null) continue;
-    out.set(r.node!, (out.get(r.node!) ?? 0) + (specOf(r).volume?.sizeGb ?? 0) * 1024);
-  }
+  for (const r of rows.results ?? []) out.set(r.node!, (out.get(r.node!) ?? 0) + keptMb(r, now));
   return out;
 }
+
+/** Ended containers that may still keep a volume on their node (bind: now − 31 days); keptMb() decides. */
+const MAYBE_KEPT_SQL =
+  "kind = 'container' AND json_extract(spec_json, '$.volume') IS NOT NULL AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ?";
+/** MB of disk an ended row's volume still holds on its node (0 once volumeKeptUntil() says it is gone). */
+const keptMb = (r: Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">, now: number) =>
+  volumeKeptUntil(r, now) === null ? 0 : (specOf(r).volume?.sizeGb ?? 0) * 1024;
 
 const specOf = (r: Pick<DeploymentRow, "spec_json">) => JSON.parse(r.spec_json) as ContainerSpec & Partial<WorkstationSpec>;
 const gpuRequest = (r: Pick<DeploymentRow, "workstation" | "spec_json">): GpuRequest | undefined => specOf(r).gpu;
@@ -759,11 +760,141 @@ export async function startAgain(owner: string, id: string, secrets?: { sealedEn
   return { ok: true };
 }
 
+/** A node as placement sees it from the nodes table: what it has in use and how it is reached and trusted. */
+type NodeView = NodeState & { publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string | null; fleetVerified: boolean; region: string | null };
+
+/**
+ * The rules assign() checks inline for the heartbeating node, for any other node (preemption, best fit): workstations
+ * only on a verified public host or a relay-streams node; secrets only on an agent that opens them; while the relay
+ * runs, a node off it serves workstations only; a pinned deployment only on its fleet's nodes; its trust tier only on
+ * a verified fleet or a sandboxed node; its region only on a node there.
+ */
+const canTake = (q: Queued, s: NodeView) =>
+  (!q.workstation || s.publicHost || s.streams) &&
+  (!carriesSecrets(q) || s.sealedV2) &&
+  reachableFor(q, s.relayed) &&
+  fleetAllows(q, s.fleetId) &&
+  tierAllows(q, s.fleetVerified, s.caps) &&
+  regionAllows(q, s.region);
+
+/** `node` just refused `q` (its status_reason says so): assign() skips that node for it. */
+const refusedBy = (q: Pick<DeploymentRow, "status_reason">, node: string) =>
+  q.status_reason === gpuRefusalReason(node) || !!q.status_reason?.startsWith(nodeRefusalPrefix(node));
+
+/**
+ * Best fit, nothing starves (docs/WORKSTATIONS.md §3). Placement is pulled: a node claims queued work on its own
+ * heartbeat. While a deployment has been queued for less than BEST_FIT_GRACE_MS (two 15 s heartbeats), a node that
+ * fits it still skips it when another live node that passes every same rule is a better fit by fitScore(); that node
+ * claims it on its next heartbeat. After the grace any node that fits takes it, as before.
+ */
+export const BEST_FIT_GRACE_MS = 30_000;
+
+/**
+ * How well a node fits a deployment needing `cpu` millicores and `memMb`: [in a verified fleet, on the recommended agent
+ * version (or newer), MB of memory left after placing it, millicores left]. Compared in that order (memory runs out first
+ * on these boxes); a tie keeps the heartbeating node. Verified first: capacity is self-reported, so a node outside a
+ * verified fleet cannot draw work away from one by announcing more than it has.
+ */
+const fitScore = (n: NodeState, verified: boolean, recommended: boolean, cpu = 0, memMb = 0) => [verified ? 1 : 0, recommended ? 1 : 0, n.memCapacityMb - n.memUsedMb - memMb, n.cpuCapacity - n.cpuUsed - cpu];
+const beats = (a: number[], b: number[]) => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return false;
+};
+const onRecommended = (agentVersion: string | null | undefined) => {
+  const target = recommendedAgentVersion();
+  return !!target && !!agentVersion && compareVersions(agentVersion, target) >= 0;
+};
+
+/** A live node best fit compares against: its view, plus what it serves (static sites, endpoints it has a replica of). */
+type Rival = NodeView & { address: string; recommended: boolean; statics: number; parents: Set<string> };
+
+/**
+ * Every node that could claim new hosting work now (bound, active, seen within NODE_ACTIVE_SECONDS, and a relay node
+ * only with a fresh socket, as runDeploymentDuties requires), with its live deployments and kept volumes counted. Two
+ * statements; assign() reads them at most once per heartbeat, and only when a fresh queued deployment fits its node.
+ */
+async function liveNodes(now: number): Promise<Rival[]> {
+  const db = getD1();
+  const env = getEnv();
+  const seen = now - env.NODE_ACTIVE_SECONDS * 1000;
+  const nodes = await db
+    .prepare(
+      "SELECT n.address, n.work_types, n.manifest_json, n.public_host, n.agent_version, n.fleet_id, n.relay_at, " +
+        `(f.verified_at IS NOT NULL AND f.revoked_at IS NULL) AS fleet_verified, ${effectiveRegionSql("n")} AS region ` +
+        "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+        "WHERE n.payout IS NOT NULL AND COALESCE(n.state, 'active') = 'active' AND n.last_seen >= ?",
+    )
+    .bind(seen)
+    .all<{
+      address: string;
+      work_types: string | null;
+      manifest_json: string | null;
+      public_host: string | null;
+      agent_version: string | null;
+      fleet_id: string | null;
+      relay_at: number | null;
+      fleet_verified: number | null;
+      region: string | null;
+    }>();
+  const out = new Map<string, Rival>();
+  for (const n of nodes.results ?? []) {
+    const caps = JSON.parse(n.work_types ?? "[]") as string[];
+    const relayed = caps.includes("relay");
+    if (relayed && (n.relay_at ?? 0) < now - env.RELAY_FRESH_SECONDS * 1000) continue;
+    out.set(n.address, {
+      ...nodeState(caps, JSON.parse(n.manifest_json ?? "{}"), !!n.fleet_verified),
+      address: n.address,
+      publicHost: !!n.public_host,
+      sealedV2: opensSealedV2(n.agent_version),
+      relayed,
+      streams: relayed && caps.includes(STREAMS_CAPABILITY),
+      fleetId: n.fleet_id,
+      fleetVerified: !!n.fleet_verified,
+      region: n.region,
+      recommended: onRecommended(n.agent_version),
+      statics: 0,
+      parents: new Set(),
+    });
+  }
+  if (!out.size) return [];
+  const rows = await db
+    .prepare(
+      "SELECT node, kind, status, workstation, spec_json, parent_id, purge_pending, stopped_at, stop_acked_at FROM deployments " +
+        "WHERE node IN (SELECT address FROM nodes WHERE payout IS NOT NULL AND COALESCE(state, 'active') = 'active' AND last_seen >= ?) " +
+        `AND (status IN ${LIVE} OR (${MAYBE_KEPT_SQL}))`,
+    )
+    .bind(seen, now - 31 * 86_400_000)
+    .all<Pick<DeploymentRow, "node" | "kind" | "status" | "workstation" | "spec_json" | "parent_id" | "purge_pending" | "stopped_at" | "stop_acked_at">>();
+  for (const r of rows.results ?? []) {
+    const s = out.get(r.node!);
+    if (!s) continue;
+    if (r.status === "stopped" || r.status === "failed") s.diskUsedMb += keptMb(r, now);
+    else if (r.kind === "static") s.statics++;
+    else {
+      addUsage(s, r, 1);
+      if (r.parent_id) s.parents.add(r.parent_id);
+    }
+  }
+  return [...out.values()];
+}
+
+/** The best-scoring node other than `node` that `takes` the deployment and beats `mine` (fitScore), if any. */
+function betterRival(rivals: Rival[], node: string, mine: number[], takes: (r: Rival) => boolean, cpu = 0, memMb = 0): Rival | null {
+  let best: Rival | null = null;
+  for (const r of rivals) {
+    if (r.address === node || !takes(r)) continue;
+    const score = fitScore(r, r.fleetVerified, r.recommended, cpu, memMb);
+    if (beats(score, mine)) [best, mine] = [r, score];
+  }
+  return best;
+}
+
 /**
  * N2. Static sites go to any bound hosting node. Containers and workstations go only to nodes that announced
  * `container` AND belong to a fleet (testnet: home nodes do compute + static hosting only). While the relay runs, a
  * node off the relay takes workstations only. A deployment pinned to a fleet (B-9) goes only to that fleet's nodes.
  * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows). A deployment with a region goes only to nodes in it (regionAllows).
+ * A fresh deployment that a better-fitting live node can take is left to that node (best fit, BEST_FIT_GRACE_MS).
  */
 async function assign(
   node: string,
@@ -776,6 +907,9 @@ async function assign(
   agentVersion: string | null,
 ): Promise<void> {
   const db = getD1();
+  // Best fit (BEST_FIT_GRACE_MS): the other live nodes, read once, only when a fresh queued deployment fits this one.
+  let rivals: Rival[] | null = null;
+  const fresh = (q: Pick<DeploymentRow, "created_at">) => now - q.created_at < BEST_FIT_GRACE_MS;
   if (capabilities.includes("hosting") && reachableFor({ workstation: 0 }, relayed)) {
     const live = await db
       .prepare(`SELECT COUNT(*) AS n FROM deployments WHERE node = ? AND kind = 'static' AND status IN ${LIVE}`)
@@ -786,11 +920,21 @@ async function assign(
       const queued = await db
         .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'static' ORDER BY created_at LIMIT ?`)
         .bind(room + 5)
-        .all<Queued & Pick<DeploymentRow, "status_reason">>();
+        .all<Queued & Pick<DeploymentRow, "status_reason" | "created_at">>();
       let taken = 0;
       for (const q of queued.results ?? []) {
         if (taken >= room) break;
         if (q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
+        if (fresh(q)) {
+          rivals ??= await liveNodes(now);
+          const self = rivals.find((r) => r.address === node);
+          const takes = (r: Rival) => r.caps.includes("hosting") && reachableFor({ workstation: 0 }, r.relayed) && r.statics < NODE_CAPACITY.static && !refusedBy(q, r.address);
+          const better = self && betterRival(rivals, node, fitScore(self, self.fleetVerified, self.recommended), takes);
+          if (better) {
+            better.statics++; // it claims this one on its own heartbeat
+            continue;
+          }
+        }
         if (await claim(node, q, now, relayed)) taken++;
       }
     }
@@ -804,7 +948,7 @@ async function assign(
   // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
   const queued = await db
     .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 ORDER BY created_at LIMIT 50`)
-    .all<Queued & Pick<DeploymentRow, "status_reason">>();
+    .all<Queued & Pick<DeploymentRow, "status_reason" | "created_at">>();
   if (!queued.results?.length) return;
   const fleetVerified = await isFleetVerified(fleetId);
   const state = nodeState(capabilities, hw, fleetVerified);
@@ -814,7 +958,7 @@ async function assign(
   const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
     if (state.containers >= state.maxContainers) break;
-    if (q.status_reason === gpuRefusalReason(node) || q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
+    if (refusedBy(q, node)) continue; // this node just refused it
     // A workstation needs a verified public host, unless the relay carries its SSH and WebSockets (relay-streams).
     if (q.workstation && !publicHost && !(relayed && capabilities.includes(STREAMS_CAPABILITY))) continue;
     if (!reachableFor(q, relayed)) continue; // sites and containers are served through the relay
@@ -823,7 +967,21 @@ async function assign(
     if (!regionAllows(q, region)) continue; // it asks for another region
     if (carriesSecrets(q) && !opensSealedV2(agentVersion)) continue; // its secrets are bound to the deployment; this agent cannot open them
     if (q.parent_id && !(await replicaFits(node, q, relayed))) continue;
-    if (fits(q, state) && (await claim(node, q, now, relayed, capabilities.includes(STREAMS_CAPABILITY)))) addUsage(state, q, 1);
+    if (!fits(q, state)) continue;
+    if (fresh(q)) {
+      rivals ??= await liveNodes(now);
+      const spec = specOf(q);
+      const takes = (r: Rival) =>
+        r.caps.includes("container") && !!r.fleetId && !refusedBy(q, r.address) && canTake(q, r) && (!q.parent_id || (r.relayed && !r.parents.has(q.parent_id))) && fits(q, r);
+      const better = betterRival(rivals, node, fitScore(state, fleetVerified, onRecommended(agentVersion), spec.cpu, spec.memMb), takes, spec.cpu, spec.memMb);
+      if (better) {
+        // It claims this one on its own heartbeat: count it there, so the next queued row is not promised the same room.
+        addUsage(better, q, 1);
+        if (q.parent_id) better.parents.add(q.parent_id);
+        continue;
+      }
+    }
+    if (await claim(node, q, now, relayed, capabilities.includes(STREAMS_CAPABILITY))) addUsage(state, q, 1);
   }
 }
 
@@ -875,7 +1033,7 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       fleet_verified: number | null;
       region: string | null;
     }>();
-  type Candidate = NodeState & { victims: DeploymentRow[]; publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string; fleetVerified: boolean; region: string | null };
+  type Candidate = NodeView & { victims: DeploymentRow[] };
   const states = new Map<string, Candidate>();
   for (const n of nodes.results ?? []) {
     const caps = JSON.parse(n.work_types ?? "[]") as string[];
@@ -892,17 +1050,7 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       region: n.region,
     });
   }
-  // Same rules as assign(): workstations only on a verified public host or a relay-streams node; secrets only on an agent that opens them;
-  // while the relay runs, a node off it serves workstations only; a pinned deployment only on its fleet's nodes; its
-  // trust tier only on a verified fleet or a sandboxed node; its region only on a node there (so nothing is preempted
-  // for work the node cannot take).
-  const canTake = (q: Queued, s: Candidate) =>
-    (!q.workstation || s.publicHost || s.streams) &&
-    (!carriesSecrets(q) || s.sealedV2) &&
-    reachableFor(q, s.relayed) &&
-    fleetAllows(q, s.fleetId) &&
-    tierAllows(q, s.fleetVerified, s.caps) &&
-    regionAllows(q, s.region);
+  // Same rules as assign() (canTake), so nothing is preempted for work the node cannot take.
   const live = await db.prepare(`SELECT * FROM deployments WHERE kind = 'container' AND status IN ${LIVE}`).all<DeploymentRow>();
   for (const r of live.results ?? []) {
     const s = r.node ? states.get(r.node) : undefined;
@@ -1425,6 +1573,8 @@ export interface NodeActivity {
   stale: number;
   /** Unexpired matmul assignments for this node (jobs.service getActiveAssignment would return one). */
   assignedJobs: number;
+  /** Queued user jobs (not protocol work) of a work type this node announces: an idle node draws them on its heartbeat. */
+  queuedJobs?: number;
   /** Stopped rows whose kept volume owes a full hour of storage. */
   keptDue?: number;
 }
@@ -1443,11 +1593,12 @@ export async function nodeActivity(node: string, now = Date.now()): Promise<Node
         (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND (status = 'assigned' OR (status IN ('stopped','failed') AND stop_acked_at IS NULL))) AS owed,
         (SELECT COUNT(*) FROM deployment_stale_nodes WHERE node = ?1) AS stale,
         (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs,
+        (SELECT COUNT(*) FROM work_jobs w WHERE w.status = 'queued' AND w.protocol = 0 AND EXISTS (SELECT 1 FROM nodes n, json_each(n.work_types) c WHERE n.address = ?1 AND c.value = w.work_type)) AS queuedJobs,
         (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?2) AS keptDue`,
     )
     .bind(node, now - HOUR_MS, now - env.DEPLOY_PROBE_SECONDS * 1000, now)
     .first<NodeActivity>();
-  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0, keptDue: 0 };
+  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0, queuedJobs: 0, keptDue: 0 };
 }
 
 /**
