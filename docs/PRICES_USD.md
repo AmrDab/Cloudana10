@@ -1,7 +1,7 @@
 # Dollar price table
 
 Status: **approved by the owner 2026-10-13; live in the API** (env.ts defaults, `GET /v1/network` → `prices`) · proposed 2026-10-12.
-**Revision proposed 2026-12-11** (vCPU, RAM and container disk; see "December 2026 revision" below): waiting on the owner's merge. Follows the approved decision to quote in US dollars and
+**Revision of 2026-12-11 live in the API** (vCPU, RAM and container disk; see "December 2026 revision" below; env.ts defaults). Follows the approved decision to quote in US dollars and
 settle in CLD ([TOKENOMICS_USD_PRICING.md](TOKENOMICS_USD_PRICING.md)); testnet reference rate **$0.10 per CLD**.
 Every price is what the user pays per hour; the provider is minted 86 % of it, the treasury 12 %, 2 % is destroyed
 (fee split since 2026-12-01; was 95 / 3 / 2).
@@ -60,7 +60,7 @@ Each further 10 GB of volume adds $0.001/h ($0.73 a month): an L with the 100 GB
 A stopped deployment's volume (machines, workstations, containers) is billed at the volume rate, per full hour, while it is kept (`keepDays`), and its node's provider earns it. Without credits the hour is not charged and the volume still stays until its keep period ends. During the beta machines are paid
 from the balance, which free test credits fill (10 CLD per claim: about 74 hours of an S).
 
-## December 2026 revision (proposed 2026-12-11)
+## December 2026 revision (proposed 2026-12-11; live)
 
 **Why.** Cloudana is now compared with general-purpose clouds for always-on CPU boxes, not only with GPU clouds. The old
 table charged too much for vCPU and too little for RAM, while RAM is what a server runs out of first (a 2-socket R440
