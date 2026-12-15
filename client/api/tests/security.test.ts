@@ -10,7 +10,6 @@ function buildApp() {
   const app = new Hono();
   applySecurity(app);
   app.get("/v1/payments/balance", (c) => c.json({ ok: true }));
-  app.get("/v1/providers/scan", (c) => c.json({ ok: true }));
   app.get("/v1/ipfs/pin", (c) => c.json({ ok: true }));
   app.get("/v1/faucet/claim", (c) => c.json({ ok: true }));
   app.get("/v1/deployments", (c) => c.json({ ok: true }));
@@ -19,12 +18,6 @@ function buildApp() {
 }
 
 describe("applySecurity", () => {
-  it("requires auth on /v1/providers/scan", async () => {
-    const app = buildApp();
-    const res = await app.request("/v1/providers/scan");
-    expect(res.status).toBe(401);
-  });
-
   it("requires auth on /v1/ipfs/pin", async () => {
     const app = buildApp();
     const res = await app.request("/v1/ipfs/pin");

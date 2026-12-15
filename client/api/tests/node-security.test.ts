@@ -233,7 +233,7 @@ describe("placement gating", () => {
     expect((await row(cid))!.status).toBe("queued");
     const { node: hostingOnly } = await boundNode(["matmul", "hosting"]);
     expect((await heartbeat(hostingOnly)).deployments).toEqual([]);
-    const { node: fleet } = await boundNode(["matmul", "hosting", "container"]);
+    const { node: fleet } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const got = await heartbeat(fleet);
     expect(got.deployments).toEqual([expect.objectContaining({ id: cid, action: "start", kind: "container", imageAllowed: false })]);
   });
@@ -342,14 +342,15 @@ describe("placement gating", () => {
   });
 
   it("containers may not run as root: spec.user 0 / 0:0 is refused, 1000 is fine", async () => {
-    for (const user of ["0", "0:0", "0:1000"]) expect(checkSpec("container", { ...CONTAINER, user }).ok, user).toBe(false);
+    for (const user of ["0", "0:0", "0:1000", "00", "000:0", "1000:0", "1000:00"]) expect(checkSpec("container", { ...CONTAINER, user }).ok, user).toBe(false);
+    expect(checkSpec("container", { ...CONTAINER, user: "10:100" }).ok).toBe(true);
     expect(checkSpec("container", { ...CONTAINER, user: "1000:1000" }).ok).toBe(true);
     expect(checkSpec("container", { ...CONTAINER, user: "65534" }).ok).toBe(true);
   });
 
   it("aligns access.web.path with the agent's alphabet", () => {
     const ws = (path: string) => ({
-      image: "x", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, tier: "on-demand", maxHours: 1, access: { web: { port: 80, path } },
+      image: "x:1", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024, tier: "on-demand", maxHours: 1, access: { web: { port: 80, path } },
     });
     expect(checkSpec("workstation", ws("/lab/tree~1")).ok).toBe(true);
     for (const p of ["/lab?x=1", "/a b", "/x;y", "/<script>"]) expect(checkSpec("workstation", ws(p)).ok, p).toBe(false);
@@ -455,7 +456,7 @@ describe("rate limits and the duties cron", () => {
     const { node: alive } = await boundNode(["matmul"]);
     await heartbeat(alive);
     expect((await row(id))!.status).toBe("running"); // heartbeat did not touch other nodes' deployments
-    expect(await runDutiesCron()).toEqual({ requeued: 1, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 });
+    expect(await runDutiesCron()).toEqual({ offline: 1, requeued: 1, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 });
     expect(await row(id)).toMatchObject({ status: "queued", node: null, status_reason: "node went offline" });
   });
 });

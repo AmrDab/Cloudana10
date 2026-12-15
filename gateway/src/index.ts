@@ -86,6 +86,8 @@ export interface Route {
   keys?: string[];
   /** The serving node takes relay byte streams (`relay-streams`): WebSocket upgrades can be passed through. */
   streams?: boolean;
+  /** Containers: the declared port names (each served at `<id>--<name>`). */
+  ports?: string[];
 }
 
 export const ROUTE_TTL_SECONDS = 30;
@@ -105,13 +107,25 @@ const FORWARD_RESPONSE = [
   "accept-ranges", "cache-control", "etag", "last-modified", "vary", "location",
 ];
 
-/** The deployment id named by `host` under `domain`, or null. */
-export function deploymentIdFromHost(host: string, domain: string): string | null {
+/** `<id>` or `<id>--<port name>` (hosting foundations A4: a container's named port; client/api PORT_NAME). */
+const PORT_LABEL = /^([^.]+?)(?:--([a-z][a-z0-9]{0,14}))?$/;
+
+function hostLabel(host: string, domain: string): { id: string; port: string | null } | null {
   const h = host.toLowerCase().replace(/:\d+$/, "");
   const suffix = `.${domain.toLowerCase()}`;
   if (!h.endsWith(suffix)) return null;
-  const label = h.slice(0, -suffix.length);
-  return UUID.test(label) ? label : null;
+  const m = PORT_LABEL.exec(h.slice(0, -suffix.length));
+  return m && UUID.test(m[1]) ? { id: m[1], port: m[2] ?? null } : null;
+}
+
+/** The deployment id named by `host` under `domain` (`<id>` or `<id>--<port name>`), or null. */
+export function deploymentIdFromHost(host: string, domain: string): string | null {
+  return hostLabel(host, domain)?.id ?? null;
+}
+
+/** The named port in `host` (`<id>--<name>`), or null for the deployment's default address. */
+export function portNameFromHost(host: string, domain: string): string | null {
+  return hostLabel(host, domain)?.port ?? null;
 }
 
 /** http(s) with no credentials on a public host (mirrors the API's endpointAllowed; names are not resolved). */
@@ -157,7 +171,7 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
     else {
       const body = (await res.json()) as {
         state: RouteState; endpoint: string | null; kind?: Route["kind"]; relayed?: boolean; targets?: Target[]; auth?: Route["auth"]; keys?: string[];
-        streams?: boolean;
+        streams?: boolean; ports?: unknown;
       };
       route = {
         found: true,
@@ -169,6 +183,7 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
         ...(body.auth && { auth: body.auth }),
         ...(Array.isArray(body.keys) && { keys: body.keys }),
         ...(body.streams === true && { streams: true }),
+        ...(Array.isArray(body.ports) && { ports: body.ports.filter((p): p is string => typeof p === "string") }),
       };
     }
   } catch {
@@ -218,9 +233,10 @@ export async function authorizedKey(request: Request, keys: string[]): Promise<s
 
 export async function handle(request: Request, env: Env, deps: Deps): Promise<Response> {
   const url = new URL(request.url);
-  const id = deploymentIdFromHost(request.headers.get("host") ?? url.hostname, env.SITES_DOMAIN ?? DEFAULT_DOMAIN);
-  if (!id) return errorPage(404, "This site is not here", "The address does not name a Cloudana site.");
-  if (url.pathname === SSH_PATH) return ssh(request, id, env, deps);
+  const label = hostLabel(request.headers.get("host") ?? url.hostname, env.SITES_DOMAIN ?? DEFAULT_DOMAIN);
+  if (!label) return errorPage(404, "This site is not here", "The address does not name a Cloudana site.");
+  const { id, port } = label;
+  if (url.pathname === SSH_PATH && !port) return ssh(request, id, env, deps);
 
   let route: Route;
   try {
@@ -231,6 +247,11 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   if (!route.found) return errorPage(404, "This site is not here", "No site is published at this address.", id);
   const endpoint = route.kind === "endpoint";
   const site = route.kind === "static";
+  // A named port is a relayed container's: the node maps "<dep>--<name>" to the port so named (or answers not_serving).
+  if (port) {
+    if (site || endpoint || !route.relayed || !route.ports?.includes(port)) return errorPage(404, "This site is not here", "This deployment has no port by that name.", id);
+    route = { ...route, targets: route.targets?.map((t) => ({ ...t, dep: `${t.dep}--${port}` })) };
+  }
   // Only relayed containers and endpoints carry other methods and bodies; static sites and legacy direct origins stay GET/HEAD.
   if ((site || !route.relayed) && request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });

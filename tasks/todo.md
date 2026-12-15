@@ -1,3 +1,41 @@
+# Hosting foundations: host any workload, anywhere (plan 2026-12-14; owner approved "go with your recommendations, start phase A")
+
+First user: Notcho's per-user desktop computers, moving off Fly Machines. Every item is generic.
+
+## Compatibility test (done 2026-12-14, R440, the agent's exact sandbox flags)
+- [x] Notcho image (5.28 GB) built on the R440 from `git archive` (nothing published)
+- [x] Boots in ~6 s under gVisor: XFCE, TigerVNC, noVNC, daemon :8080, :8081, clawdcursor; 343 MiB idle of 4 GiB
+- [x] Persistent home works as a bind mount (stands in for a volume)
+- [ ] `sudo`: blocked by `no-new-privileges` (VPN helper, admin installs)
+- [ ] Chrome: its own sandbox cannot start under gVisor (needs namespaces; SYS_ADMIN does not help). Runs with `--no-sandbox`
+- Host: Xeon 4208, 32 threads, 31 GB, 2.2 TB **spinning** disk, KVM available
+
+## Build order (small PRs, each shippable; design notes in the session, file pointers per PR)
+Phase A: any image, persistent, controllable
+- [x] A1 Capacity by cpu/mem/disk (manifest `volumeFreeGB`), replacing the 5-containers-per-node cap
+- [x] A2 Volumes on any container: `spec.volume` + `workdir` (Docker or LUKS volume, kept keepDays, start again, purge), agent 1.19.0 `container-volumes`. Simpler than a separate `volumes` table: the volume lives and dies with its deployment, and A5's PATCH /config keeps it across image changes
+- [x] A2b Bill kept volumes while stopped (owner decision 3): hourly on the node's heartbeat; out of credits warns, never deletes
+- [ ] C1 prerequisite: volume key escrow (wrapped copy, owner decision 2) lands with backups
+- [x] A3 Stop/start for every kind: without a volume, POST /start re-queues it (any node, first hour held). Crash restarts were already Docker's `--restart unless-stopped`
+- [x] A4 Named ports: `ports[].name` served at `<id>--<name>.cloudana.run` (HTTP + WebSockets through the relay, agent 1.20.0 `named-ports`). No relay protocol change (dep `<id>--<name>`). Dropped: edge port 8443 (a named port gives the same on 443). Later: TCP health checks
+- [ ] A5 Machines-style API: versioned `PATCH /config` (image rollout, resize), `GET /wait`, labels, idempotency keys
+Phase B: scale to zero
+- [ ] B1 Idle autostop on the agent; wake on request (gateway holds the request, internal wake, relay nudge); wake rate limits
+- [ ] B2 Spinning-disk hygiene: IO weights, loop direct-io, pre-pull on image change
+Phase C: safe for paying users, and for anything
+- [ ] C1 Encrypted incremental volume backups to R2 (while stopped), restore and migrate to another node
+- [ ] C2 MicroVM isolation class (Kata + Cloud Hypervisor on KVM nodes): Chrome's sandbox, sudo, VPN/tun, nested containers
+- [ ] C3 `cloudana proxy` raw TCP (databases), then private networking per owner
+
+Notcho pilot (internal testers) after A1–A5 + B1–B2: Chrome runs with `--no-sandbox` inside gVisor.
+Paying Notcho users after C1 + C2 and a second server.
+
+## Owner decisions (approved 2026-12-14: 1–3 as recommended; 4 is the owner's purchase)
+1. Pilot Chrome with `--no-sandbox` under gVisor for internal testers only; paying users wait for C2 (recommended)
+2. Volume key escrow (wrapped copy held by Cloudana) so backups and moves are possible; disclosed in TRUST_TIERS (recommended)
+3. Bill kept volumes while stopped, as docs/PRICES_USD.md already says (recommended)
+4. SSD for the R440 Docker storage (purchase; ask Computus)
+
 # Cloudana — Operational Audit & Fixes
 
 ## Findings (verified against live prod 2026-05-27)
@@ -539,3 +577,12 @@ gated by advertised capabilities.
 ### Later (not in this plan)
 Firecracker VM tier · exit relays · confidential tier · Stripe live (owner activates the account; Terms + AUP first) ·
 provider USD payouts · community hosting opens (owner decision, TRUST_TIERS §3 rule 5) · browser desktops.
+
+## User controls for competitive pricing (2026-12-11)
+- [x] Monthly hosting spend cap: API, checks at create / restart / hourly re-hold, tests, docs/SPEND_CAPS.md (B-27)
+- [ ] Spend cap in the console and alerts at 80% / 100%
+- [ ] Bandwidth metering and a free allowance (B-28)
+- [ ] One-click data export (B-29)
+## Price revision (2026-12-11)
+- [x] vCPU $0.007, RAM $0.002, container disk $0.00005 per hour in API and console defaults, docs and the price test
+- [ ] Owner merges; API and console deploy together

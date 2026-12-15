@@ -7,7 +7,7 @@ export type ContainerSpec = {
   image: string;
   command?: string[];
   env?: Record<string, string>;
-  ports: { container: number; protocol?: "tcp" }[];
+  ports: { container: number; protocol?: "tcp"; name?: string }[];
   cpu: number; // millicores
   memMb: number;
   storageMb: number;
@@ -17,7 +17,14 @@ export type ContainerSpec = {
   gpu?: { count: number; minVramGb?: number; class?: string };
   /** GPU endpoints (docs/V4_ENDPOINTS_CONTRACT.md): report `running` only once GET path on the first port answers 2xx/3xx. */
   health?: { path?: string; startupGraceSec?: number };
+  /** A persistent volume mounted at workdir (agents ≥ 1.19.0, `container-volumes`): kept keepDays after a stop, as for workstations. */
+  volume?: { sizeGb: number; keepDays: number; encrypted?: boolean };
+  workdir?: string;
 };
+
+/** Where a container's volume goes: `target` in the container; `source` = an encrypted volume's directory, else the Docker volume cld-<id>. */
+export type VolumeMount = { target: string; source?: string };
+const MOUNT_PATH = /^\/[A-Za-z0-9._/-]*$/;
 
 export function docker(args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -47,8 +54,18 @@ const USER = /^\d{1,7}(:\d{1,7})?$/;
 /** User-defined bridge every tenant container joins; hardening.ts creates it and installs the egress rules. */
 export const TENANT_NETWORK = "cld-tenant";
 export const PIDS_LIMIT = 512;
-/** Non-root default for plain containers (workstations run the image's user: sshd, code-server…). */
+/** Non-root default for plain containers outside gVisor (workstations run the image's user: sshd, code-server…). */
 export const DEFAULT_USER = "1000:1000";
+/**
+ * Under gVisor a plain container without an explicit user runs as the image's own user, as images expect: nginx,
+ * postgres and most official images start as root, prepare their directories and drop to their own user. Root there
+ * is root of the gVisor sandbox, not of the host kernel (the model machines use: workstation.ts MACHINE_CAPS), and the
+ * egress rules live on the host. It gets back only what such images need: CHOWN, DAC_OVERRIDE and FOWNER to prepare
+ * directories, SETUID and SETGID to drop privileges, KILL for a root master to signal workers running as another user.
+ * Checked on the R440 (2026-12-13) with nginx:1.27, nginx:alpine, postgres:16-alpine and redis:7-alpine.
+ * No NET_RAW, MKNOD, SYS_CHROOT, SETPCAP, SETFCAP or AUDIT_WRITE; no-new-privileges stays.
+ */
+export const IMAGE_USER_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "KILL"];
 /** Tenant env keys that could steal GPUs or drivers from the host; always stripped and set by the agent. */
 const STRIPPED_ENV = /^(NVIDIA_|CUDA_VISIBLE_DEVICES$)/;
 
@@ -68,6 +85,27 @@ export function hardeningArgs(memMb: number, storageMb: number): string[] {
     "--storage-opt", `size=${Math.floor(storageMb)}m`,
     "--network", TENANT_NETWORK,
   ];
+}
+
+/**
+ * An image's VOLUME paths would become anonymous Docker volumes outside --storage-opt (uncapped host disk, left behind
+ * on removal). Each is shadowed by a tmpfs of at most storageMb instead: memory-backed, so it also counts against the
+ * container's memory limit, and gone with the container (plain containers keep no data). A path Docker's --mount
+ * syntax cannot carry safely refuses the start.
+ */
+export function volumeShadowArgs(paths: string[], storageMb: number): string[] {
+  return paths.flatMap((p) => {
+    if (!/^\/[A-Za-z0-9._\/-]*$/.test(p) || p.length > 256) throw new Error(`image volume path not supported: ${JSON.stringify(p).slice(0, 80)}`);
+    return ["--mount", `type=tmpfs,destination=${p},tmpfs-size=${Math.floor(storageMb)}m`];
+  });
+}
+
+/** The image's declared VOLUME paths (pulls it first; `docker run` then finds it present). */
+export async function dockerImageVolumes(image: string): Promise<string[]> {
+  await docker(["pull", image], 30 * 60_000);
+  const out = await docker(["image", "inspect", "--format", "{{json .Config.Volumes}}", image], 30_000);
+  const parsed = out && out !== "null" ? (JSON.parse(out) as Record<string, unknown>) : {};
+  return Object.keys(parsed ?? {});
 }
 
 /**
@@ -151,16 +189,39 @@ export function userArgs(user: string | undefined, fallback: string | undefined)
  * GPU containers also get 1 GB of /dev/shm (inference engines need it). `sandbox`: the node announced `sandbox`
  * (runs under gVisor unless it has GPUs — sandboxArgs).
  */
-export function dockerRunArgs(id: string, spec: ContainerSpec, env: Record<string, string>, hostPorts: number[], relayed = false, devices: number[] = [], sandbox = false): string[] {
+export function dockerRunArgs(
+  id: string,
+  spec: ContainerSpec,
+  env: Record<string, string>,
+  hostPorts: number[],
+  relayed = false,
+  devices: number[] = [],
+  sandbox = false,
+  imageVolumes: string[] = [],
+  volume?: VolumeMount,
+): string[] {
   if (typeof spec.image !== "string" || !spec.image || spec.image.startsWith("-")) throw new Error("invalid image");
   if (!(spec.cpu > 0) || !(spec.memMb > 0)) throw new Error("cpu and memMb must be positive");
-  // Plain containers never run as root (the API refuses it too); only workstations keep the image's user.
-  if (spec.user !== undefined && /^0(:\d{1,7})?$/.test(spec.user)) throw new Error("containers cannot run as root (uid 0)");
+  // An explicit root user is refused (the API refuses it too); an image's own root runs only under gVisor (below).
+  // Any run of zeros is uid/gid 0 to Docker ("00", "000:0"); the root group is refused too.
+  if (spec.user !== undefined && /^(0+(:\d+)?|\d+:0+)$/.test(spec.user)) throw new Error("containers cannot run as root (uid or gid 0)");
   const wanted = Number.isInteger(spec.gpu?.count) && spec.gpu!.count > 0 ? spec.gpu!.count : 0;
   if (devices.length !== wanted || devices.some((d) => !Number.isInteger(d) || d < 0)) throw new Error("GPU devices do not match gpu.count");
   const args = ["run", "-d", "--name", containerName(id), "--restart", "unless-stopped", ...sandboxArgs(sandbox, devices)];
   args.push(...hardeningArgs(spec.memMb, spec.storageMb), "--cpus", String(spec.cpu / 1000));
-  args.push(...userArgs(spec.user, DEFAULT_USER));
+  // "/data/" and "/data" are one mount point to Docker: compare and mount without the trailing slash.
+  if (volume) volume = { ...volume, target: volume.target.replace(/\/+$/, "") || "/" };
+  if (volume) {
+    const bad = (p: string) => !MOUNT_PATH.test(p) || p.length > 256 || p.split("/").includes("..");
+    if (bad(volume.target) || volume.target === "/" || (volume.source !== undefined && bad(volume.source))) throw new Error("invalid volume mount");
+    args.push(...(volume.source !== undefined ? ["--mount", `type=bind,source=${volume.source},target=${volume.target}`] : ["-v", `${volumeName(id)}:${volume.target}`]));
+  }
+  // An image VOLUME at or under the volume's mount point is the volume's to hold, not a tmpfs that would hide it.
+  const under = (p: string) => volume !== undefined && (p.replace(/\/+$/, "") === volume.target || p.startsWith(volume.target + "/"));
+  args.push(...volumeShadowArgs(imageVolumes.filter((p) => !under(p)), spec.storageMb));
+  // gVisor and no explicit user: the image's own user with IMAGE_USER_CAPS. Elsewhere (runc, GPUs): uid 1000, no caps.
+  if (sandbox && devices.length === 0 && spec.user === undefined) args.push(...IMAGE_USER_CAPS.map((c) => `--cap-add=${c}`));
+  else args.push(...userArgs(spec.user, DEFAULT_USER));
   // Explicit indices, never count=N (Docker would hand every container GPU 0); the inner quotes keep one --gpus field.
   if (devices.length) args.push("--gpus", `"device=${devices.join(",")}"`, "--shm-size=1g");
   spec.ports.forEach((p, i) => {
@@ -180,7 +241,7 @@ export const dockerRun = (args: string[]) => docker(args, 30 * 60_000);
 
 export async function dockerRemove(id: string): Promise<void> {
   try {
-    await docker(["rm", "-f", containerName(id)], 30_000);
+    await docker(["rm", "-f", "-v", containerName(id)], 30_000); // -v: its anonymous volumes too (named ones stay)
   } catch {} // already gone is fine
 }
 
@@ -272,5 +333,7 @@ export const realDocker = {
   volumeRemove: dockerVolumeRemove,
   gpuDevices: dockerGpuDevices,
   logs: dockerLogs,
+  imageVolumes: dockerImageVolumes,
 };
-export type DockerOps = typeof realDocker;
+/** imageVolumes is optional so selftest fakes without it start containers with no shadowed paths. */
+export type DockerOps = Omit<typeof realDocker, "imageVolumes"> & { imageVolumes?: (image: string) => Promise<string[]> };

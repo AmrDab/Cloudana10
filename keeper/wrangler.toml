@@ -15,7 +15,7 @@ crons = ["*/5 * * * *"]
 API_URL = "https://api.cloudana.io"
 RPC_URL = "https://sepolia.base.org"
 # Set after `contract/scripts/v2/deploy.ts` has run (shared/addresses.baseSepolia.json -> v2.CloudanaSettlementV2).
-SETTLEMENT_ADDRESS = "0x0000000000000000000000000000000000000000"
+SETTLEMENT_ADDRESS = "0xcDB23cB00Bba23f2d5E802a52AFEA6b9C1EEf03c"
 CHAIN_ID = "84532"
 # claimFor chunk size; 250 cold lane-A leaves ~15.5M gas, under the 2^24 per-tx cap (EIP-7825).
 CLAIM_CHUNK = "250"

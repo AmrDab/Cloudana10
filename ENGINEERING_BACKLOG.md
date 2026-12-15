@@ -136,6 +136,18 @@ certificate issuance through the gateway zone, `Host` → deployment mapping in 
 site deployed from the console answers on an owner's domain over HTTPS; takeover of a released hostname is refused by
 re-verification.
 
+**B-27 · Spend caps.** **First cut done 2026-12-11** (PROGRESS.md entry 50, `docs/SPEND_CAPS.md`): one monthly
+hosting cap per owner, checked at create, restart and every hourly re-hold; a key cannot raise it. Still open: counting
+compute jobs, alerts at 80% and 100% (email or webhook), and a cap control in the console.
+
+**B-28 · Bandwidth metering.** Hosting egress is neither measured per deployment nor charged. Acceptance: bytes out
+per deployment reported by the relay and the agent, reconciled per hour, a free monthly allowance and a per-GB price
+above it, shown on the bill. Needed before price comparisons with clouds that charge for egress are fair both ways.
+
+**B-29 · One-click data export.** A machine's volume can be copied out over SSH today; there is no export button or
+API. Acceptance: `POST /v1/deployments/{id}/export` produces a tar of the volume (or a site's files) the owner can
+download for 24 hours, without a running deployment.
+
 ### P2
 
 **B-16 · Settlement transparency and multi-party posting.** k-of-n posters in `CloudanaSettlementV2` (or a successor),

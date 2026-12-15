@@ -185,7 +185,7 @@ export default function DocsPage() {
               nano-dollars per tera-multiply-add (about $2.02 per H100-hour of matrix work) plus a $0.0001 base fee; that
               price moves at most ±2 % per hour toward a 70 % utilization target and holds when the network is idle.
               Hosting, containers, workstations and GPU endpoints are priced per hour: a static site $0.0014 (about $1 a
-              month), vCPU $0.010, RAM $0.0012 per GB, disk and volumes $0.0001 per GB, and GPUs by tier — standard
+              month), vCPU $0.007, RAM $0.002 per GB, container disk $0.00005 per GB, volumes $0.0001 per GB, and GPUs by tier — standard
               (under 40 GB) $0.30, large (40–80 GB, A100-class) $1.20, H100-class $2.00. Interruptible runs are half
               price. A quote is locked for five minutes. Settlement is in CLD and uses no oracle. Testnet prices
               are shown in dollars for reference; test CLD has no value. Users may add a ceiling; providers may add a

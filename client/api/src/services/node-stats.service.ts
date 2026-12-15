@@ -26,6 +26,22 @@ export function nodeEventStatement(address: string, message: string, level: Node
     .bind(crypto.randomUUID(), normalizeAddress(address), now, level, message.slice(0, 200));
 }
 
+/**
+ * Cron: a bound node whose heartbeats stopped more than `activeSeconds` ago gets offline_at and one warn event
+ * ("went offline · last heartbeat <ISO>"); the next beat clears offline_at (touchNode) and logs "back online after …".
+ * Nodes silent for longer than the event retention get offline_at without an event. Returns the events written.
+ */
+export async function markOfflineNodes(now: number, activeSeconds: number): Promise<number> {
+  const db = getD1();
+  const rows = await db
+    .prepare("UPDATE nodes SET offline_at = ? WHERE payout IS NOT NULL AND offline_at IS NULL AND last_seen IS NOT NULL AND last_seen < ? RETURNING address, last_seen")
+    .bind(now, now - activeSeconds * 1000)
+    .all<{ address: string; last_seen: number }>();
+  const recent = (rows.results ?? []).filter((r) => r.last_seen >= now - EVENTS_KEEP_DAYS * 24 * HOUR_MS);
+  if (recent.length) await db.batch(recent.map((r) => nodeEventStatement(r.address, `went offline · last heartbeat ${new Date(r.last_seen).toISOString().slice(0, 16)}Z`, "warn", now)));
+  return recent.length;
+}
+
 /** "4 min", "3 h 5 min", "2 d 7 h". */
 export function formatDuration(ms: number): string {
   const min = Math.round(ms / 60_000);
@@ -82,10 +98,10 @@ export interface Uptime {
 const WINDOWS = { h24: 24, d7: 24 * 7, d30: 24 * 30 } as const;
 
 /**
- * Uptime per node of a payout wallet, one row per node (beats before the node was bound are not counted). Each hour
- * counts at most BEATS_PER_HOUR: extra beats in one hour cannot cover an outage in another.
+ * Uptime per node of a payout wallet (null: every bound node), one row per node (beats before the node was bound are
+ * not counted). Each hour counts at most BEATS_PER_HOUR: extra beats in one hour cannot cover an outage in another.
  */
-export async function uptimeByNode(payout: string, now = Date.now()): Promise<Map<string, Uptime>> {
+export async function uptimeByNode(payout: string | null, now = Date.now()): Promise<Map<string, Uptime>> {
   const cur = hourOf(now);
   const from = (h: number) => `MAX(${cur - h + 1}, COALESCE(n.bound_at, 0) / ${HOUR_MS})`;
   const rows = await getD1()
@@ -94,9 +110,9 @@ export async function uptimeByNode(payout: string, now = Date.now()): Promise<Ma
         `SUM(CASE WHEN u.hour >= ${from(WINDOWS.h24)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS h24, ` +
         `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d7)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS d7, ` +
         `SUM(CASE WHEN u.hour >= ${from(WINDOWS.d30)} THEN MIN(u.beats, ${BEATS_PER_HOUR}) ELSE 0 END) AS d30 ` +
-        "FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout = ? AND u.hour >= ? GROUP BY u.address",
+        "FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout = COALESCE(?, n.payout) AND u.hour >= ? GROUP BY u.address",
     )
-    .bind(normalizeAddress(payout), cur - WINDOWS.d30 + 1)
+    .bind(payout === null ? null : normalizeAddress(payout), cur - WINDOWS.d30 + 1)
     .all<{ address: string; bound_at: number | null; first_hour: number; h24: number; d7: number; d30: number }>();
   const out = new Map<string, Uptime>();
   for (const r of rows.results ?? []) {

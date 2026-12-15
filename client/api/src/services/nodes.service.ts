@@ -30,6 +30,8 @@ export interface NodeRow {
   /** /24 or /48 and ASN last seen (storage copy placement; docs/V4_STORAGE_PHASE1_CONTRACT.md). */
   net_prefix?: string | null;
   asn?: number | null;
+  /** Region derived from Cloudflare's view of its requests (docs/REGIONS.md); its fleet's region_override wins. */
+  region?: string | null;
   /** Last heartbeat that reported an open relay socket (docs/V4_RELAY_CONTRACT.md). */
   relay_at?: number | null;
   /** Administrative state (B-8); null on rows older than the column = active. */
@@ -54,6 +56,8 @@ export interface NodeManifest {
   ramGB: number;
   gpus: { name: string; vramGB: number }[];
   os: string;
+  /** Size of the disk holding the node's container data and volumes (agent ≥ 1.18.0); tenants get it less a reserve. */
+  diskGB?: number;
 }
 
 export const BIND_MAX_AGE_MS = 10 * 60_000;
@@ -285,7 +289,7 @@ export async function touchNode(
     db
       .prepare(
         "UPDATE nodes SET last_seen = ?1, relay_at = COALESCE(?2, relay_at), agent_version = COALESCE(?3, agent_version), " +
-          `usage_json = ${usage}, usage_at = CASE WHEN ?4 IS NULL THEN usage_at ELSE ?1 END WHERE address = ?5`,
+          `usage_json = ${usage}, usage_at = CASE WHEN ?4 IS NULL THEN usage_at ELSE ?1 END, offline_at = NULL WHERE address = ?5`,
       )
       .bind(now, opts.relay ? now : null, opts.agentVersion ?? null, opts.usage ?? null, key),
     // Known nodes only: any key can sign a heartbeat, and buckets for unknown addresses would only grow the table.

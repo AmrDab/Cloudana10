@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { open, sealedEnvAad, volumeKeyAad } from "../../shared/sealed.ts";
 import { findFreePort, serveSite, writeSite, type StaticSpec } from "./hosting.ts";
-import { dockerRunArgs, imageAllowed, realDocker, type ContainerSpec, type DockerOps } from "./container.ts";
+import { dockerRunArgs, imageAllowed, realDocker, type ContainerSpec, type DockerOps, type VolumeMount } from "./container.ts";
 import { preStartCheck, type HardeningResult } from "./hardening.ts";
 import type { GpuInfo } from "./hardware.ts";
 import { isVolumeKey, type EncryptedVolumes } from "./volumes.ts";
@@ -20,12 +20,17 @@ import {
   workstationEnv,
   workstationReport,
   workstationRunArgs,
+  workdirOf,
   type KeptVolume,
   type WorkstationPorts,
   type WorkstationSpec,
 } from "./workstation.ts";
 
 export type Kind = "static" | "container" | "workstation";
+
+/** Days a stopped deployment's volume is kept: a workstation always has one; a container only with spec.volume (else undefined: no volume). */
+export const volumeKeepDays = (kind: Kind, spec: unknown): number | undefined =>
+  kind === "workstation" || (kind === "container" && (spec as ContainerSpec | undefined)?.volume) ? keepDaysOf(spec) : undefined;
 
 export interface DeploymentCommand {
   id: string;
@@ -39,6 +44,12 @@ export interface DeploymentCommand {
   relayed?: boolean;
   /** Workstation with volume.encrypted: its volume key, sealed to this node with volumeKeyAad(id) (volumes.ts). */
   volumeKey?: string;
+  /**
+   * The env keys the template declares secret (agents ≥ 1.16.0; workstation starts with sealedEnv): only these are taken
+   * from the opened payload, so a sealed key cannot override plain spec env (e.g. a Coder workspace's CODER_AGENT_URL).
+   * Absent: every key in the payload, as before.
+   */
+  secretKeys?: string[];
 }
 
 /** Prefix of the `failed` message when this node cannot serve a deployment at all (the API re-queues it elsewhere). */
@@ -63,6 +74,7 @@ export interface DeploymentRecord {
   kind: Kind;
   port: number | null; // host port HTTP is served on: the site, the first container port, a workstation's web port (null: none)
   ports?: number[]; // every host port it holds (absent on records written by agents < 1.1.0: then [port])
+  portNames?: (string | null)[]; // container: the spec's port names, index for index with ports (1.20.0, named ports)
   /** Served through the relay: listens / is published on 127.0.0.1 and reports no endpoint. Fixed at start. */
   relayed?: boolean;
   specHash: string; // sha256 hex of JSON.stringify(spec)
@@ -185,10 +197,25 @@ export class DeploymentManager {
     return port === null || relayed ? undefined : `http://${this.o.publicHost}:${port}`;
   }
 
-  /** Where the relay forwards a request for deployment `id`: its local HTTP port and kind; null when not served here. */
-  localTarget(id: string): { port: number; kind: Kind } | null {
-    const r = this.records.get(id);
+  /**
+   * Where the relay forwards a request for `dep`: the deployment's local HTTP port and kind; null when not served here.
+   * `dep` may be `<id>--<name>` (named ports, A4): the host port of the container port so named, only when relayed.
+   */
+  localTarget(dep: string): { port: number; kind: Kind } | null {
+    const named = this.namedPort(dep);
+    if (named !== undefined) return named;
+    const r = this.records.get(dep);
     return r && r.port !== null ? { port: r.port, kind: r.kind } : null;
+  }
+
+  /** `<id>--<name>`: the named port's target (null: no such deployment or name here); undefined: `dep` names no port. */
+  private namedPort(dep: string): { port: number; kind: Kind } | null | undefined {
+    const i = dep.indexOf("--");
+    if (i < 0) return undefined;
+    const r = this.records.get(dep.slice(0, i));
+    const at = r?.portNames?.indexOf(dep.slice(i + 2)) ?? -1;
+    const port = r && r.relayed && at >= 0 ? r.ports?.[at] : undefined;
+    return port !== undefined ? { port, kind: r!.kind } : null;
   }
 
   /**
@@ -197,6 +224,9 @@ export class DeploymentManager {
    * a workstation's web port. "refused": it runs here but has no such port; null: not here.
    */
   streamPort(id: string, cls: "ssh" | "web"): number | "refused" | null {
+    // A named port's WebSockets (`<id>--<name>`, class web): that port, nothing else.
+    const named = this.namedPort(id);
+    if (named !== undefined) return named === null ? null : cls === "web" ? named.port : "refused";
     const r = this.records.get(id);
     if (!r) return null;
     if (!r.relayed || r.kind === "static") return "refused";
@@ -207,6 +237,11 @@ export class DeploymentManager {
   /** Whether this agent runs, or is starting, the deployment (the ops server answers logs only for these). */
   knows(id: string): boolean {
     return this.records.has(id) || this.busy.has(id);
+  }
+
+  /** No start/stop/purge in flight and no status report waiting: a safe point to restart the agent (auto-update.ts). */
+  idle(): boolean {
+    return this.busy.size === 0 && this.pending.size === 0;
   }
 
   private save() {
@@ -307,7 +342,7 @@ export class DeploymentManager {
           this.records.set(r.id, { ...r, port, ports: [port] });
           this.o.log(`deployment ${r.id}: resumed static site on :${port}`);
           await this.send(r.id, { status: "running", endpoint: this.endpoint(port, r.relayed) });
-        } else if (r.kind === "workstation" && this.o.volumes?.has(r.id) && !this.o.volumes.isOpen(r.id)) {
+        } else if (this.o.volumes?.has(r.id) && !this.o.volumes.isOpen(r.id)) {
           await this.volumeLocked(r);
         } else if (await this.dk.running(r.id)) {
           this.o.log(`deployment ${r.id}: container still running`);
@@ -394,7 +429,7 @@ export class DeploymentManager {
     let extra: Pick<DeploymentRecord, "keepDays" | "report" | "gpus" | "sshPort"> = {};
     // A kept volume started again (a resume, or a reopen after a restart): out of the kept list while the start uses it,
     // so housekeeping can never erase it; if the start fails, it goes back as it was (never erased by a failed start).
-    const kept = kind === "workstation" ? this.kept.get(id) : undefined;
+    const kept = kind !== "static" ? this.kept.get(id) : undefined;
     if (kept) {
       this.kept.delete(id);
       this.saveVolumes();
@@ -413,16 +448,17 @@ export class DeploymentManager {
         if (!h.ok) throw new Error(`${NODE_CANNOT_SERVE} hardening check failed: ${h.reason}`);
       }
       if (kind === "static") ports = [await this.startStatic(id, cmd.spec as StaticSpec, relayed)];
-      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed));
-      else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey));
+      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed, cmd.secretKeys, cmd.volumeKey));
+      else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey, cmd.secretKeys));
       else throw new Error(`unknown kind ${JSON.stringify(kind)}`);
     } catch (err) {
-      await this.cleanup(id, kind, keepDaysOf(cmd.spec), kept);
+      await this.cleanup(id, kind, volumeKeepDays(kind, cmd.spec), kept);
       throw err;
     }
     // The port HTTP is served on (what the relay forwards to): a workstation's web port (none when SSH-only), else the first.
     const port = (kind === "workstation" && !(cmd.spec as WorkstationSpec).access.web ? undefined : ports[0]) ?? null;
-    this.records.set(id, { id, kind, port, ports, specHash, startedAt: Date.now(), ...extra, ...(relayed && { relayed }) });
+    const names = kind === "container" ? ((cmd.spec as ContainerSpec).ports ?? []).map((p) => (typeof p.name === "string" ? p.name : null)) : [];
+    this.records.set(id, { id, kind, port, ports, specHash, startedAt: Date.now(), ...extra, ...(relayed && { relayed }), ...(names.some(Boolean) && { portNames: names }) });
     this.save();
     this.o.log(`deployment ${id}: ${kind} running${ports.length === 0 ? "" : ` on :${ports.join(",")}`}${relayed ? " (relayed)" : ""}`);
     await this.send(id, extra.report ?? { status: "running", endpoint: this.endpoint(port, relayed) });
@@ -435,13 +471,25 @@ export class DeploymentManager {
     return port;
   }
 
-  private async startContainer(id: string, spec: ContainerSpec, sealedEnv: string | undefined, relayed: boolean): Promise<{ ports: number[]; gpus?: number[] }> {
+  private async startContainer(
+    id: string,
+    spec: ContainerSpec,
+    sealedEnv: string | undefined,
+    relayed: boolean,
+    secretKeys?: unknown,
+    volumeKey?: string,
+  ): Promise<{ ports: number[]; gpus?: number[]; keepDays?: number }> {
     if (!spec || !Array.isArray(spec.ports)) throw new Error("container spec has no ports array");
+    const encrypted = spec.volume?.encrypted === true;
+    if (encrypted && !this.o.volumes) throw new Error(`${NODE_CANNOT_SERVE} this node has no encrypted volumes`);
+    const mount: VolumeMount | undefined = spec.volume
+      ? { target: workdirOf(spec as WorkstationSpec), ...(encrypted && { source: this.o.volumes!.dataDir(id) }) }
+      : undefined;
     // Reserve GPUs before the first await so concurrent starts cannot pick the same device (as workstations do).
     const used = new Set([...this.gpuAlloc.values()].flat());
     const gpus = pickGpus(gpuCountOf(spec), this.o.gpus ?? this.o.gpuCount ?? 0, used, spec.gpu?.minVramGb, spec.gpu?.class);
     if (gpus.length) this.gpuAlloc.set(id, gpus);
-    const env: Record<string, string> = { ...(spec.env ?? {}), ...this.openSealed(id, sealedEnv) };
+    const env: Record<string, string> = { ...(spec.env ?? {}), ...this.openSealed(id, sealedEnv, secretKeys) };
     const taken = this.takenPorts();
     const hostPorts: number[] = [];
     for (let i = 0; i < spec.ports.length; i++) {
@@ -449,12 +497,20 @@ export class DeploymentManager {
       taken.add(p);
       hostPorts.push(p);
     }
-    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true); // validates before touching Docker
-    await this.dk.remove(id); // a stale container with this name would make `docker run` fail
+    dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, [], mount); // validates before touching Docker
+    const volumes = this.dk.imageVolumes ? await this.dk.imageVolumes(spec.image) : [];
+    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, volumes, mount);
+    await this.dk.remove(id); // a stale container with this name would make `docker run` fail; nothing may hold the volume while it is (re)opened
+    if (encrypted) {
+      await this.o.volumes!.prepare(id, spec.volume!.sizeGb * 1024, this.openVolumeKey(id, volumeKey));
+      this.o.log(`deployment ${id}: encrypted volume cld-${id} open`);
+    } else if (spec.volume) {
+      this.o.log(`deployment ${id}: volume cld-${id} ${await this.dk.volumeEnsure(id)}`);
+    }
     await this.dk.run(args);
     if (gpus.length) this.o.log(`deployment ${id}: GPU device(s) ${gpus.join(",")}`);
     if (spec.health) await this.waitHealthy(id, hostPorts[0], spec.health);
-    return { ports: hostPorts, ...(gpus.length && { gpus }) };
+    return { ports: hostPorts, ...(gpus.length && { gpus }), ...(spec.volume && { keepDays: keepDaysOf(spec) }) };
   }
 
   /**
@@ -479,8 +535,10 @@ export class DeploymentManager {
   /**
    * Secrets are opened under the aad of the deployment that is about to start (shared/sealed.ts v2): a payload sealed
    * for another deployment — however it got onto this id's instruction — fails its tag and nothing is injected.
+   * With `secretKeys` (signed, from the template) only those keys are taken: any other key in the payload is dropped,
+   * so it can never override plain spec env. Without it (older API, or no declared secrets) every key, as before.
    */
-  private openSealed(id: string, sealedEnv?: string): Record<string, string> {
+  private openSealed(id: string, sealedEnv?: string, secretKeys?: unknown): Record<string, string> {
     if (!sealedEnv) return {};
     let secret: unknown;
     try {
@@ -490,7 +548,13 @@ export class DeploymentManager {
       throw new Error(`could not open sealed env (${why})`);
     }
     if (!secret || typeof secret !== "object" || Array.isArray(secret)) throw new Error("sealed env is not an object");
-    return secret as Record<string, string>;
+    if (secretKeys === undefined) return secret as Record<string, string>;
+    // Malformed (not a list of names): nothing is taken, never everything.
+    const allowed = new Set(Array.isArray(secretKeys) ? secretKeys.filter((k): k is string => typeof k === "string") : []);
+    const kept = Object.entries(secret).filter(([k]) => allowed.has(k));
+    const dropped = Object.keys(secret).filter((k) => !allowed.has(k));
+    if (dropped.length) this.o.log(`deployment ${id}: sealed env keys not declared secret, ignored: ${dropped.join(", ")}`);
+    return Object.fromEntries(kept) as Record<string, string>;
   }
 
   /**
@@ -519,6 +583,7 @@ export class DeploymentManager {
     sealedEnv: string | undefined,
     relayed: boolean,
     volumeKey?: string,
+    secretKeys?: unknown,
   ): Promise<{ ports: number[]; keepDays: number; report: StatusBody; gpus: number[]; sshPort?: number }> {
     validateWorkstation(spec);
     const encrypted = spec.volume?.encrypted === true;
@@ -535,7 +600,7 @@ export class DeploymentManager {
     const gpus = pickGpus(gpuCountOf(spec), this.o.gpus ?? this.o.gpuCount ?? 0, used, spec.gpu?.minVramGb, spec.gpu?.class);
     this.gpuAlloc.set(id, gpus);
     const token = spec.tokenEnv && spec.access.web ? newWebToken() : undefined;
-    const env = workstationEnv(spec, this.openSealed(id, sealedEnv), token);
+    const env = workstationEnv(spec, this.openSealed(id, sealedEnv, secretKeys), token);
     const taken = this.takenPorts();
     const ports: WorkstationPorts = {};
     for (const k of ["web", "ssh"] as const) {
@@ -619,7 +684,7 @@ export class DeploymentManager {
 
   private async stop(id: string, kind: Kind, spec?: unknown) {
     const rec = this.records.get(id);
-    await this.cleanup(id, rec?.kind ?? kind, rec?.keepDays ?? keepDaysOf(spec));
+    await this.cleanup(id, rec?.kind ?? kind, rec ? rec.keepDays : volumeKeepDays(kind, spec));
     if (rec) {
       this.records.delete(id);
       this.save();
@@ -629,7 +694,8 @@ export class DeploymentManager {
   }
 
   /**
-   * Close the server / remove the container (a workstation's volume is kept) and delete site files. Best-effort.
+   * Close the server / remove the container (a volume is kept: a workstation's always, a container's when it has one, i.e.
+   * keepDays is set) and delete site files. Best-effort.
    * `kept`: the volume was kept before a start that failed: it goes back to the kept list as it was.
    */
   private async cleanup(id: string, kind: Kind, keepDays?: number, kept?: KeptVolume) {
@@ -641,13 +707,11 @@ export class DeploymentManager {
         server.closeAllConnections();
       });
     }
-    if (kind === "container") {
+    if (kind === "container" || kind === "workstation") {
       await this.dk.remove(id);
       this.gpuAlloc.delete(id);
     }
-    if (kind === "workstation") {
-      await this.dk.remove(id);
-      this.gpuAlloc.delete(id);
+    if (kind === "workstation" || (kind === "container" && keepDays !== undefined)) {
       await this.o.volumes?.close(id); // an encrypted volume is unmounted and closed: the kernel forgets its key
       if (kept) {
         this.kept.set(id, kept);

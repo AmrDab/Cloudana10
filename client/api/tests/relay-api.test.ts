@@ -273,7 +273,7 @@ describe("workstation webPath", () => {
 describe("what goes through the relay", () => {
   it("relays a container on a relay node but keeps workstations off nodes without a public host", async () => {
     const node = privateKeyToAccount(generatePrivateKey());
-    expect((await announce(node, ["matmul", "hosting", "container", "relay"])).status).toBe(200);
+    expect((await announce(node, ["matmul", "hosting", "container", "relay", "any-image"])).status).toBe(200);
     const addr = node.address.toLowerCase();
     await getD1().prepare("UPDATE nodes SET payout = ?, fleet_id = 'fleet-1' WHERE address = ?").bind("0x" + "e".repeat(40), addr).run();
     await getD1().prepare("UPDATE deployments SET status = 'stopped', stop_acked_at = 1 WHERE status = 'queued'").run();
@@ -300,11 +300,11 @@ describe("what goes through the relay", () => {
   // Owner decision 2026-10-21 (B-13): while the relay runs, direct serving stays only for workstations.
   async function directNode(): Promise<string> {
     const node = privateKeyToAccount(generatePrivateKey());
-    expect((await announce(node, ["matmul", "hosting", "container"])).status).toBe(200);
+    expect((await announce(node, ["matmul", "hosting", "container", "any-image"])).status).toBe(200);
     const addr = node.address.toLowerCase();
     await getD1()
       .prepare("UPDATE nodes SET payout = ?, fleet_id = 'fleet-1', public_host = '203.0.113.7', work_types = ? WHERE address = ?")
-      .bind("0x" + "e".repeat(40), JSON.stringify(["matmul", "hosting", "container"]), addr)
+      .bind("0x" + "e".repeat(40), JSON.stringify(["matmul", "hosting", "container", "any-image"]), addr)
       .run();
     directNodes.set(addr, node);
     return addr;

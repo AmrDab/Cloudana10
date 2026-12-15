@@ -255,7 +255,8 @@ function Detail({ w }: { w: Workstation }) {
               <dt className="text-faint">Volume</dt>
               <dd className="text-text">{w.spec.volume ? `${w.spec.volume.sizeGb} GB · kept ${w.spec.volume.keepDays} d after stop` : "none"}</dd>
               <dt className="text-faint">Node</dt><dd><Hash value={w.node} className="text-[12px]" /><FleetTag fleet={w.nodeFleet} /></dd>
-              {w.placement && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {w.placement.fleetId}</dd></>)}
+              {w.placement?.fleetId && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {w.placement.fleetId}</dd></>)}
+              {w.placement?.region && (<><dt className="text-faint">Region</dt><dd className="text-text">{w.placement.region}</dd></>)}
               {w.trust && (<><dt className="text-faint">Trust</dt><dd className="text-text">{w.trust}</dd></>)}
             </dl>
           </div>

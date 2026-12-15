@@ -4,6 +4,7 @@ import { verifyTicket } from "../../shared/relay-ticket.js";
 import type { Env } from "./node.js";
 
 export { RelayNode } from "./node.js";
+export { RateLimiterDO } from "./rate-limiter.js";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

@@ -12,7 +12,10 @@ import { initStorage, getD1 } from "./lib/storage.js";
 import { resetEnv } from "./config/env.js";
 import { relayFromBinding, setRelay } from "./lib/relay.js";
 import { r2Artifacts, setArtifactStore } from "./lib/artifacts.js";
-import { setRateLimiters } from "./middleware/rate-limit.js";
+import { setRateLimiters, setStrictCounter } from "./middleware/rate-limit.js";
+
+/** RPC surface of relay/src/rate-limiter.ts RateLimiterDO. */
+type StrictStub = { hit(limit: number, windowSec: number): Promise<{ success: boolean; remaining: number }> };
 
 type Bindings = {
   DB: D1Database;
@@ -21,6 +24,8 @@ type Bindings = {
   RELAY?: DurableObjectNamespace;
   /** Job artifacts (R2 cloudana-artifacts); absent → finished jobs keep their matrices in D1. */
   ARTIFACTS?: R2Bucket;
+  /** Strict rate-limit counters (RateLimiterDO on cloudana-relay); absent → the approximate RL_* bindings / KV. */
+  RATE_LIMITER?: DurableObjectNamespace;
   [key: string]: unknown;
 };
 
@@ -38,6 +43,8 @@ const bindBindings: MiddlewareHandler<AppEnv<Bindings>> = async (c, next) => {
   setRelay(c.env.RELAY ? relayFromBinding(c.env.RELAY) : null);
   setArtifactStore(c.env.ARTIFACTS ? r2Artifacts(c.env.ARTIFACTS) : null);
   setRateLimiters(c.env);
+  const ns = c.env.RATE_LIMITER;
+  setStrictCounter(ns ? { hit: (key, limit, windowSec) => (ns.get(ns.idFromName(key)) as unknown as StrictStub).hit(limit, windowSec) } : null);
   await next();
 };
 

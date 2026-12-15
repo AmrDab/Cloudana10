@@ -6,8 +6,8 @@ import { getD1 } from "../lib/storage.js";
 import type { Template, TemplateCategory, TemplateRun } from "../types/template.js";
 
 const RUN_KEYS: (keyof TemplateRun)[] = [
-  "kind", "category", "curated", "image", "command", "ports", "cpu", "memMb", "storageMb", "secretEnv", "env", "files",
-  "gpu", "access", "workdir", "sshPort", "tokenEnv", "tokenQuery",
+  "kind", "category", "curated", "image", "command", "ports", "cpu", "memMb", "storageMb", "secretEnv", "env", "requiredEnv", "files",
+  "gpu", "access", "workdir", "sshPort", "tokenEnv", "tokenQuery", "health",
 ];
 
 /** The `config` column also carries the V3 run fields (under `run`), so no table change is needed. */

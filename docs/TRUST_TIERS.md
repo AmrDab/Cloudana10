@@ -62,6 +62,12 @@ As built in the scheduler (phase 1, 2026-11-16), where it is more precise than t
   refused at create (400).
 - Un-verifying a fleet re-queues its live verified work for other verified fleets; work *pinned* to that fleet waits
   in the queue until it is verified again (un-verifying can be undone; revoking cannot, and fails pinned work).
+- Containers under gVisor (decision 2026-12-13, owner: "what's best and scalable"): a non-GPU container without an
+  explicit `user` runs as the image's own user, usually root inside the sandbox, so official images (nginx, postgres,
+  redis) start as their authors intended. Six capabilities come back: CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
+  KILL (`IMAGE_USER_CAPS`, node-agent/src/container.ts); no-new-privileges, the pid/memory/disk caps and the host's
+  egress rules stay. Without gVisor (runc, GPU containers) the old rule holds: uid 1000, no capabilities. An explicit
+  `user` of 0 is still refused everywhere.
 - Machines (phase 4, docs/WORKSTATIONS.md §11; decision accepted 2026-11-16): the tenant logs in as **root by key**;
   `cloudana` (uid 1000) is the unprivileged account. Root is root inside the gVisor sandbox, with no-new-privileges on
   and only seven capabilities added back: SETUID, SETGID, SYS_CHROOT, CHOWN, FOWNER, DAC_OVERRIDE, AUDIT_WRITE
@@ -84,6 +90,8 @@ to the provider. The policy:
   home IPs blocklisted.
 - **New:** one abuse switch: a report against a deployment can stop it and suspend the tenant account (admin action),
   and the provider sees why in the console.
+- **Logged:** connection metadata (time, deployment, protocol, destination IP and port; never content), 30 days, on the
+  node (agent ≥ 1.15.0), read only to trace an abuse report (docs/ABUSE.md §1).
 - **Later:** per-container bandwidth caps; then **exit relays**: tenant traffic leaves through Cloudana's own exit
   servers, so the provider's IP is never seen at all. That costs bandwidth, so it waits for revenue.
 

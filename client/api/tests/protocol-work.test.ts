@@ -14,6 +14,7 @@ import { PROTOCOL_ACCOUNT, closeEpochs, epochOf, ledgerSummary } from "../src/se
 import { A, B, HOUR, freshNode, n, setEnv, user } from "./helpers/sampled.js";
 
 const BUDGET = 1_000_000;
+const FLEET = "flt_0000000000000ver"; // verified in beforeAll: only verified fleets take protocol work
 const UNITS = 64 * 64 * 64;
 const T = Date.now() - 14 * 24 * HOUR; // the jobs' own epochs, well before now
 
@@ -33,12 +34,16 @@ describe("protocol work", () => {
   beforeAll(async () => {
     await setupV1Db({ PROTOCOL_WORK: "on", CLUSTER_N_MIN: "2", CLUSTER_S_CAP: "0.5", EPOCH_SUBSIDY_BUDGET_UCLD: String(BUDGET), VERIFY_WARMUP_JOBS: "0", PAY_HOLD_SECONDS: "86400", EPOCH_SECONDS: "3600" });
     await creditUcld(user, 1_000_000);
+    await getD1()
+      .prepare("INSERT INTO fleets (id, owner, name, token_hash, created_at, verified_at) VALUES (?, ?, 'Verified racks', 'h', 1, 1)")
+      .bind(FLEET, user)
+      .run();
   });
 
   it("issues one job per idle node when the queue is empty, none when off or when a user job waits", async () => {
-    const w1 = await freshNode();
-    const w1b = await freshNode(w1.payout);
-    const w2 = await freshNode();
+    const w1 = await freshNode(undefined, FLEET);
+    const w1b = await freshNode(w1.payout, FLEET);
+    const w2 = await freshNode(undefined, FLEET);
     setEnv({ PROTOCOL_WORK: "off" });
     expect(await issueProtocolWork()).toBe(0);
     setEnv({ PROTOCOL_WORK: "on" });
@@ -118,11 +123,31 @@ describe("protocol work", () => {
   it("drops a protocol job nobody took in 10 minutes", async () => {
     await getD1().prepare("UPDATE nodes SET last_seen = 0").run();
     await getD1().prepare("DELETE FROM work_jobs WHERE status = 'queued'").run();
-    const { node } = await freshNode();
+    const { node } = await freshNode(undefined, FLEET);
     expect(await issueProtocolWork()).toBe(1);
     await getD1().prepare("UPDATE nodes SET last_seen = 0 WHERE address = ?").bind(node).run();
     expect(await queuedProtocol()).toBe(1);
     expect(await issueProtocolWork(Date.now() + 601_000)).toBe(0);
     expect(await queuedProtocol()).toBe(0);
+  });
+
+  it("gives protocol work only to nodes in a verified, unrevoked fleet (sybil wallets on unverified nodes get none)", async () => {
+    await getD1().prepare("DELETE FROM work_jobs WHERE status IN ('queued','assigned')").run();
+    await getD1().prepare("UPDATE nodes SET last_seen = 0").run();
+    await getD1().prepare("INSERT INTO fleets (id, owner, name, token_hash, created_at, verified_at, revoked_at) VALUES ('flt_00000000000revok', ?, 'Revoked', 'h-revoked', 1, 1, 2)").bind(user).run();
+    const loose = await Promise.all([freshNode(), freshNode(), freshNode()]); // three payout wallets, no fleet
+    const revoked = await freshNode(undefined, "flt_00000000000revok");
+    expect(await issueProtocolWork()).toBe(0);
+
+    const verified = await freshNode(undefined, FLEET);
+    expect(await issueProtocolWork()).toBe(1);
+    expect(await runAssignment()).toBe(1);
+    expect(await getActiveAssignment(verified.node)).toBeTruthy();
+    for (const { node } of [...loose, revoked]) expect(await getActiveAssignment(node)).toBeNull();
+
+    // A queued protocol job stays queued rather than go to an unverified idle node.
+    await getD1().prepare("INSERT INTO work_jobs (id, owner, work_type, n, a_json, b_json, price_ucld, public, protocol, status, created_at) VALUES ('proto-left', ?, 'matmul', 64, '[]', '[]', 0, 1, 1, 'queued', ?)").bind(PROTOCOL_ACCOUNT, Date.now()).run();
+    expect(await runAssignment()).toBe(0);
+    expect((await getWorkJob("proto-left"))!.status).toBe("queued");
   });
 });

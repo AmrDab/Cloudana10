@@ -14,6 +14,7 @@ import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
 import { priceUcldPerHour } from "../src/services/deployment-spec.js";
+import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 import { runDutiesCron } from "../src/services/deployment-duties.service.js";
 
 const SECRET = "r".repeat(40);
@@ -224,6 +225,44 @@ describe("placement", () => {
     expect(await beat(consumer)).toEqual([]); // 4090s are consumer parts
     const dc = await node(["matmul", "hosting", "container", "gpu", "relay"], { gpus: [{ name: "NVIDIA A100-SXM4-80GB", vramGB: 80 }] });
     expect(await beat(dc)).toEqual([expect.objectContaining({ id: (await replicas(id))[0].id, imageAllowed: true })]);
+  });
+});
+
+describe("CPU endpoints (no GPU)", () => {
+  /** A relay CPU node: no GPUs, no `gpu` capability, sandboxed. */
+  const relayCpuNode = (extra: string[] = []) => node(["matmul", "hosting", "container", "relay", "sandbox", "egress-v2", ...extra], { gpus: [] });
+  const llama = CPU_SERVING_TEMPLATES.find((t) => t.id === "cpu-llama-cpp")!;
+  /** The curated llama.cpp template as an endpoint, with the model the user names. */
+  const CPU_ENDPOINT = {
+    image: llama.image, port: llama.ports![0], cpu: llama.cpu, memMb: llama.memMb, storageMb: llama.storageMb,
+    env: { ...llama.env, LLAMA_ARG_HF_REPO: "someone/their-model-GGUF" }, health: llama.health, replicas: 2,
+  };
+
+  it("places a curated CPU template's replicas on relay CPU nodes without GPUs or any-image, and sends no gpu", async () => {
+    const u = await user();
+    const res = await create(u.jwt, CPU_ENDPOINT);
+    expect(res.status).toBe(201);
+    const id = (await res.json()).id as string;
+    const [r1, r2] = await replicas(id);
+    expect(JSON.parse(r1.spec_json)).toMatchObject({ health: { path: "/health" }, ports: [{ container: 8080 }] });
+    expect(JSON.parse(r1.spec_json).gpu).toBeUndefined();
+    const a = await relayCpuNode();
+    const b = await relayCpuNode();
+    expect(await beat(a)).toEqual([expect.objectContaining({ id: r1.id, action: "start", relayed: true, imageAllowed: true })]);
+    expect(await beat(b)).toEqual([expect.objectContaining({ id: r2.id, action: "start", relayed: true, imageAllowed: true })]);
+    // The price is the container formula: no GPU in it.
+    expect((await row(id))!.price_ucld_per_hour).toBe(priceUcldPerHour("endpoint", { ...CPU_ENDPOINT, auth: "key" } as any));
+  });
+
+  it("gpu.count 0 with an image outside the curated list goes to a relay any-image CPU node, never refused for lacking GPUs", async () => {
+    const u = await user();
+    const id = (await (await create(u.jwt, { ...ENDPOINT, gpu: { count: 0 }, replicas: 1 })).json()).id as string;
+    const [r1] = await replicas(id);
+    expect(await beat(await relayCpuNode())).toEqual([]); // no any-image: vLLM is not curated
+    const cpu = await relayCpuNode(["any-image"]);
+    expect(await beat(cpu)).toEqual([expect.objectContaining({ id: r1.id, action: "start", imageAllowed: false })]);
+    expect((await running(cpu, r1.id)).status).toBe(200);
+    expect((await row(r1.id))!.status).toBe("running");
   });
 });
 

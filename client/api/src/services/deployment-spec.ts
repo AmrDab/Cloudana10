@@ -2,20 +2,23 @@
  * Deployment specs and protocol price (docs/V3_CONTRACT.md §3).
  *
  *   StaticSpec    { files: { path, contentBase64 }[] }   index.html required; ≤ 2 MB decoded
- *   ContainerSpec { image, command?, env?, ports[], cpu (millicores), memMb, storageMb, placement?, trust? }   ≤ 32 KB as JSON
- *   WorkstationSpec = ContainerSpec & { gpu?, tier, maxHours, access, volume?, workdir? }   (docs/WORKSTATIONS.md §1)
+ *   ContainerSpec { image, command?, env?, ports[], cpu (millicores), memMb, storageMb, placement?, trust?, volume?, workdir? }   ≤ 32 KB as JSON
+ *   WorkstationSpec = ContainerSpec & { gpu?, tier, maxHours, access }   (docs/WORKSTATIONS.md §1)
  *
  * Price per hour, in US dollars (docs/PRICES_USD.md), converted to µCLD at USD_PER_CLD when the deployment is
  * created: static = PRICE_HOSTING; container = cpu/1000 × CPU + memMb/1024 × MEM + storageMb/1024 × STORAGE
- *   + gpu.count × the GPU price of its tier, at least PRICE_HOSTING.
- * Workstation = (container formula + volume.sizeGb × VOLUME) × (1 − INTERRUPTIBLE_DISCOUNT if interruptible).
+ *   + gpu.count × the GPU price of its tier + volume.sizeGb × VOLUME, at least PRICE_HOSTING.
+ * Workstation = container formula × (1 − INTERRUPTIBLE_DISCOUNT if interruptible).
  */
 import { z } from "@hono/zod-openapi";
 import { getEnv } from "../config/env.js";
 import { WORKSTATION_TEMPLATES } from "./template-workstations.js";
+import { CPU_SERVING_TEMPLATES } from "./template-seed.js";
 import { GPU_TIERS, requestTier, type GpuTier } from "../../../../shared/gpu-tier.js";
 import { STREAMS_CAPABILITY } from "../../../../shared/relay-protocol.js";
 import { sshKeyProblem } from "../../../../shared/ssh-key.js";
+import { imageRefProblem } from "../../../../shared/image-ref.js";
+import { REGION_IDS } from "./regions.js";
 
 export const STATIC_MAX_BYTES = 2 * 1024 * 1024;
 export const CONTAINER_SPEC_MAX_BYTES = 32 * 1024;
@@ -69,6 +72,15 @@ export const MACHINE_USER = "root";
 const MACHINE_LOGINS = ["root", "cloudana"];
 /** Agent capability: workstation volumes encrypted at rest (node-agent/src/volumes.ts). */
 export const ENCRYPTED_VOLUMES_CAPABILITY = "encrypted-volumes";
+/** Agent capability (≥ 1.19.0): plain containers mount spec.volume. Older agents would ignore it and run on no volume. */
+export const CONTAINER_VOLUMES_CAPABILITY = "container-volumes";
+/** Agent capability (≥ 1.20.0): a relayed request for `<id>--<name>` reaches the container port named so. */
+export const NAMED_PORTS_CAPABILITY = "named-ports";
+/** A port name: it becomes part of a hostname label (<36-char id>--<name> stays well under 63). */
+export const PORT_NAME = /^[a-z][a-z0-9]{0,14}$/;
+/** The named ports of a container spec (none for sites, endpoints and specs without names). */
+export const portNames = (spec: unknown): string[] =>
+  ((spec as { ports?: { name?: string }[] } | null)?.ports ?? []).map((p) => p.name).filter((n): n is string => typeof n === "string");
 /** Agent capability: non-GPU containers under gVisor. */
 export const SANDBOX_CAPABILITY = "sandbox";
 
@@ -123,9 +135,20 @@ export const ContainerSpecSchema = z.object({
   command: z.array(z.string().max(1024)).max(32).optional(),
   env: z.record(EnvKey, z.string().max(4096)).optional(),
   ports: z
-    .array(z.object({ container: z.number().int().min(1).max(65535), protocol: z.literal("tcp").optional() }))
+    .array(
+      z.object({
+        container: z.number().int().min(1).max(65535),
+        protocol: z.literal("tcp").optional(),
+        /**
+         * A named port has its own address, https://<id>--<name>.<sites domain> (hosting foundations A4); the first port
+         * is also served at https://<id>.<sites domain>. Needs a relayed agent that announces `named-ports`.
+         */
+        name: z.string().regex(PORT_NAME, "port name must be a lowercase letter then up to 14 lowercase letters or digits").optional(),
+      }),
+    )
     .min(1)
-    .max(8),
+    .max(8)
+    .refine((ps) => new Set(ps.map((p) => p.name).filter(Boolean)).size === ps.filter((p) => p.name).length, "port names must be unique"),
   cpu: z.number().int().min(100).max(64_000),
   memMb: z.number().int().min(64).max(262_144),
   storageMb: z.number().int().min(64).max(1_048_576),
@@ -142,17 +165,45 @@ export const ContainerSpecSchema = z.object({
       startupGraceSec: z.number().int().min(10).max(1800).optional(),
     })
     .optional(),
-  /** B-9: run only on nodes of this fleet — the owner's own or a partner's, chosen by its id; never a single node. */
-  placement: z.object({ fleetId: z.string().regex(FLEET_ID, "fleetId must be a fleet id (flt_ + 16 hex)") }).optional(),
+  /**
+   * B-9: run only on nodes of this fleet — the owner's own or a partner's, chosen by its id; never a single node.
+   * region (docs/REGIONS.md): run only on nodes whose effective region is this one. Both combine.
+   */
+  placement: z
+    .object({
+      fleetId: z.string().regex(FLEET_ID, "fleetId must be a fleet id (flt_ + 16 hex)").optional(),
+      region: z.enum(REGION_IDS).optional(),
+    })
+    .optional(),
   /**
    * docs/TRUST_TIERS.md §3: the lowest tier of host it may run on. verified (default) = only nodes of a fleet Cloudana
    * verified; community = nodes that advertise the sandbox and egress-v2 capabilities.
    */
   trust: z.enum(TRUST_TIERS).default("verified"),
+  /**
+   * A persistent volume on the node, mounted at workdir (hosting foundations A2): it outlives restarts, is kept keepDays
+   * after a stop (the deployment can be started again there) and is erased by a purge. Containers need an agent that
+   * announces `container-volumes`; workstations have always had it.
+   */
+  volume: z
+    .object({
+      sizeGb: z.number().int().min(1).max(500),
+      keepDays: z.number().int().min(0).max(30),
+      /** LUKS-encrypted on the node with a key sealed to it (docs/WORKSTATIONS.md §11.3); needs `encrypted-volumes`. Always on for machines. */
+      encrypted: z.boolean().optional(),
+    })
+    .optional(),
+  /** Where the volume is mounted. Agent default /workspace. */
+  workdir: z
+    .string()
+    .max(200)
+    .regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path")
+    .refine((w) => w.replace(/\/+$/, "") !== "" && !w.split("/").includes(".."), "workdir must not be / or contain ..")
+    .optional(),
 });
 
-/** GPU endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth. */
-export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true }).extend({
+/** Endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth; no gpu (or count 0) serves from CPU. */
+export const EndpointSpecSchema = ContainerSpecSchema.omit({ ports: true, volume: true, workdir: true }).extend({
   port: z.number().int().min(1).max(65535),
   replicas: z.number().int().min(1).max(8).default(1),
   auth: z.enum(["public", "key"]).default("key"),
@@ -183,17 +234,7 @@ const WorkstationFields = z.object({
       })
       .optional(),
   }),
-  volume: z
-    .object({
-      sizeGb: z.number().int().min(1).max(500),
-      keepDays: z.number().int().min(0).max(30),
-      /** LUKS-encrypted on the node with a key sealed to it (docs/WORKSTATIONS.md §11.3); needs `encrypted-volumes`. Always on for machines. */
-      encrypted: z.boolean().optional(),
-    })
-    .optional(),
   // Template run fields for the node agent (§5/§6); copied from the template at create when absent.
-  /** Where the volume is mounted. Agent default /workspace. */
-  workdir: z.string().max(200).regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path").optional(),
   /** Container port sshd listens on. Agent default 22. */
   sshPort: z.number().int().min(1).max(65535).optional(),
   /** Env var the node fills with a random web token (Jupyter, code-server). */
@@ -238,12 +279,15 @@ export type SpecCheck =
   | { ok: true; spec: StaticSpec | ContainerSpec | WorkstationSpec | EndpointSpec }
   | { ok: false; code: "validation_failed" | "payload_too_large"; message: string; details?: unknown };
 
-/** Validate a spec for its kind (shape, index.html, size limits). */
-export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
+/**
+ * Validate a spec for its kind (shape, index.html, size limits). `templateSecrets`: the workstation's template declares
+ * secretEnv (createDeployment knows), so its spec may expect sealed secrets.
+ */
+export function checkSpec(kind: ApiKind, raw: unknown, opts: { templateSecrets?: boolean } = {}): SpecCheck {
   if (kind === "static") {
     // The static schema would strip it silently, and the owner would believe the site pinned.
     if (raw && typeof raw === "object" && "placement" in raw) {
-      return { ok: false, code: "validation_failed", message: "spec.placement: static sites cannot be pinned to a fleet (any hosting node serves them); remove it" };
+      return { ok: false, code: "validation_failed", message: "spec.placement: static sites cannot be pinned to a fleet or a region (any hosting node serves them); remove it" };
     }
     // Same reason: a site's files are public and any hosting node serves them, whatever tier it names.
     if (raw && typeof raw === "object" && "trust" in raw) {
@@ -279,15 +323,32 @@ export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
   if (parsed.data.trust === "community" && (parsed.data.gpu?.count ?? 0) > 0) {
     return { ok: false, code: "validation_failed", message: 'spec.trust: GPU work runs on verified fleets only (GPU containers are not sandboxed); use trust "verified" or remove the GPU' };
   }
-  // Workstations take no sealed secrets (the node issues their access token): a start held for a seal that can never
-  // land would wait a day, pin the slot and fail — refuse the flag outright.
-  if (kind === "workstation" && (parsed.data as { expectsSecrets?: boolean }).expectsSecrets !== undefined) {
+  // Outside the curated list: a public image by tag or digest (shared/image-ref.ts), run only by `any-image` nodes of
+  // verified fleets — community hosts run curated images only.
+  if (!imageAllowed(parsed.data.image)) {
+    const why = imageRefProblem(parsed.data.image);
+    if (why) return { ok: false, code: "validation_failed", message: `spec.image: ${why}` };
+    if (parsed.data.trust === "community") {
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: 'spec.trust: an image outside the curated list runs on verified fleets only (community hosts run curated images); use trust "verified" or a curated image',
+      };
+    }
+  }
+  // A workstation takes sealed secrets only when its template declares them (coder-workspace's agent token): any other
+  // start held for a seal that nothing asks for would wait a day, pin the slot and fail — refuse the flag outright.
+  if (kind === "workstation" && !opts.templateSecrets && (parsed.data as { expectsSecrets?: boolean }).expectsSecrets !== undefined) {
     if ((parsed.data as { expectsSecrets?: boolean }).expectsSecrets === true) {
-      return { ok: false, code: "validation_failed", message: "spec.expectsSecrets: workstations take no sealed secrets (the node issues the access token); remove it" };
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: "spec.expectsSecrets: a workstation takes sealed secrets only when its template declares them (secretEnv); remove it",
+      };
     }
     delete (parsed.data as { expectsSecrets?: boolean }).expectsSecrets;
   }
-  // Only workstations have volumes; a machine image anywhere else is just an image (the curated list decides).
+  // A machine image anywhere but a workstation is just an image (the curated list decides).
   if (kind === "workstation") {
     const w = parsed.data as WorkstationSpec;
     if (isMachine(w)) {
@@ -297,9 +358,10 @@ export function checkSpec(kind: ApiKind, raw: unknown): SpecCheck {
       w.access.ssh!.user ??= MACHINE_USER;
     }
   }
-  // Plain containers never run as root (the node refuses it too); workstations keep the image's user model.
-  if (kind !== "workstation" && parsed.data.user && /^0(:|$)/.test(parsed.data.user)) {
-    return { ok: false, code: "validation_failed", message: "spec.user: containers cannot run as root (uid 0)" };
+  // Plain containers never run as root (the node refuses it too); workstations keep the image's user model. Any run of
+  // zeros is uid/gid 0 to Docker ("00", "000:0"), and the root group is refused as well.
+  if (kind !== "workstation" && parsed.data.user && /^(0+(:\d+)?|\d+:0+)$/.test(parsed.data.user)) {
+    return { ok: false, code: "validation_failed", message: "spec.user: containers cannot run as root (uid or gid 0)" };
   }
   if (JSON.stringify(parsed.data).length > CONTAINER_SPEC_MAX_BYTES) {
     return { ok: false, code: "payload_too_large", message: `container spec exceeds ${CONTAINER_SPEC_MAX_BYTES} bytes` };
@@ -329,12 +391,9 @@ export function priceUsdPerHour(kind: ApiKind, spec: StaticSpec | ContainerSpec 
     (c.cpu / 1000) * env.PRICE_CPU_USD_PER_HOUR +
     (c.memMb / 1024) * env.PRICE_MEM_USD_PER_GB_HOUR +
     (c.storageMb / 1024) * env.PRICE_STORAGE_USD_PER_GB_HOUR +
-    (c.gpu?.count ?? 0) * gpuPriceUsd(requestTier(c.gpu?.class));
-  if (kind === "workstation") {
-    const w = spec as WorkstationSpec;
-    usd += (w.volume?.sizeGb ?? 0) * env.PRICE_VOLUME_USD_PER_GB_HOUR;
-    if (w.tier === "interruptible") usd *= 1 - env.INTERRUPTIBLE_DISCOUNT;
-  }
+    (c.gpu?.count ?? 0) * gpuPriceUsd(requestTier(c.gpu?.class)) +
+    (c.volume?.sizeGb ?? 0) * env.PRICE_VOLUME_USD_PER_GB_HOUR;
+  if (kind === "workstation" && (spec as WorkstationSpec).tier === "interruptible") usd *= 1 - env.INTERRUPTIBLE_DISCOUNT;
   return Math.max(min, usd);
 }
 
@@ -392,10 +451,11 @@ export function endpointAllowed(url: string, devMode: boolean): boolean {
 }
 
 let curatedImages: Set<string> | null = null;
-/** Curated images (workstation templates) plus IMAGE_ALLOWLIST (comma-separated regexes, optional env). */
+/** Curated images (workstation and CPU serving templates) plus IMAGE_ALLOWLIST (comma-separated regexes, optional env). */
 export function imageAllowed(image: string): boolean {
-  curatedImages ??= new Set(WORKSTATION_TEMPLATES.map((t) => t.image).filter((i): i is string => !!i));
-  if (curatedImages.has(image)) return true;
+  curatedImages ??= new Set([...WORKSTATION_TEMPLATES, ...CPU_SERVING_TEMPLATES].map((t) => t.image).filter((i): i is string => !!i));
+  // Every published machine version, not only the one the templates pin: a machine made on an older one starts again.
+  if (curatedImages.has(image) || isMachine({ image })) return true;
   const extra = process.env.IMAGE_ALLOWLIST?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
   return extra.some((re) => {
     try {

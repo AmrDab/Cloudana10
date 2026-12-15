@@ -10,6 +10,8 @@
 # - The key comes from SSH_PUBLIC_KEY (or PUBLIC_KEY), which the node agent sets from the workstation's access.ssh.
 # - Host keys are generated on the container's first start (never baked into the image: no two machines share one).
 # - tini is PID 1 and reaps orphans; sshd runs in the foreground as its child.
+# - Coder mode (1.1.0): with CODER_AGENT_URL + CODER_AGENT_TOKEN set, the entrypoint also downloads and supervises the
+#   Coder agent as cloudana (outbound only; entrypoint.sh). Without them the image is the SSH-only machine of 1.0.x.
 #
 # On a node the agent runs it under gVisor (runsc) with --cap-drop=ALL --security-opt=no-new-privileges plus the short
 # --cap-add list in node-agent/src/workstation.ts MACHINE_CAPS. smoke-test.sh runs it with exactly those flags in CI.

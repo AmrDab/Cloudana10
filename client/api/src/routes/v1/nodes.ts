@@ -20,10 +20,13 @@ import { fleetForToken } from "../../services/fleets.service.js";
 import { getActiveAssignment } from "../../services/jobs.service.js";
 import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
-import { endpointAllowed } from "../../services/deployment-spec.js";
+import { CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY } from "../../services/deployment-spec.js";
 import { announceMessages, backOnlineMessage, nodeEventStatement, nodeStats } from "../../services/node-stats.service.js";
-import { agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
+import { AUTO_UPDATE_CAPABILITY, agentUpdateFor, agentVersionAllowed, instructionSignerAddress, minAgentVersion, signInstruction } from "../../services/instruction-signing.service.js";
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
+import { EGRESS_CAPABILITY, egressInstructions } from "../../services/egress-log.service.js";
+import { EgressQueryOpSchema } from "./egress-log.js";
+import { requestRegion } from "../../services/regions.js";
 import { getEnv } from "../../config/env.js";
 import { issueTicket } from "../../../../../shared/relay-ticket.js";
 import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
@@ -38,7 +41,10 @@ const TAGS = ["Nodes"];
 /** "any-image": runs images outside the curated list (CLOUDANA_ANY_IMAGE=1; endpoint replicas need it). */
 /** "sandbox" (non-GPU containers under gVisor) and "egress-v2" (mail ports blocked): trust "community" needs both (docs/TRUST_TIERS.md). */
 /** "encrypted-volumes" (LUKS workstation volumes, agents ≥ 1.12.0): machines need it (docs/WORKSTATIONS.md §11). */
-const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes"];
+/** "egress-log" (agents ≥ 1.15.0): tenant connection metadata kept on the node, answered to egress queries (docs/ABUSE.md). */
+/** "container-volumes" (agents ≥ 1.19.0): plain containers mount spec.volume (hosting foundations A2). */
+/** "named-ports" (agents ≥ 1.20.0): relayed requests for <id>--<name> reach the container port named so (A4). */
+const HOSTING_CAPABILITIES = ["hosting", "container", "gpu", "any-image", "sandbox", "egress-v2", "encrypted-volumes", EGRESS_CAPABILITY, CONTAINER_VOLUMES_CAPABILITY, NAMED_PORTS_CAPABILITY];
 const NODE_SIGNED =
   "Node-signed: X-Node, X-Node-Timestamp (ms, ±60 s), X-Nonce (16 bytes hex, single use within 120 s), " +
   "X-Node-Signature = personal_sign(\"<METHOD> <path> <timestamp> <sha256(body) hex> <nonce>\").";
@@ -65,10 +71,11 @@ const AnnounceSchema = z.object({
     ramGB: z.number().min(0).max(1e5),
     gpus: z.array(z.object({ name: z.string().max(128), vramGB: z.number().min(0).max(1e4) })).max(64),
     os: z.string().max(128),
+    diskGB: z.number().min(0).max(1e7).optional(),
   }),
   benchmarkMmacPerSec: z.number().min(0).max(1e9),
   /** Work types and capabilities: "matmul", plus "hosting" (static sites) / "container" (Docker present) / "gpu" (Docker + nvidia-smi) / "any-image" (uncurated images) / "relay" (serves through the relay socket) / "relay-streams" (SSH and WebSockets through it) / "sandbox" (non-GPU containers under gVisor) / "egress-v2" (outbound mail ports blocked). */
-  workTypes: z.array(z.string().max(64)).min(1).max(16),
+  workTypes: z.array(z.string().max(64)).min(1).max(32),
   /** Uncompressed secp256k1 public key of the node key ("04" + 128 hex, no 0x); sealed secrets are encrypted to it. */
   pubkey: z
     .string()
@@ -118,9 +125,10 @@ nodesRouter.openapi(announceRoute, async (c) => {
   const storage = storageCapable(body.agentVersion, body.storageGb, relayOn && body.workTypes.includes(RELAY_CAPABILITY));
   // relay-streams (SSH and WebSockets through the relay) means something only next to a relay this API runs.
   const streams = relayOn && body.workTypes.includes(RELAY_CAPABILITY);
+  // auto-update (agents ≥ 1.16.0 under the cloudana-node unit): the heartbeat may carry a signed agentUpdate.
   const known = [
     ...workTypeIds(), ...HOSTING_CAPABILITIES, ...(relayOn ? [RELAY_CAPABILITY] : []), ...(storage ? [STORAGE_CAPABILITY] : []),
-    ...(streams ? [STREAMS_CAPABILITY] : []),
+    ...(streams ? [STREAMS_CAPABILITY] : []), AUTO_UPDATE_CAPABILITY,
   ];
   let workTypes = body.workTypes.filter((w) => known.includes(w));
   if (workTypes.length === 0) return fail(c, "validation_failed", `workTypes must include one of: ${known.join(", ")}`);
@@ -134,7 +142,7 @@ nodesRouter.openapi(announceRoute, async (c) => {
   const publicHost = body.publicHost ? normalizeHost(body.publicHost) : undefined;
   const hostPublic = !!publicHost && endpointAllowed(`http://${body.publicHost}/`, dev) && (dev || publicHost === normalizeHost(trustedClientIp(c)));
   if (!hostPublic && !relay) workTypes = workTypes.filter((w) => !HOSTING_CAPABILITIES.includes(w));
-  if (workTypes.every((w) => w === RELAY_CAPABILITY || w === STORAGE_CAPABILITY || w === STREAMS_CAPABILITY)) {
+  if (workTypes.every((w) => w === RELAY_CAPABILITY || w === STORAGE_CAPABILITY || w === STREAMS_CAPABILITY || w === AUTO_UPDATE_CAPABILITY)) {
     return fail(c, "validation_failed", "hosting capabilities need the relay or a public publicHost equal to the node's own IP");
   }
   // Only a verified public host is stored: endpoints (legacy direct nodes, workstation SSH) are checked against it.
@@ -161,7 +169,11 @@ nodesRouter.openapi(announceRoute, async (c) => {
     agentVersion: body.agentVersion,
   });
   const quotaMb = workTypes.includes(STORAGE_CAPABILITY) ? Math.floor((body.storageGb ?? 0) * 1024) : 0;
-  await getD1().prepare("UPDATE nodes SET storage_quota_mb = ? WHERE address = ?").bind(quotaMb, node.address).run();
+  // The region Cloudflare places the request in (docs/REGIONS.md); kept as it was off Cloudflare (no request.cf).
+  await getD1()
+    .prepare("UPDATE nodes SET storage_quota_mb = ?, region = COALESCE(?, region) WHERE address = ?")
+    .bind(quotaMb, requestRegion(c.req.raw), node.address)
+    .run();
   await recordNodeNetwork(node.address, trustedClientIp(c), cfAsn(c));
   // The owner's event log, for bound nodes only: an unbound agent re-announces every few beats and no one reads its log.
   const logAnnounce = () => {
@@ -239,6 +251,8 @@ const NodeDeploymentSchema = z.object({
   relayed: z.boolean().optional(),
   /** "start" of a workstation with an encrypted volume: its key, sealed to this node (shared/sealed.ts volumeKeyAad). */
   volumeKey: z.string().optional(),
+  /** "start" with sealedEnv of a workstation whose template declares secretEnv: agents ≥ 1.16.0 take only these keys from it. */
+  secretKeys: z.array(z.string()).optional(),
 });
 
 const StorageOpSchema = z.union([
@@ -252,6 +266,10 @@ const HeartbeatResponseSchema = z.object({
   deployments: z.array(NodeDeploymentSchema),
   /** Storage-capable nodes only (docs/V4_STORAGE_PHASE1_CONTRACT.md): signed with assignment and deployments. */
   storage: z.array(StorageOpSchema).optional(),
+  /** `egress-log` nodes, only while an egress query for them is pending (docs/ABUSE.md): signed with the rest. */
+  egress: z.array(EgressQueryOpSchema).optional(),
+  /** `auto-update` nodes on an agent below RECOMMENDED_AGENT_VERSION only: the version to move to, signed with the rest. */
+  agentUpdate: z.object({ version: z.string() }).optional(),
   /** Signature over { nodeAddress, ts, nonce, body: { assignment, deployments } } — see GET /v1/nodes/instruction-key. Absent only when the API has no signing key. */
   sig: z.string().optional(),
   ts: z.number().optional(),
@@ -314,6 +332,9 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   // The row as the write left it (the fields the duties below read), without reading it again.
   const row = before && { ...before, last_seen: now, relay_at: body.relay === true ? now : before.relay_at, agent_version: reported ?? before.agent_version };
   if (row) await recordNodeNetwork(node, trustedClientIp(c), cfAsn(c), row);
+  // A node that moved (or announced before regions existed) gets its region here; written only when it changed.
+  const region = requestRegion(c.req.raw);
+  if (row && region && region !== row.region) await getD1().prepare("UPDATE nodes SET region = ? WHERE address = ?").bind(region, node).run();
   const version = reported ?? row?.agent_version ?? null;
   const allowed = agentVersionAllowed(version);
   // One statement says what this node has to do; idle nodes skip every scan (deployment-duties B-5).
@@ -335,6 +356,10 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   if (!allowed || suspended) deployments = deployments.filter((d) => d.action !== "start");
   // Storage-capable nodes get a third signed key; others keep the exact { assignment, deployments } body 1.3.x verifies.
   const storage = row ? await storageInstructions(node, row.work_types ?? null, allowed && !suspended).catch(() => null) : null;
+  // Egress queries (abuse tracing) reach suspended and outdated nodes too: answering one is not work.
+  const egress = row ? await egressInstructions(node, row.work_types ?? null, now).catch(() => null) : null;
+  // Updates reach suspended and outdated nodes too (a fix may be what they need): never lower than what they run.
+  const agentUpdate = row ? agentUpdateFor(version, row.work_types) : null;
   const instructions = {
     assignment:
       allowed && !suspended && activity && activity.assignedJobs > 0
@@ -345,6 +370,8 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
         : null,
     deployments,
     ...(storage ? { storage } : {}),
+    ...(egress ? { egress } : {}),
+    ...(agentUpdate ? { agentUpdate } : {}),
   };
   const envelope = await signInstruction(node, instructions);
   if (!envelope) log.api.warn("[nodes] INSTRUCTION_SIGNING_KEY is not set — heartbeat instructions go out unsigned (agents ignore them)");
@@ -410,6 +437,7 @@ const MyNodeSchema = z.object({
       ramGB: z.number(),
       gpus: z.array(z.object({ name: z.string(), vramGB: z.number() })),
       os: z.string(),
+      diskGB: z.number().optional(),
       benchmarkMmacPerSec: z.number().optional(),
     })
     .nullable(),

@@ -26,7 +26,8 @@ export const isMachine = (w: { spec: { image?: string } }) => isMachineImage(w.s
 /** How to reach a machine: through the relay with the CLI (no public IP on the provider's side). */
 export const connectCommand = (id: string) => `cloudana ssh ${id}`;
 
-export type MachineDraft = { image: string; size: Size; hours: number; publicKey: string; volumeGb: number; keepDays: number; trust: TrustTier };
+/** region: "" or absent = anywhere; else spec.placement.region (docs/REGIONS.md). */
+export type MachineDraft = { image: string; size: Size; hours: number; publicKey: string; volumeGb: number; keepDays: number; trust: TrustTier; region?: string };
 
 /** The workstation spec a machine is created with (the API also makes its volume encrypted). */
 export function machineSpec(d: MachineDraft): WorkstationSpec {
@@ -42,6 +43,7 @@ export function machineSpec(d: MachineDraft): WorkstationSpec {
     volume: { sizeGb: d.volumeGb, keepDays: d.keepDays, encrypted: true },
     workdir: MACHINE_HOME,
     sshPort: 22,
+    ...(d.region && { placement: { region: d.region } }),
     trust: d.trust,
   };
 }

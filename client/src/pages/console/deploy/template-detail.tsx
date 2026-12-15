@@ -10,10 +10,11 @@ import { containerDefaults, kindOf, mb, priceEstimate, SIZES, sizeFor } from "./
 import { KindPill, TemplateLogo, type ListedTemplate } from "./templates";
 import { DeployForm } from "./deploy-form";
 
-/** `template` null + open → the blank "Paste HTML" static form. */
-export function TemplateSheet({ open, template, onOpenChange, onDeployed }: {
+/** `template` null + open → the blank "Paste HTML" static form, or with `anyImage` the blank container form. */
+export function TemplateSheet({ open, template, anyImage, onOpenChange, onDeployed }: {
   open: boolean;
   template: ListedTemplate | null;
+  anyImage?: boolean;
   onOpenChange: (o: boolean) => void;
   onDeployed: (id: string) => void;
 }) {
@@ -39,6 +40,11 @@ export function TemplateSheet({ open, template, onOpenChange, onDeployed }: {
               <KindPill kind={kindOf(template)} />
             </div>
           </SheetHeader>
+        ) : anyImage ? (
+          <SheetHeader className="space-y-0 border-b border-line px-6 py-5 text-left">
+            <SheetTitle className="font-head text-lg font-medium text-text">Any public image</SheetTitle>
+            <SheetDescription className="mt-0.5 text-[13px] text-muted-foreground">Your own container image by tag or digest. The orchestrator places it on a verified node that runs any image.</SheetDescription>
+          </SheetHeader>
         ) : (
           <SheetHeader className="space-y-0 border-b border-line px-6 py-5 text-left">
             <SheetTitle className="font-head text-lg font-medium text-text">Static site</SheetTitle>
@@ -53,8 +59,9 @@ export function TemplateSheet({ open, template, onOpenChange, onDeployed }: {
               </button>
             )}
             <DeployForm
-              key={template?.id ?? "blank"}
+              key={template?.id ?? (anyImage ? "any-image" : "blank")}
               template={template}
+              anyImage={!template && anyImage}
               onDone={(id) => {
                 onOpenChange(false);
                 setStep("detail");

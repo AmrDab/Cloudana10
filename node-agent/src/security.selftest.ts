@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonicalJSON, instructionDigest, NonceLru, verifyInstruction } from "./instructions.ts";
 import { BLOCKED_RANGES, BLOCKED_TCP_PORTS, egressRules, hardeningSelfCheck, preStartCheck, runscAvailable, storageQuotaSupported, type Exec } from "./hardening.ts";
-import { DEFAULT_USER, dockerRunArgs, SANDBOX_RESOLV_CONF, SANDBOX_RESOLV_PATH, writeSandboxResolvConf, imageAllowed, imageAllowedLocally, PIDS_LIMIT, sanitizeTenantEnv, TENANT_NETWORK, type DockerOps } from "./container.ts";
+import { DEFAULT_USER, IMAGE_USER_CAPS, dockerRunArgs, SANDBOX_RESOLV_CONF, SANDBOX_RESOLV_PATH, writeSandboxResolvConf, imageAllowed, imageAllowedLocally, PIDS_LIMIT, sanitizeTenantEnv, TENANT_NETWORK, type DockerOps } from "./container.ts";
 import { workstationRunArgs, type WorkstationSpec } from "./workstation.ts";
 import { DeploymentManager, NODE_CANNOT_SERVE, type StatusBody } from "./deployments.ts";
 import { learnClockOffset, serverNow, signRequest } from "./signing.ts";
@@ -225,14 +225,29 @@ async function main() {
   check(after(a, "--user") === "65534:65534", "spec user honoured");
   throws(() => dockerRunArgs("c1", { ...spec, user: "root" }, {}, [1, 2]), /invalid user/, "non-numeric user refused");
   throws(() => dockerRunArgs("c1", { ...spec, user: "0:0 --privileged" }, {}, [1, 2]), /invalid user/, "user injection refused");
-  for (const u of ["0", "0:0", "0:1000"]) throws(() => dockerRunArgs("c1", { ...spec, user: u }, {}, [1, 2]), /cannot run as root/, `uid 0 refused (${u})`);
+  for (const u of ["0", "0:0", "0:1000", "00", "000:0", "1000:0", "1000:00"]) throws(() => dockerRunArgs("c1", { ...spec, user: u }, {}, [1, 2]), /cannot run as root/, `uid or gid 0 refused (${u})`);
+  check(after(dockerRunArgs("c1", { ...spec, user: "10:100" }, {}, [1, 2]), "--user") === "10:100", "uid 10:100 allowed (zeros inside a number are fine)");
   throws(() => dockerRunArgs("c1", { ...spec, storageMb: 0 }, {}, [1, 2]), /storageMb/, "missing storage cap refused");
+  {
+    const v = dockerRunArgs("c1", spec, {}, [1, 2], false, [], true, ["/var/lib/postgresql/data", "/data"]);
+    check(v.join(" ").includes(`--mount type=tmpfs,destination=/var/lib/postgresql/data,tmpfs-size=${spec.storageMb}m`), "image VOLUME shadowed by a capped tmpfs");
+    check(v.filter((x) => x === "--mount").length === 2, "one tmpfs per image VOLUME");
+    for (const p of ["/x,destination=/etc", "relative", "/a b", "/x=1"]) throws(() => dockerRunArgs("c1", spec, {}, [1, 2], false, [], true, [p]), /image volume path not supported/, `unsafe volume path refused (${p})`);
+  }
   check(sanitizeTenantEnv({ NVIDIA_VISIBLE_DEVICES: "all" }, [1, 3]).NVIDIA_VISIBLE_DEVICES === "1,3", "workstation devices listed explicitly");
   // gVisor: `sandbox` → --runtime=runsc on every non-GPU container; never on GPU ones; nothing without `sandbox`.
   check(!dockerRunArgs("c1", spec, {}, [1, 2]).some((x) => x.startsWith("--runtime")), "no sandbox → default runtime");
   a = dockerRunArgs("c1", spec, {}, [1, 2], false, [], true);
   check(a.filter((x) => x.startsWith("--runtime")).join() === "--runtime=runsc" && a.indexOf("--runtime=runsc") < a.indexOf(spec.image), "sandbox → --runtime=runsc (before the image)");
   for (const f of ["--cap-drop=ALL", "--security-opt=no-new-privileges", `--pids-limit=${PIDS_LIMIT}`, "--storage-opt", "--network"]) check(a.includes(f), `sandboxed container keeps ${f}`);
+  const added = (x: string[]) => x.filter((f) => f.startsWith("--cap-add=")).map((f) => f.slice(10));
+  check(!a.includes("--user") && added(a).join() === IMAGE_USER_CAPS.join(), "sandbox, no user → image's own user + exactly IMAGE_USER_CAPS");
+  check(!IMAGE_USER_CAPS.some((c) => ["NET_RAW", "MKNOD", "SYS_ADMIN", "SYS_CHROOT", "SETPCAP", "SETFCAP"].includes(c)), "image-user caps exclude the risky ones");
+  let b = dockerRunArgs("c1", { ...spec, user: "65534:65534" }, {}, [1, 2], false, [], true);
+  check(after(b, "--user") === "65534:65534" && added(b).length === 0, "sandbox, explicit user → that user, no caps added");
+  for (const u of ["0", "0:0"]) throws(() => dockerRunArgs("c1", { ...spec, user: u }, {}, [1, 2], false, [], true), /cannot run as root/, `sandbox: explicit uid 0 still refused (${u})`);
+  b = dockerRunArgs("c1", { ...spec, gpu: { count: 1 } }, {}, [1, 2], false, [0], true);
+  check(after(b, "--user") === DEFAULT_USER && added(b).length === 0, "GPU container on a sandbox node (runc) → uid 1000, no caps");
   check(after(a, "-v") === `${SANDBOX_RESOLV_PATH}:/etc/resolv.conf:ro` && a.indexOf("-v") < a.indexOf(spec.image), "sandbox → public resolv.conf mounted read-only");
   {
     const dir = mkdtempSync(path.join(os.tmpdir(), "cld-rc-"));

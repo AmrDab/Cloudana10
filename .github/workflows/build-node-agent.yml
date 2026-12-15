@@ -36,6 +36,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      # yes | no | unknown: did this change touch anything that goes into the image (see scripts/image-changed.sh)?
+      image_changed: ${{ steps.diff.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,6 +47,34 @@ jobs:
       - name: Install dependencies
         working-directory: node-agent
         run: npm ci
+      # The paths filter above is broad (any shared/*.ts, deploy scripts, the README), but the image only holds what
+      # tsc compiles. Work out whether this change touched that, so a docs- or API-only merge does not fail the
+      # release with "already published", and a real agent change cannot merge without a version bump.
+      - name: Did the image change?
+        id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "changed=unknown" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE"
+          files=$(bash node-agent/scripts/image-changed.sh "$BASE")
+          if [ -z "$files" ]; then
+            echo "changed=no" >> "$GITHUB_OUTPUT"
+            echo "No image input changed since ${BASE::12}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=yes" >> "$GITHUB_OUTPUT"
+            { echo "Image inputs changed since ${BASE::12}:"; echo '```'; echo "$files"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$files" ]; then
+            was=$(git show "$BASE:node-agent/package.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')
+            now=$(node -p "require('./node-agent/package.json').version")
+            if [ "$was" = "$now" ]; then
+              echo "::error::This changes the agent image but node-agent/package.json is still $now. Bump it, or the release on main fails. Changed: $(echo $files)"
+              exit 1
+            fi
+          fi
       - name: Type check
         working-directory: node-agent
         run: npm run type-check
@@ -90,16 +121,28 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A version that is already published is never overwritten. If nothing in the image changed (a deploy script,
+      # the README, a shared/*.ts module only the API uses), there is nothing to release: skip the rest, green.
       - name: Refuse to overwrite a released version
+        id: guard
+        env:
+          IMAGE_CHANGED: ${{ needs.check.outputs.image_changed }}
         run: |
           if docker manifest inspect "${{ steps.meta.outputs.ref }}:${{ steps.meta.outputs.version }}" >/dev/null 2>&1; then
+            if [ "$IMAGE_CHANGED" = "no" ]; then
+              echo "::notice::${{ steps.meta.outputs.version }} is already published and no image input changed — nothing to release"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "::error::${{ steps.meta.outputs.version }} is already published — bump node-agent/package.json"
             exit 1
           fi
 
       - uses: docker/setup-buildx-action@v3
+        if: steps.guard.outputs.skip != 'true'
 
       - name: Build and push
+        if: steps.guard.outputs.skip != 'true'
         id: push
         uses: docker/build-push-action@v6
         with:
@@ -116,12 +159,15 @@ jobs:
           cache-to: type=gha,mode=max
 
       - uses: sigstore/cosign-installer@v3
+        if: steps.guard.outputs.skip != 'true'
       - name: Sign the image (keyless)
+        if: steps.guard.outputs.skip != 'true'
         env:
           COSIGN_YES: "true"
         run: cosign sign "${{ steps.meta.outputs.ref }}@${{ steps.push.outputs.digest }}"
 
       - name: SBOM
+        if: steps.guard.outputs.skip != 'true'
         uses: anchore/sbom-action@v0
         with:
           image: ${{ steps.meta.outputs.ref }}@${{ steps.push.outputs.digest }}
@@ -129,6 +175,7 @@ jobs:
           output-file: node-agent-sbom.spdx.json
           artifact-name: node-agent-${{ steps.meta.outputs.version }}-sbom.spdx.json
       - name: Attach the SBOM to the image
+        if: steps.guard.outputs.skip != 'true'
         env:
           COSIGN_YES: "true"
         run: cosign attest --type spdxjson --predicate node-agent-sbom.spdx.json "${{ steps.meta.outputs.ref }}@${{ steps.push.outputs.digest }}"

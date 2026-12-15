@@ -10,7 +10,7 @@
  *
  * Per-node duties run inside that node's heartbeat (runDeploymentDuties):
  *   N1. auto-stop this node's workstations past maxHours
- *   N2. assign queued deployments this node can run (capability + fleet + trust tier + resource fit; GPUs for workstations)
+ *   N2. assign queued deployments this node can run (capability + fleet + trust tier + region + resource fit; GPUs for workstations)
  *   N3. probe this node's running/unreachable deployments that are due (content hash when the row has one)
  *   N4. bill this node's running deployments for each full hour since last_billed_at
  *   N5. return the node's instructions: "start" for assigned, "stop" for stopped-but-unconfirmed
@@ -23,6 +23,7 @@ import { getEnv } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { hold, release } from "./balance.service.js";
+import { spendCapRefusal } from "./spend-caps.service.js";
 import {
   HOUR_MS,
   SEALED_V2_MIN_AGENT,
@@ -36,12 +37,13 @@ import {
   getDeploymentRow,
   getOwnedRow,
   accountSuspension,
+  isSealedV2,
   suspendedMessage,
   volumeKeptUntil,
   type DeploymentRow,
 } from "./deployments.service.js";
 import { compareVersions } from "./instruction-signing.service.js";
-import { pruneNodeStats } from "./node-stats.service.js";
+import { markOfflineNodes, pruneNodeStats } from "./node-stats.service.js";
 
 /** Whether a node's agent opens v2 (deployment-bound) sealed secrets; older agents never get a deployment that has any. */
 export const opensSealedV2 = (agentVersion: string | null | undefined): boolean =>
@@ -50,7 +52,9 @@ export const opensSealedV2 = (agentVersion: string | null | undefined): boolean 
 /** Capability of a node that runs images outside the curated list (agent: CLOUDANA_ANY_IMAGE=1). */
 export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
-import { COMMUNITY_CAPABILITIES, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { TemplateService } from "./template.service.js";
+import { effectiveRegionSql, regionLabel } from "./regions.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY, portNames, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -61,8 +65,13 @@ import { readCapped } from "../lib/read-capped.js";
 const HOSTING_PROBES_AT_ONCE = 2;
 import type { NodeManifest } from "./nodes.service.js";
 
-/** Live deployments per node, per kind. */
-export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 5 };
+/**
+ * Live deployments per node, per kind. Containers are placed by cpu, memory and disk (fits); 50 is only a guard on the
+ * node's own bookkeeping (probes, relay routes), far above what the resources of a typical server allow.
+ */
+export const NODE_CAPACITY: Record<DeploymentKind, number> = { static: 20, container: 50 };
+/** Containers on a node outside a verified fleet: its cpu, memory and disk are self-reported, so a node that overstates them draws no more tenants than before. */
+const UNVERIFIED_NODE_CONTAINERS = 5;
 const PROBE_TIMEOUT_MS = 3000;
 /** Probes through the relay cross one more hop (Worker → Durable Object → node socket). */
 const RELAY_PROBE_TIMEOUT_MS = 5000;
@@ -73,6 +82,8 @@ const INCONCLUSIVE_MAX = 3;
 const MAX_HOURS_PER_BEAT = 24;
 /** RAM kept back for the host when fitting containers onto a node. */
 const HOST_RESERVE_MB = 1024;
+/** Disk kept back for the host (images, logs, the agent): 10 % of the node's disk, at least 20 GB. */
+const diskReserveMb = (diskGB: number) => Math.max(20 * 1024, diskGB * 1024 * 0.1);
 
 export interface NodeInstruction {
   id: string;
@@ -88,6 +99,12 @@ export interface NodeInstruction {
   relayed?: boolean;
   /** "start" of a workstation with an encrypted volume: its key, sealed to this node (volume-keys.service.ts). */
   volumeKey?: string;
+  /**
+   * "start" with sealedEnv of a workstation whose template declares secretEnv: the agent (≥ 1.16.0) takes only these
+   * keys from the payload, so sealed env cannot override plain spec env (a Coder workspace's CODER_AGENT_URL). Not sent
+   * for containers: the console lets their owner mark any variable secret.
+   */
+  secretKeys?: string[];
 }
 
 const LIVE = "('assigned','running','unreachable')";
@@ -109,10 +126,11 @@ async function requeueRows(
   const db = getD1();
   let requeued = 0;
   for (const row of rows) {
-    if (row.volume_node) {
-      // Started again on the node that holds its volume (volume_node): never moved to another one, which would start
-      // it on an empty volume. It goes back to stopped (the hold settled as for any stop; the node owes a stop should it
-      // come back), and the owner starts it again later.
+    // A container with a volume that ran has its data on that node: like one started again there (volume_node), it is
+    // never moved to another node, which would start it on an empty volume.
+    if (row.volume_node || (!row.workstation && row.started_at !== null && specOf(row).volume)) {
+      // It goes back to stopped (the hold settled as for any stop; the node owes a stop should it come back), and the
+      // owner starts it again later.
       if (await endDeployment(row, "stopped", `${reason}; its volume stays on that node — start it again later`, { acked: false, level: "warn", now })) requeued++;
       continue;
     }
@@ -390,32 +408,64 @@ export async function requeueUnverified(fleetId: string, now = Date.now()): Prom
 type Queued = Pick<DeploymentRow, "id" | "kind" | "spec_json" | "sealed_env" | "workstation" | "parent_id">;
 const QUEUED_COLS = "id, kind, spec_json, sealed_env, workstation, parent_id, status_reason";
 
-/** What a node has in use for containers + workstations (they share NODE_CAPACITY.container). */
+/** What a node has in use for containers + workstations (they share its maxContainers). */
 interface NodeState {
   caps: string[];
   gpus: Gpu[];
   /** Millicores / MB the node has for tenants (manifest minus a host reserve). */
   cpuCapacity: number;
   memCapacityMb: number;
+  /** MB of disk for tenants' storage and volumes; Infinity when the agent does not report its disk (before 1.18.0). */
+  diskCapacityMb: number;
+  /** NODE_CAPACITY.container in a verified fleet, else UNVERIFIED_NODE_CONTAINERS. */
+  maxContainers: number;
   containers: number;
   gpusUsed: number;
   cpuUsed: number;
   memUsedMb: number;
+  diskUsedMb: number;
 }
 
-type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus">;
+type NodeHardware = Pick<NodeManifest, "cpuThreads" | "ramGB" | "gpus" | "diskGB">;
 
-function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined): NodeState {
+function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined, fleetVerified: boolean): NodeState {
   return {
     caps,
     gpus: (hw?.gpus ?? []) as Gpu[],
     cpuCapacity: Math.max(0, (hw?.cpuThreads ?? 0) * 1000),
     memCapacityMb: Math.max(0, (hw?.ramGB ?? 0) * 1024 - HOST_RESERVE_MB),
+    diskCapacityMb: hw?.diskGB ? Math.max(0, hw.diskGB * 1024 - diskReserveMb(hw.diskGB)) : Infinity,
+    maxContainers: fleetVerified ? NODE_CAPACITY.container : UNVERIFIED_NODE_CONTAINERS,
     containers: 0,
     gpusUsed: 0,
     cpuUsed: 0,
     memUsedMb: 0,
+    diskUsedMb: 0,
   };
+}
+
+/** Disk a deployment holds on its node: its writable layer cap plus its volume. */
+const diskMbOf = (spec: Partial<ContainerSpec & WorkstationSpec>) => (spec.storageMb ?? 0) + (spec.volume?.sizeGb ?? 0) * 1024;
+
+/**
+ * MB of disk per node held by ended deployments whose volume the node still keeps (volumeKeptUntil): no longer live,
+ * but their volume can be started again there, so it stays counted. All nodes, or only `node`.
+ */
+async function keptVolumeMb(now: number, node?: string): Promise<Map<string, number>> {
+  const rows = await getD1()
+    .prepare(
+      "SELECT status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
+        "WHERE kind = 'container' AND json_extract(spec_json, '$.volume') IS NOT NULL AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
+        (node ? "AND node = ?" : ""),
+    )
+    .bind(...(node ? [now - 31 * 86_400_000, node] : [now - 31 * 86_400_000]))
+    .all<Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
+  const out = new Map<string, number>();
+  for (const r of rows.results ?? []) {
+    if (volumeKeptUntil(r, now) === null) continue;
+    out.set(r.node!, (out.get(r.node!) ?? 0) + (specOf(r).volume?.sizeGb ?? 0) * 1024);
+  }
+  return out;
 }
 
 const specOf = (r: Pick<DeploymentRow, "spec_json">) => JSON.parse(r.spec_json) as ContainerSpec & Partial<WorkstationSpec>;
@@ -424,19 +474,28 @@ const gpusHeld = (r: Pick<DeploymentRow, "workstation" | "spec_json">) => gpuReq
 
 /**
  * docs/WORKSTATIONS.md §3 + spec: container capability, gpu capability if GPUs are asked for, free matching
- * GPUs, ≤ 5 per node, and the spec's cpu/memMb must fit what the node has left.
+ * GPUs, under the node's maxContainers, and the spec's cpu, memory and disk (storage + volume) fit what the node has left.
  */
 function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState): boolean {
-  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= NODE_CAPACITY.container) return false;
+  if (!neededCapabilities(q).every((c) => n.caps.includes(c)) || n.containers >= n.maxContainers) return false;
   const spec = specOf(q);
   if (n.cpuUsed + (spec.cpu ?? 0) > n.cpuCapacity || n.memUsedMb + (spec.memMb ?? 0) > n.memCapacityMb) return false;
+  if (n.diskUsedMb + diskMbOf(spec) > n.diskCapacityMb) return false;
   return gpusFit(n.gpus, n.gpusUsed, gpuRequest(q));
 }
 
-/** The capabilities a node needs for a container row: container, gpu when GPUs are asked for, and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams). */
+/**
+ * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume,
+ * named-ports and relay for named ports, gpu when GPUs are asked for, any-image when the image
+ * is not curated (the agent refuses it otherwise), and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams).
+ */
 const neededCapabilities = (q: Pick<DeploymentRow, "workstation" | "spec_json">) => [
   "container",
+  ...(!q.workstation && specOf(q).volume ? [CONTAINER_VOLUMES_CAPABILITY] : []),
+  // Named ports are reached only through the relay (<id>--<name>): a relayed agent that maps them.
+  ...(portNames(specOf(q)).length ? [NAMED_PORTS_CAPABILITY, "relay"] : []),
   ...((gpuRequest(q)?.count ?? 0) > 0 ? ["gpu"] : []),
+  ...(imageAllowed(String(specOf(q).image ?? "")) ? [] : [ANY_IMAGE_CAPABILITY]),
   ...requiredCapabilities(specOf(q)),
 ];
 
@@ -446,22 +505,26 @@ function addUsage(n: NodeState, r: Pick<DeploymentRow, "workstation" | "spec_jso
   n.gpusUsed += sign * gpusHeld(r);
   n.cpuUsed += sign * (spec.cpu ?? 0);
   n.memUsedMb += sign * (spec.memMb ?? 0);
+  n.diskUsedMb += sign * diskMbOf(spec);
 }
 
 /**
  * The SQL condition (and its binds) that `node` may take `q` now, for the statement that places it: the node is active,
- * in the fleet `q` is pinned to (B-9), in a verified, unrevoked fleet when `q` is trust "verified" (TRUST_TIERS §3), and
- * announces every one of `caps`. Shared by claim() and startAgain().
+ * in the fleet `q` is pinned to (B-9), in a verified, unrevoked fleet when `q` is trust "verified" (TRUST_TIERS §3), in
+ * the region `q` asks for (its fleet's override, else its own; docs/REGIONS.md), and announces every one of `caps`.
+ * Shared by claim() and startAgain().
  */
 function nodeTakes(node: string, q: Pick<DeploymentRow, "kind" | "spec_json">, caps: string[] = []): [string, unknown[]] {
   const pin = q.kind === "container" ? specOf(q).placement?.fleetId ?? null : null;
+  const region = q.kind === "container" ? specOf(q).placement?.region ?? null : null;
   const verified = q.kind === "container" && trustOf(specOf(q)) === "verified" ? 1 : 0;
   return [
     "EXISTS (SELECT 1 FROM nodes WHERE address = ? AND COALESCE(state, 'active') = 'active' AND (? IS NULL OR fleet_id = ?) " +
-      "AND (? = 0 OR EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL))" +
+      "AND (? = 0 OR EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL)) " +
+      `AND (? IS NULL OR ${effectiveRegionSql("nodes")} = ?)` +
       caps.map(() => " AND EXISTS (SELECT 1 FROM json_each(nodes.work_types) c WHERE c.value = ?)").join("") +
       ")",
-    [node, pin, pin, verified, ...caps],
+    [node, pin, pin, verified, region, region, ...caps],
   ];
 }
 
@@ -504,16 +567,32 @@ const fleetAllows = (q: Pick<Queued, "spec_json">, fleetId: string | null) => {
   return !pin || pin === fleetId;
 };
 /**
+ * The region rule (docs/REGIONS.md), shared by assign(), preemptForOnDemand() and resume (claim() and startAgain() check
+ * it again in their statements): a deployment with spec.placement.region runs only on a node whose effective region
+ * (its fleet's override, else its own) is that one.
+ */
+const regionAllows = (q: Pick<Queued, "spec_json">, region: string | null) => {
+  const want = specOf(q).placement?.region;
+  return !want || want === region;
+};
+
+/** A node's effective region (docs/REGIONS.md): its fleet's override, else the region derived from its requests. */
+async function nodeRegion(node: string): Promise<string | null> {
+  const r = await getD1().prepare(`SELECT ${effectiveRegionSql("nodes")} AS region FROM nodes WHERE address = ?`).bind(node).first<{ region: string | null }>();
+  return r?.region ?? null;
+}
+
+/**
  * The trust-tier rule (docs/TRUST_TIERS.md §3), shared by assign() and preemptForOnDemand() (claim() checks the fleet
  * again in its statement): verified runs only on a node of a verified, unrevoked fleet; community only on a node that
- * advertises every COMMUNITY_CAPABILITIES, and never with GPUs (the sandbox covers non-GPU containers only; create
- * refuses that spec, this keeps any such row off community nodes). It combines with a pin: pinned + verified = that
- * fleet, and it is verified.
+ * advertises every COMMUNITY_CAPABILITIES, and never with GPUs (the sandbox covers non-GPU containers only) or an
+ * image outside the curated list (create refuses both specs; this keeps any such row off community nodes). It combines
+ * with a pin: pinned + verified = that fleet, and it is verified.
  */
 export const tierAllows = (q: Pick<Queued, "spec_json">, fleetVerified: boolean, caps: string[]) =>
   trustOf(specOf(q)) === "verified"
     ? fleetVerified
-    : (specOf(q).gpu?.count ?? 0) === 0 && COMMUNITY_CAPABILITIES.every((c) => caps.includes(c));
+    : (specOf(q).gpu?.count ?? 0) === 0 && imageAllowed(String(specOf(q).image ?? "")) && COMMUNITY_CAPABILITIES.every((c) => caps.includes(c));
 
 /** Whether a fleet is verified and not revoked (TRUST_TIERS §3 rule 3). */
 async function isFleetVerified(fleetId: string): Promise<boolean> {
@@ -534,7 +613,7 @@ const resumeCapabilities = (row: DeploymentRow) => [
 /**
  * Why `row`'s node may not take it back now, by the rules assign() and claim() apply to any placement: the node is bound
  * and active, still in the fleet the row is pinned to, of a verified fleet for trust "verified" (sandboxed for
- * community), announces the capabilities it needs, and the image is still curated. Null when it may.
+ * community), announces the capabilities it needs, and runs its image (still curated, or the node runs any image). Null when it may.
  */
 async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
   const n = await getD1()
@@ -545,34 +624,85 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
   const state = n.state ?? "active";
   if (state !== "active") return `its node is ${state}: it takes no work now`;
   if (!fleetAllows(row, n.fleet_id)) return "its node is no longer in the fleet it is pinned to";
+  const want = specOf(row).placement?.region;
+  if (want && !regionAllows(row, await nodeRegion(row.node!))) return `its node is no longer in region ${regionLabel(want) ?? want}`;
   const caps = JSON.parse(n.work_types ?? "[]") as string[];
   if (!tierAllows(row, !!n.fleet_id && (await isFleetVerified(n.fleet_id)), caps)) {
     return trustOf(specOf(row)) === "verified"
       ? "its node's fleet is no longer verified (trust verified runs only on verified fleets)"
       : `its node no longer announces ${COMMUNITY_CAPABILITIES.join(" and ")} (trust community)`;
   }
+  // An image dropped from the curated list runs again only on a node that runs any image.
+  if (!imageAllowed(String(specOf(row).image ?? "")) && !caps.includes(ANY_IMAGE_CAPABILITY)) return "its image is no longer on the curated list";
   const missing = resumeCapabilities(row).filter((c) => !caps.includes(c));
   if (missing.length) return `its node no longer announces ${missing.join(", ")}`;
-  if (!imageAllowed(String(specOf(row).image ?? ""))) return "its image is no longer on the curated list";
   return null;
 }
 
 /**
- * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped workstation (or a failed one whose volume is still kept) starts
+ * Start again without a volume (hosting foundations A3): nothing ties it to its old node, so it goes back to the queue
+ * and placement chooses a node, as at create (the first hour held, the monthly cap checked). Secrets were sealed to the
+ * old node's key: they are dropped and the start waits for the owner to seal them again (expectsSecrets), as a re-queue
+ * does. The old node must have confirmed the stop, so a late "stopped" report cannot end the new run.
+ */
+async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node?: string } | undefined, now: number): Promise<StartResult> {
+  if (secrets) return { ok: false, code: "validation_failed", message: "sealedEnv: a deployment without a volume may land on any node — seal after it is assigned (PATCH /deployments/{id}/secrets)" };
+  if (row.node && row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
+  // Pinned to a fleet that is gone or revoked: nothing would ever place it (create refuses the same pin).
+  const pin = row.kind === "static" ? undefined : specOf(row).placement?.fleetId;
+  if (pin && !(await getD1().prepare("SELECT 1 FROM fleets WHERE id = ? AND revoked_at IS NULL").bind(pin).first())) {
+    return { ok: false, code: "conflict", message: `its fleet ${pin} was revoked or removed; a pinned deployment runs on no other fleet — deploy it anew` };
+  }
+  const price = row.price_ucld_per_hour;
+  const capped = await spendCapRefusal(row.owner, price, now);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
+  if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
+  const reseal = row.sealed_env !== null;
+  const spec = reseal ? JSON.stringify({ ...JSON.parse(row.spec_json), expectsSecrets: true }) : row.spec_json;
+  const r = await getD1()
+    .prepare(
+      "UPDATE deployments SET status = 'queued', status_reason = NULL, node = NULL, assigned_at = NULL, started_at = NULL, stopped_at = NULL, " +
+        "stop_acked_at = NULL, endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, " +
+        "probe_fail = 0, probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = NULL, sealed_env = NULL, spec_json = ? " +
+        "WHERE id = ? AND status = ? AND held_ucld = 0 AND (node IS NULL OR stop_acked_at IS NOT NULL) " +
+        "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
+    )
+    .bind(price, spec, row.id, row.status, row.owner)
+    .run();
+  if ((r.meta?.changes ?? 0) === 0) {
+    await release(row.owner, price);
+    return { ok: false, code: "conflict", message: "it changed while starting — retry" };
+  }
+  await addEvent(row.id, "info", "started again by the owner — waiting for a node", now);
+  if (reseal) await addEvent(row.id, "warn", "secrets were sealed to the old node — seal them again once it is assigned", now);
+  return { ok: true };
+}
+
+/**
+ * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped deployment with a volume (or a failed one whose volume is still kept) starts
  * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
  * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
  * sends `start` with the spec and, for an encrypted volume, the sealed key stored for (id, node): the same key, so the
  * agent reopens the same volume. The node must have confirmed the stop (its volume is closed and kept, and a late
  * "stopped" report cannot end the new run), and must still be one placement would choose (resumeRefusal) — checked
  * again in the statement that re-assigns it, with the owner's suspension, so neither can be raced in.
+ *
+ * `secrets`: a workstation whose template declares secretEnv (expectsSecrets) may carry a new sealed payload for this
+ * run — sealed to its node with the deployment-bound aad, as PATCH /secrets takes it — which replaces the stored one in
+ * the same statement (a Coder workspace's agent token is new on every start). Without it the stored payload, sealed to
+ * the same node, goes out again; a row that has none waits for PATCH /secrets as at create.
  */
-export async function startAgain(owner: string, id: string, now = Date.now()): Promise<StartResult> {
+export async function startAgain(owner: string, id: string, secrets?: { sealedEnv: string; node?: string }, now = Date.now()): Promise<StartResult> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
+  if (row.replicas > 0 || row.parent_id) return { ok: false, code: "validation_failed", message: "an endpoint (or one of its replicas) is not started again: deploy it anew" };
   const suspension = await accountSuspension(row.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
   if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
+  if (row.kind === "static" || !specOf(row).volume) return startFresh(row, secrets, now);
+  // A plain container whose volume was never made (no node) or not kept (keepDays 0) has nothing to resume: it starts
+  // again on a fresh one, anywhere.
+  if (!row.workstation && (!row.node || !specOf(row).volume!.keepDays)) return startFresh(row, secrets, now);
   if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
   if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
   const keepDays = specOf(row).volume?.keepDays ?? 0;
@@ -581,23 +711,41 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
   if (volumeKeptUntil(row, now) === null) {
     return { ok: false, code: "conflict", message: `volume no longer kept: its node keeps it ${keepDays} ${keepDays === 1 ? "day" : "days"} after the stop` };
   }
+  if (secrets) {
+    if (specOf(row).expectsSecrets !== true) {
+      return { ok: false, code: "validation_failed", message: "sealedEnv: this workstation takes no sealed secrets (its template declares none)" };
+    }
+    if (!isSealedV2(secrets.sealedEnv)) {
+      return {
+        ok: false,
+        code: "validation_failed",
+        message: "sealedEnv must be a v2 payload bound to this deployment (shared/sealed.ts seal(pubkey, plaintext, sealedEnvAad(id)))",
+      };
+    }
+    if (!secrets.node) return { ok: false, code: "validation_failed", message: "node: name the node the payload was sealed to" };
+    if (normalizeAddress(secrets.node) !== row.node) {
+      return { ok: false, code: "conflict", message: `its volume is kept on node ${row.node}, not ${normalizeAddress(secrets.node)}: seal to that node's key (nodePubkey on GET /deployments/{id})` };
+    }
+  }
   const refused = await resumeRefusal(row);
   if (refused) return { ok: false, code: "conflict", message: refused };
   const price = row.price_ucld_per_hour;
+  const capped = await spendCapRefusal(row.owner, price, now);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
   const [takes, binds] = nodeTakes(row.node, row, resumeCapabilities(row));
   const r = await getD1()
     .prepare(
       "UPDATE deployments SET status = 'assigned', status_reason = NULL, assigned_at = ?, started_at = NULL, stopped_at = NULL, stop_acked_at = NULL, " +
         "endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, probe_fail = 0, " +
-        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node " +
+        "probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = node, sealed_env = COALESCE(?, sealed_env) " +
         "WHERE id = ? AND status = ? AND node = ? AND purge_pending = 0 AND held_ucld = 0 AND stop_acked_at IS NOT NULL " +
         // The placement rules and the owner's standing, in the same statement: a fleet un-verified or revoked, a node
         // drained, unbound or stripped of a capability, or a suspension since the checks above cannot be raced in.
         `AND ${takes} AND EXISTS (SELECT 1 FROM nodes WHERE address = ? AND payout IS NOT NULL) ` +
         "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
     )
-    .bind(now, price, id, row.status, row.node, ...binds, row.node, row.owner)
+    .bind(now, price, secrets?.sealedEnv ?? null, id, row.status, row.node, ...binds, row.node, row.owner)
     .run();
   if ((r.meta?.changes ?? 0) === 0) {
     await release(row.owner, price);
@@ -607,7 +755,7 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
     const why = fresh && fresh.status === row.status ? await resumeRefusal(fresh) : null;
     return { ok: false, code: "conflict", message: why ?? "deployment changed while starting — retry" };
   }
-  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held`, now);
+  await addEvent(id, "info", `started again by the owner on node ${row.node}; first hour held${secrets ? "; sealed secrets replaced for this run" : ""}`, now);
   return { ok: true };
 }
 
@@ -615,7 +763,7 @@ export async function startAgain(owner: string, id: string, now = Date.now()): P
  * N2. Static sites go to any bound hosting node. Containers and workstations go only to nodes that announced
  * `container` AND belong to a fleet (testnet: home nodes do compute + static hosting only). While the relay runs, a
  * node off the relay takes workstations only. A deployment pinned to a fleet (B-9) goes only to that fleet's nodes.
- * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows).
+ * Trust "verified" goes only to a verified fleet's nodes; "community" only to sandboxed nodes (tierAllows). A deployment with a region goes only to nodes in it (regionAllows).
  */
 async function assign(
   node: string,
@@ -652,36 +800,39 @@ async function assign(
     .prepare(`SELECT workstation, spec_json FROM deployments WHERE node = ? AND kind = 'container' AND status IN ${LIVE}`)
     .bind(node)
     .all<Pick<DeploymentRow, "workstation" | "spec_json">>();
-  const state = nodeState(capabilities, hw);
-  for (const r of live.results ?? []) addUsage(state, r, 1);
-  if (state.containers >= NODE_CAPACITY.container) return;
   // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
   // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
   const queued = await db
     .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 ORDER BY created_at LIMIT 50`)
     .all<Queued & Pick<DeploymentRow, "status_reason">>();
-  const fleetVerified = (queued.results?.length ?? 0) > 0 && (await isFleetVerified(fleetId));
+  if (!queued.results?.length) return;
+  const fleetVerified = await isFleetVerified(fleetId);
+  const state = nodeState(capabilities, hw, fleetVerified);
+  for (const r of live.results ?? []) addUsage(state, r, 1);
+  if (state.containers >= state.maxContainers) return;
+  state.diskUsedMb += (await keptVolumeMb(now, node)).get(node) ?? 0;
+  const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
-    if (state.containers >= NODE_CAPACITY.container) break;
+    if (state.containers >= state.maxContainers) break;
     if (q.status_reason === gpuRefusalReason(node) || q.status_reason?.startsWith(nodeRefusalPrefix(node))) continue; // this node just refused it
     // A workstation needs a verified public host, unless the relay carries its SSH and WebSockets (relay-streams).
     if (q.workstation && !publicHost && !(relayed && capabilities.includes(STREAMS_CAPABILITY))) continue;
     if (!reachableFor(q, relayed)) continue; // sites and containers are served through the relay
     if (!fleetAllows(q, fleetId)) continue; // pinned to another fleet
     if (!tierAllows(q, fleetVerified, capabilities)) continue; // its trust tier needs a verified fleet or a sandboxed node
+    if (!regionAllows(q, region)) continue; // it asks for another region
     if (carriesSecrets(q) && !opensSealedV2(agentVersion)) continue; // its secrets are bound to the deployment; this agent cannot open them
-    if (q.parent_id && !(await replicaFits(node, q, relayed, capabilities))) continue;
+    if (q.parent_id && !(await replicaFits(node, q, relayed))) continue;
     if (fits(q, state) && (await claim(node, q, now, relayed, capabilities.includes(STREAMS_CAPABILITY)))) addUsage(state, q, 1);
   }
 }
 
 /**
- * docs/V4_ENDPOINTS_CONTRACT.md: a replica needs a relay node (its traffic is POSTs through the hub), a node that
- * runs its image (curated, or `any-image`), and no sibling replica already on this node.
+ * docs/V4_ENDPOINTS_CONTRACT.md: a replica needs a relay node (its traffic is POSTs through the hub) and no sibling
+ * replica already on this node (fits() checks that the node runs its image: curated, or `any-image`).
  */
-async function replicaFits(node: string, q: Queued, relayed: boolean, capabilities: string[]): Promise<boolean> {
+async function replicaFits(node: string, q: Queued, relayed: boolean): Promise<boolean> {
   if (!relayed) return false;
-  if (!imageAllowed(specOf(q).image) && !capabilities.includes(ANY_IMAGE_CAPABILITY)) return false;
   const sibling = await getD1()
     .prepare(`SELECT 1 FROM deployments WHERE parent_id = ? AND node = ? AND status IN ${LIVE} LIMIT 1`)
     .bind(q.parent_id, node)
@@ -709,7 +860,8 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
   const nodes = await db
     .prepare(
       "SELECT n.address, n.work_types, n.manifest_json, n.public_host, n.agent_version, n.fleet_id, " +
-        "(f.verified_at IS NOT NULL AND f.revoked_at IS NULL) AS fleet_verified FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+        `(f.verified_at IS NOT NULL AND f.revoked_at IS NULL) AS fleet_verified, ${effectiveRegionSql("n")} AS region ` +
+        "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
         "WHERE n.payout IS NOT NULL AND n.fleet_id IS NOT NULL AND n.state = 'active' AND n.last_seen >= ?",
     )
     .bind(now - getEnv().NODE_ACTIVE_SECONDS * 1000)
@@ -721,14 +873,15 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       agent_version: string | null;
       fleet_id: string;
       fleet_verified: number | null;
+      region: string | null;
     }>();
-  type Candidate = NodeState & { victims: DeploymentRow[]; publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string; fleetVerified: boolean };
+  type Candidate = NodeState & { victims: DeploymentRow[]; publicHost: boolean; sealedV2: boolean; relayed: boolean; streams: boolean; fleetId: string; fleetVerified: boolean; region: string | null };
   const states = new Map<string, Candidate>();
   for (const n of nodes.results ?? []) {
     const caps = JSON.parse(n.work_types ?? "[]") as string[];
     if (!caps.includes("container")) continue;
     states.set(n.address, {
-      ...nodeState(caps, JSON.parse(n.manifest_json ?? "{}")),
+      ...nodeState(caps, JSON.parse(n.manifest_json ?? "{}"), !!n.fleet_verified),
       victims: [],
       publicHost: !!n.public_host,
       sealedV2: opensSealedV2(n.agent_version),
@@ -736,23 +889,30 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       streams: caps.includes("relay") && caps.includes(STREAMS_CAPABILITY),
       fleetId: n.fleet_id,
       fleetVerified: !!n.fleet_verified,
+      region: n.region,
     });
   }
   // Same rules as assign(): workstations only on a verified public host or a relay-streams node; secrets only on an agent that opens them;
   // while the relay runs, a node off it serves workstations only; a pinned deployment only on its fleet's nodes; its
-  // trust tier only on a verified fleet or a sandboxed node (so nothing is preempted for work the node cannot take).
+  // trust tier only on a verified fleet or a sandboxed node; its region only on a node there (so nothing is preempted
+  // for work the node cannot take).
   const canTake = (q: Queued, s: Candidate) =>
     (!q.workstation || s.publicHost || s.streams) &&
     (!carriesSecrets(q) || s.sealedV2) &&
     reachableFor(q, s.relayed) &&
     fleetAllows(q, s.fleetId) &&
-    tierAllows(q, s.fleetVerified, s.caps);
+    tierAllows(q, s.fleetVerified, s.caps) &&
+    regionAllows(q, s.region);
   const live = await db.prepare(`SELECT * FROM deployments WHERE kind = 'container' AND status IN ${LIVE}`).all<DeploymentRow>();
   for (const r of live.results ?? []) {
     const s = r.node ? states.get(r.node) : undefined;
     if (!s) continue;
     addUsage(s, r, 1);
     if (r.workstation && (JSON.parse(r.spec_json) as WorkstationSpec).tier === "interruptible") s.victims.push(r);
+  }
+  for (const [node, mb] of await keptVolumeMb(now)) {
+    const s = states.get(node);
+    if (s) s.diskUsedMb += mb;
   }
   let preempted = 0;
   for (const q of queued.results) {
@@ -1104,6 +1264,13 @@ async function bill(node: string, now: number): Promise<void> {
       }
       const paid = await chargeHour(row, fee, now);
       await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
+      // The owner's monthly cap (docs/SPEND_CAPS.md): the hour just served is billed; the next is not held, and the
+      // row ends from a fresh read exactly as when credits run out.
+      const capped = await spendCapRefusal(row.owner, fee, now);
+      if (capped) {
+        await endFresh(row.id, "monthly spend cap reached", now);
+        break;
+      }
       if (await hold(row.owner, fee)) {
         // Onto the row only while it is still live: a stop that landed since the claim found nothing to settle
         // (held 0), and the hour just held would otherwise sit on a stopped row for ever.
@@ -1122,6 +1289,57 @@ async function bill(node: string, now: number): Promise<void> {
         await endFresh(row.id, "out of credits", now);
         break;
       }
+    }
+  }
+}
+
+/**
+ * Rows whose kept volume has a full hour of storage left to bill inside its keep period: ended, stop confirmed, not
+ * purged, and billed-to (volume_billed_at, never before the latest stop) + 1 h ≤ stopped_at + volume.keepDays (the same keep period volumeKeptUntil() gives).
+ */
+const KEPT_VOLUME_SQL =
+  // started_at: it ran since its last start, so its node made the volume (a start that never ran may have none).
+  "status IN ('stopped','failed') AND stop_acked_at IS NOT NULL AND purge_pending = 0 AND stopped_at IS NOT NULL AND started_at IS NOT NULL " +
+  "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) + 3600000 <= stopped_at + COALESCE(json_extract(spec_json, '$.volume.keepDays'), 0) * 86400000";
+
+/**
+ * N4b. Kept volumes are billed while stopped (owner decision 2026-12-14): volume.sizeGb × PRICE_VOLUME per full hour from
+ * the stop until the keep period ends (or a purge or a new start ends it first). Each hour is claimed on the row
+ * first (volume_billed_at), then held and charged like any hour, so the node's provider earns it. An owner out of
+ * credits or at the monthly spend cap is not billed and the volume is not cut short: it stays until its keep period
+ * ends, with a warning.
+ */
+async function billKeptVolumes(node: string, now: number): Promise<void> {
+  const db = getD1();
+  const rows = await db
+    .prepare(`SELECT * FROM deployments WHERE node = ? AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?`)
+    .bind(node, now - HOUR_MS)
+    .all<DeploymentRow>();
+  for (const row of rows.results ?? []) {
+    const until = row.stopped_at! + (specOf(row).volume?.keepDays ?? 0) * 86_400_000;
+    const fee = usdToUcld((specOf(row).volume?.sizeGb ?? 0) * getEnv().PRICE_VOLUME_USD_PER_GB_HOUR);
+    let from = Math.max(row.volume_billed_at ?? 0, row.stopped_at!); // billed-to before the latest stop (a run since) does not count
+    for (let h = 0; h < MAX_HOURS_PER_BEAT && from + HOUR_MS <= Math.min(now, until); h++) {
+      const next = from + HOUR_MS;
+      const claimed = await db
+        .prepare(
+          "UPDATE deployments SET volume_billed_at = ? WHERE id = ? AND status IN ('stopped','failed') AND purge_pending = 0 AND stop_acked_at IS NOT NULL " +
+            "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) = ?",
+        )
+        .bind(next, row.id, from)
+        .run();
+      if ((claimed.meta?.changes ?? 0) === 0) break; // started again, purged or billed by a concurrent beat
+      from = next;
+      if (fee <= 0) continue;
+      // The owner's monthly cap (docs/SPEND_CAPS.md) holds for storage too: a capped hour is not charged, like one without credits.
+      const capped = await spendCapRefusal(row.owner, fee, now);
+      const paid = !capped && (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
+      if (!paid) {
+        const why = capped ? "monthly spend cap reached" : "out of credits";
+        await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (${why}); it stays until ${new Date(until).toISOString()}`, now);
+        break;
+      }
+      await addEvent(row.id, "info", `billed ${fee} µCLD for one hour of kept volume (${specOf(row).volume?.sizeGb} GB)`, now);
     }
   }
 }
@@ -1159,6 +1377,14 @@ async function instructions(node: string): Promise<NodeInstruction[]> {
   });
   // An encrypted workstation volume's start carries its key, sealed to this node (volume-keys.service.ts).
   for (const i of own) if (i.action === "start" && (i.spec?.volume as { encrypted?: boolean } | undefined)?.encrypted === true) i.volumeKey = (await volumeKeyFor(i.id, node)) ?? undefined;
+  // A workstation's sealed payload is limited to the keys its template declares secret.
+  const templateOf = new Map((rows.results ?? []).map((r) => [r.id, r.template_id]));
+  for (const i of own) {
+    const templateId = templateOf.get(i.id);
+    if (i.action !== "start" || i.kind !== "workstation" || !i.sealedEnv || !templateId) continue;
+    const keys = (await new TemplateService().getTemplateById(templateId))?.secretEnv;
+    if (keys?.length) i.secretKeys = [...keys];
+  }
   const all = [...own, ...(stale.results ?? []).map((r): NodeInstruction => ({ id: r.id, action: "stop", kind: kindOf(r), spec: null }))];
   // Stops first, so a preempted workstation frees its GPUs before the work that preempted it starts.
   return [...all.filter((i) => i.action !== "start"), ...all.filter((i) => i.action === "start")];
@@ -1199,6 +1425,8 @@ export interface NodeActivity {
   stale: number;
   /** Unexpired matmul assignments for this node (jobs.service getActiveAssignment would return one). */
   assignedJobs: number;
+  /** Stopped rows whose kept volume owes a full hour of storage. */
+  keptDue?: number;
 }
 
 export async function nodeActivity(node: string, now = Date.now()): Promise<NodeActivity> {
@@ -1214,11 +1442,12 @@ export async function nodeActivity(node: string, now = Date.now()): Promise<Node
         (SELECT COUNT(*) FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0) AS queuedContainer,
         (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND (status = 'assigned' OR (status IN ('stopped','failed') AND stop_acked_at IS NULL))) AS owed,
         (SELECT COUNT(*) FROM deployment_stale_nodes WHERE node = ?1) AS stale,
-        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs`,
+        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs,
+        (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?2) AS keptDue`,
     )
     .bind(node, now - HOUR_MS, now - env.DEPLOY_PROBE_SECONDS * 1000, now)
     .first<NodeActivity>();
-  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0 };
+  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0, keptDue: 0 };
 }
 
 /**
@@ -1253,6 +1482,7 @@ export async function runDeploymentDuties(
     ["assign", couldAssign, () => assign(node, caps, hw, row.fleet_id ?? null, now, relayed, !!row.public_host, row.agent_version ?? null)],
     ["probe", act.probeDue > 0, () => probe(node, now)],
     ["bill", act.billable > 0, () => bill(node, now)],
+    ["bill-volumes", (act.keptDue ?? 0) > 0, () => billKeptVolumes(node, now)],
   ];
   // Any step that ran may have changed what is owed (assign claims a start; auto-stop, a failed probe or an empty
   // balance owe a stop): then the instructions are read regardless of the snapshot taken before.
@@ -1271,6 +1501,8 @@ export async function runDeploymentDuties(
 }
 
 export interface DutiesCronResult {
+  /** Provider heartbeat: nodes newly seen offline ("went offline" events written). */
+  offline: number;
   requeued: number;
   /** B-9: live deployments taken back from a node no longer in the fleet they are pinned to. */
   mispinned: number;
@@ -1310,8 +1542,9 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
+  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
+    ["offline", () => markOfflineNodes(now, getEnv().NODE_ACTIVE_SECONDS)],
     ["requeued", () => requeueDeadNodeDeployments(now)],
     ["mispinned", () => requeueMispinned(now)],
     ["stuck", () => requeueStuckAssigned(now)],
@@ -1482,7 +1715,7 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
   }
   const message = report.message ?? "";
   if (report.logs) await db.prepare("UPDATE deployments SET last_logs = ? WHERE id = ?").bind(report.logs, id).run();
-  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && row.workstation && (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.encrypted) {
+  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && specOf(row).volume?.encrypted) {
     return reopenVolume(row, node, now);
   }
   const gpuRefusal = report.status === "failed" && row.kind === "container" && GPU_REFUSAL.test(message);

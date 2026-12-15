@@ -26,9 +26,9 @@ export type PriceTable = {
 
 export const DEFAULT_PRICES: PriceTable = {
   hostingUsdPerHour: 0.0014,
-  cpuUsdPerHour: 0.01,
-  memUsdPerGbHour: 0.0012,
-  storageUsdPerGbHour: 0.0001,
+  cpuUsdPerHour: 0.007,
+  memUsdPerGbHour: 0.002,
+  storageUsdPerGbHour: 0.00005,
   volumeUsdPerGbHour: 0.0001,
   gpuUsdPerHour: { standard: 0.3, large: 1.2, h100: 2 },
   interruptibleDiscount: 0.5,

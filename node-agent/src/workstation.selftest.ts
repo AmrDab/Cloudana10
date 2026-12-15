@@ -3,8 +3,8 @@
 import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { parseNvidiaSmi } from "./hardware.ts";
-import { parseDeviceRequests, type DockerOps } from "./container.ts";
+import { diskOf, parseNvidiaSmi } from "./hardware.ts";
+import { dockerRunArgs, parseDeviceRequests, type DockerOps } from "./container.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { DeploymentManager, httpOk, type StatusBody } from "./deployments.ts";
@@ -60,14 +60,24 @@ async function main() {
   check(gpus.length === 2 && gpus[0].name === "NVIDIA GeForce RTX 4090" && gpus[0].vramGB === 24, "parse nvidia-smi");
   check(gpus[1].vramGB === 80, "parse vram GB");
   check(parseNvidiaSmi("Tesla T4, [N/A]")[0].vramGB === 0, "unparseable vram → 0");
+
+  // Disk size for placement: the first readable path wins, whole GB rounded down; nothing readable → no diskGB.
+  const fakeFs = (p: string) => {
+    if (p === "/missing") throw new Error("ENOENT");
+    return p === "/vols" ? { blocks: 2_400_000_000, bsize: 1024 } : { blocks: 10, bsize: 4096 };
+  };
+  check(diskOf(["/missing", "/vols", "/"], fakeFs).diskGB === 2288, "diskOf: volume dir's disk in whole GB");
+  check(diskOf(["/missing", "/tiny"], fakeFs).diskGB === undefined, "diskOf: under 1 GB → not reported");
+  check(diskOf(["/missing"], fakeFs).diskGB === undefined, "diskOf: unreadable → not reported");
+  check((diskOf(["/"]).diskGB ?? 0) > 0, "diskOf: the real root filesystem has a size");
   check(workTypes(false, []).join() === "matmul,int8-mlp,int8-model,hosting", "no docker, no gpu");
-  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
+  check(workTypes(true, []).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,egress-v2", "docker, no gpu (egress rules verified → egress-v2)");
   check(workTypes(false, gpus).join() === "matmul,int8-mlp,int8-model,hosting", "gpu without docker is not advertised");
-  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,egress-v2", "docker + gpu");
-  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,any-image,egress-v2", "any-image opt-in");
+  check(workTypes(true, gpus).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,egress-v2", "docker + gpu");
+  check(workTypes(true, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,any-image,egress-v2", "any-image opt-in");
   check(workTypes(false, gpus, true).join() === "matmul,int8-mlp,int8-model,hosting", "any-image needs containers");
-  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,egress-v2,sandbox", "runsc registered → sandbox");
-  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
+  check(workTypes(true, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,egress-v2,sandbox", "runsc registered → sandbox");
+  check(workTypes(true, gpus, false, true).join() === "matmul,int8-mlp,int8-model,hosting,container,container-volumes,named-ports,gpu,egress-v2,sandbox", "GPU node with runsc still announces sandbox (covers its non-GPU containers)");
   check(workTypes(false, [], false, true).join() === "matmul,int8-mlp,int8-model,hosting", "sandbox and egress-v2 need containers");
 
   // Token
@@ -284,6 +294,56 @@ async function main() {
   // A GPU replica refused by a node whose GPU is taken: "not enough free GPUs" (the API re-queues it).
   await e3.handle({ id: "ep4", action: "start", kind: "container", spec: { ...replica, gpu: { count: 2 } }, imageAllowed: false, relayed: true });
   check(reports.at(-1)?.status === "failed" && reports.at(-1)?.message === "not enough free GPUs", "GPU shortage is reported as such");
+  // Volumes on plain containers (1.19.0): mounted at workdir, kept keepDays after a stop, reused on the next start,
+  // erased by a purge; an image VOLUME under the mount point is left to the volume, not shadowed by a tmpfs.
+  const vDir = mkdtempSync(path.join(os.tmpdir(), "cld-cv-"));
+  const vols = new Set<string>();
+  const vruns = new Map<string, string[]>();
+  const vfake: DockerOps = {
+    ...fake,
+    run: async (args) => (vruns.set(args[args.indexOf("--name") + 1].slice(4), args), "cid"),
+    remove: async () => {},
+    volumeEnsure: async (id) => (vols.has(id) ? "reused" : (vols.add(id), "created")),
+    volumeRemove: async (id) => (vols.delete(id), true),
+    imageVolumes: async () => ["/var/lib/postgresql/data", "/cache"],
+  };
+  const vm = new DeploymentManager({ ...gopts, gpuCount: 0, dataDir: vDir, docker: vfake, report: async (_i, b) => (reports.push(b), true) });
+  const pg = { image: "postgres:16", ports: [{ container: 5432 }], cpu: 500, memMb: 512, storageMb: 1024, volume: { sizeGb: 5, keepDays: 3 }, workdir: "/var/lib/postgresql" };
+  await vm.handle({ id: "cv1", action: "start", kind: "container", spec: pg, imageAllowed: true });
+  const va = vruns.get("cv1")!;
+  check(reports.at(-1)?.status === "running" && vols.has("cv1"), "container volume created and started");
+  check(after(va, "-v") === "cld-cv1:/var/lib/postgresql", "volume mounted at workdir");
+  check(!va.some((a) => a.includes("destination=/var/lib/postgresql/data")) && va.some((a) => a.includes("destination=/cache,")), "image VOLUME under workdir not shadowed; others still are");
+  await vm.handle({ id: "cv1", action: "stop", kind: "container", spec: pg });
+  const kv = vm.keptVolumes().find((v) => v.id === "cv1");
+  check(vols.has("cv1") && !!kv && Math.abs(kv.keepUntil - (Date.now() + 3 * 86_400_000)) < 60_000, "stop keeps the container's volume keepDays");
+  await vm.handle({ id: "cv1", action: "start", kind: "container", spec: pg, imageAllowed: true });
+  check(reports.at(-1)?.status === "running" && !vm.keptVolumes().some((v) => v.id === "cv1"), "start again reuses the kept volume");
+  await vm.handle({ id: "cv1", action: "purge", kind: "container", spec: null });
+  check(!vols.has("cv1"), "purge erases the container's volume");
+  // No volume: nothing created, nothing kept.
+  await vm.handle({ id: "cv2", action: "start", kind: "container", spec: { ...pg, volume: undefined, workdir: undefined }, imageAllowed: true });
+  await vm.handle({ id: "cv2", action: "stop", kind: "container", spec: null });
+  check(!vols.has("cv2") && !vm.keptVolumes().some((v) => v.id === "cv2") && !vruns.get("cv2")!.includes("-v"), "container without a volume: none made or kept");
+  // An encrypted volume on a node without encrypted volumes is unservable here, never run on a plain one.
+  await vm.handle({ id: "cv3", action: "start", kind: "container", spec: { ...pg, volume: { sizeGb: 5, keepDays: 3, encrypted: true } }, imageAllowed: true });
+  check(reports.at(-1)?.status === "failed" && /no encrypted volumes/.test(reports.at(-1)?.message ?? "") && !vruns.has("cv3"), "encrypted volume refused without LUKS support");
+  throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/" }), /invalid volume mount/, "volume at / refused");
+  throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/v/../etc" }), /invalid volume mount/, "volume source with .. refused");
+  check(after(dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/var/lib/cloudana/volumes/x/data" }), "--mount") === "type=bind,source=/var/lib/cloudana/volumes/x/data,target=/data", "encrypted volume bind-mounted");
+  // Named ports (1.20.0): `<id>--<name>` reaches the port so named, only when relayed; WebSockets only on class web.
+  const np = { image: "nginx:1", ports: [{ container: 8080 }, { container: 8081, name: "phone" }], cpu: 500, memMb: 512, storageMb: 1024 };
+  await vm.handle({ id: "np1", action: "start", kind: "container", spec: np, imageAllowed: true, relayed: true });
+  const npHost = vruns.get("np1")!.filter((a) => /^127\.0\.0\.1:\d+:808[01]$/.test(a)).map((a) => Number(a.split(":")[1]));
+  check(vm.localTarget("np1")?.port === npHost[0] && vm.localTarget("np1--phone")?.port === npHost[1], "default and named port map to their host ports");
+  check(vm.localTarget("np1--nope") === null && vm.localTarget("zz--phone") === null, "unknown name or deployment: not served");
+  check(vm.streamPort("np1--phone", "web") === npHost[1] && vm.streamPort("np1--phone", "ssh") === "refused", "named port takes web streams only");
+  await vm.handle({ id: "np2", action: "start", kind: "container", spec: np, imageAllowed: true, relayed: false });
+  check(vm.localTarget("np2--phone") === null, "named ports only through the relay");
+  const slashed = dockerRunArgs("x", pg, {}, [42001], false, [], false, ["/var/lib/postgresql/data"], { target: "/var/lib/postgresql/data/" });
+  check(after(slashed, "-v") === "cld-x:/var/lib/postgresql/data" && !slashed.some((a) => a.includes("destination=/var/lib/postgresql/data")), "trailing-slash workdir: one mount, image VOLUME not shadowed");
+  rmSync(vDir, { recursive: true, force: true });
+
   delete process.env.CLOUDANA_ANY_IMAGE;
   rmSync(epDir, { recursive: true, force: true });
 

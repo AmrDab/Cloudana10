@@ -3,8 +3,8 @@
  *
  * Addresses come inlined (lib/addresses-data.ts, generated from shared/addresses.*.json) so the Worker needs no
  * filesystem. Every address currently listed is a legacy contract under a compromised key and is read-only
- * (routes/v1/pouw.ts shows historical certificates); the v2 token and settlement are not deployed yet
- * (docs/OWNER_RUNBOOK.md step 4). The API Worker holds no chain key.
+ * (routes/v1/pouw.ts shows historical certificates). The v2 settlement is configured by SETTLEMENT_ADDRESS (wrangler.toml);
+ * all v2 addresses are in shared/addresses.baseSepolia.json ("v2"). The API Worker holds no chain key.
  */
 import { addresses as inlinedAddresses } from "../lib/addresses-data.js";
 import { log } from "../lib/logger.js";

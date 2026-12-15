@@ -11,7 +11,7 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
-import { BEATS_PER_HOUR, HOUR_MS, announceMessages, formatDuration, hourOf, pruneNodeStats, uptimeShare } from "../src/services/node-stats.service.js";
+import { BEATS_PER_HOUR, HOUR_MS, announceMessages, formatDuration, hourOf, markOfflineNodes, pruneNodeStats, uptimeShare } from "../src/services/node-stats.service.js";
 
 let app: ReturnType<typeof buildApp>;
 let ipSeq = 0;
@@ -252,6 +252,32 @@ describe("node events", () => {
     await heartbeat(node);
     const events = await eventsOf(node);
     expect(events.slice(1)).toEqual([{ level: "warn", message: "back online after 2 h 5 min" }]);
+  });
+
+  it("the cron logs 'went offline' once per outage; the next beat clears it", async () => {
+    const node = await boundNode((await user()).addr);
+    await announce(node);
+    await heartbeat(node);
+    const seen = Date.now() - 10 * 60_000;
+    await db().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(seen, addr(node)).run();
+    const offlineAt = async () => (await db().prepare("SELECT offline_at FROM nodes WHERE address = ?").bind(addr(node)).first<{ offline_at: number | null }>())!.offline_at;
+    expect(await markOfflineNodes(Date.now(), 45)).toBeGreaterThanOrEqual(1);
+    expect(await markOfflineNodes(Date.now(), 45)).toBe(0); // once per outage
+    expect(await offlineAt()).not.toBeNull();
+    await heartbeat(node);
+    expect(await offlineAt()).toBeNull();
+    expect((await eventsOf(node)).slice(1)).toEqual([
+      { level: "warn", message: `went offline · last heartbeat ${new Date(seen).toISOString().slice(0, 16)}Z` },
+      { level: "warn", message: "back online after 10 min" },
+    ]);
+  });
+
+  it("nodes silent for longer than the event retention are marked without an event", async () => {
+    const node = await boundNode((await user()).addr);
+    await announce(node);
+    await db().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(Date.now() - 40 * 24 * HOUR_MS, addr(node)).run();
+    await markOfflineNodes(Date.now(), 45);
+    expect((await eventsOf(node)).map((e) => e.message)).toEqual([expect.stringMatching(/^agent started/)]);
   });
 
   it("announce: started, version change, capability change; unbound nodes log nothing", async () => {

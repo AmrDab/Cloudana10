@@ -22,10 +22,6 @@ export function applySecurity(app: AnyHono): void {
 
   // Verification is CPU-heavy on a sampled job (full re-execution of the matrix multiply, 1 in VERIFY_SAMPLE_K).
 
-  // Outbound fetch to a caller-supplied host.
-  app.use("/v1/providers/scan", rateLimit({ bucket: "scan", limit: 10, windowSec: 60 }));
-  app.use("/v1/providers/scan", requireAuth);
-
   // Server-side pinning spends the project's Pinata quota.
   app.use("/v1/ipfs/*", rateLimit({ bucket: "ipfs", limit: 30, windowSec: 60 }));
   app.use("/v1/ipfs/*", requireAuth);
@@ -63,6 +59,8 @@ export function applySecurity(app: AnyHono): void {
   // ── v1 work pipeline ──────────────────────────────────────────────────────
   // Users (JWT).
   app.use("/v1/account", requireAuth);
+  // Spend cap (docs/SPEND_CAPS.md): GET with a read key; PUT and DELETE wallet session only (scopeFor).
+  app.use("/v1/account/*", requireAuth);
   app.use("/v1/jobs", requireAuth);
   app.use("/v1/jobs/*", requireAuth);
   app.use("/v1/dev/credits", requireAuth);

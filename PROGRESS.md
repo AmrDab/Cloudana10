@@ -935,6 +935,276 @@ that remained:
   agent volumes selftest 79 checks (resume keeps files, wrong key leaves the volume, reboot → volume locked, reopen);
   CLI +1.
 
+### 45 · Regions: choose where a workload runs (2026-12-10)
+- Why: launch plan step 1 — users pick where a machine, workstation, container or endpoint runs ("US East · Virginia"
+  for the first rented server). `docs/REGIONS.md` has the list, the mapping and the VPN caveat.
+- API: `services/regions.ts` — 13 regions and `regionFromCf` (Cloudflare's country / US state / continent → region,
+  unknown → `other`). Columns `nodes.region` (set at announce, refreshed by heartbeats when it changes; kept off
+  Cloudflare) and `fleets.region_override` (admin: `POST`/`DELETE /v1/admin/fleets/{id}/region`, X-Internal-Key; it
+  wins for every node of the fleet). `spec.placement.region` (containers, workstations/machines, endpoints; static
+  refused; unknown id 400), enforced in `nodeTakes` so claim and resume both honour it, and pre-checked in assign,
+  preemption and the resume refusal; a "waiting for a node in region …" event when none is online. `GET /v1/network`
+  adds `regions` (bound regions, nodes online, free threads/memory from the usage reports when present).
+- Console: a Region select ("Anywhere" + regions with nodes online and their free capacity) under Trust on the machine,
+  workstation, container and endpoint forms, sent as `placement.region`; detail views show it.
+- Not done: the node agent is unchanged (the region comes from the request, not the agent); running work does not move
+  when a fleet's region changes.
+- Tests: API `regions.test.ts` (mapping table, derivation and refresh, admin override and its auth, claim
+  refuses/accepts, pin + region, endpoint replicas, static/unknown refused, resume, network output); matmul golden
+  snapshot gains `region: null` on node rows. Console: `region.test.ts`, machine spec carries the region.
+
+### 46 · Per-tenant egress log: abuse reports about a node's IP traced to one deployment (agent 1.15.0, 2026-12-10)
+- Why: tenant traffic leaves from the provider's IP; Computus (the first data-center partner) wants tenant traffic
+  "filtered, logged and traced" and abuse answered within 2 business days. Until now `lookup.mjs --node --at` could
+  only list every tenant running at the reported time (docs/ABUSE.md "Limit (2026-12)").
+- Agent 1.15.0 (`node-agent/src/egress-log.ts`): on container nodes, `conntrack -E -e NEW -o timestamp` (Debian
+  `conntrack` added to the image), kept to sources in the `cld-tenant` subnet; source IP → deployment from
+  `docker network inspect cld-tenant` (cld-<uuid> containers), read again when a connection is newer than the map and
+  the IP is unknown, the cached deployment no longer runs here (IP reuse) or the map is a minute old. One JSON line per
+  connection `{ t, dep, proto, dst, dport }` in `.data/egress/YYYY-MM-DD.jsonl`; 30 days, ≤ 200 MB (oldest day first;
+  today alone at the cap → new lines dropped, logged once a day). Fail-soft: no conntrack (or tenant network) → boot
+  log says why, `egress-log` not announced; a dead stream restarts with a backoff (5 s … 5 min).
+- Query path (node stays outbound-only): `POST /v1/admin/nodes/{address}/egress-query { from, to ≤ 24 h, dst?, dport? }`
+  (X-Internal-Key; 409 for a node without `egress-log`) stores a row in the new `egress_queries` table; that node's
+  heartbeats carry it as the signed key `egress` (only while pending, so other bodies are unchanged and older agents,
+  which never announce `egress-log`, never see it) until the node posts `POST /v1/nodes/egress-result` (node-signed,
+  ≤ 500 matches, once, only the node asked, before the 10-minute expiry) and `GET /v1/admin/egress-queries/{id}`
+  returns `state` (pending / answered / expired) and the matches oldest first. Rows older than 30 days are deleted
+  when a query is made. Suspended and outdated nodes still get queries (answering is not work).
+- The node's attributions are its claim: on receipt each match gets `verified` = the deployment's current run is on the
+  answering node and covers t ± 60 s (`deployments.node / started_at / stopped_at`). Unverified matches are kept and
+  shown, not dropped. Limit: started_at / node are reset when a deployment is re-queued or a machine resumed, so an
+  earlier run's connections show as unverified.
+- `scripts/abuse/lookup.mjs --node … --at … --dst <ip>[:port]`: with `CLOUDANA_INTERNAL_KEY` it asks the node (± 5 min),
+  polls, prints verified (actionable) and unverified attributions separately, details of the verified ones, and always
+  the deployments Cloudana's records show on the node in the window; without the key (or no answer) today's listing.
+- Docs: ABUSE.md (the "Limit" paragraph replaced: how to use it, what is and is not recorded), TRUST_TIERS.md §4,
+  node-agent README "Egress log".
+- Cost: an `egress-log` node's heartbeat runs one more indexed SELECT (pending queries; the partial index holds only
+  unanswered rows). Nodes without the capability are unchanged (heartbeat-cost test untouched).
+- Tests: agent `egress-log.selftest.ts` (66 checks: conntrack lines incl. garbage, subnet matching, IP → deployment
+  incl. new and reused IPs, retention, size cap, search by window / destination / port, 500 cap, fail-soft);
+  API `tests/egress-log.test.ts` (4: lifecycle with the agent's own verifier, attribution verified only for a run on
+  the answering node at that time (other node, stopped, never started, unknown → false; skew edge → true), expiry,
+  refusals and the 500 cap).
+
+### 47 · Machine image 1.1.0: Coder mode (Coder workspaces, part 1 of 2, 2026-12-10)
+- Why: companies running Coder can put workspaces on Cloudana machines. The Coder agent dials out to the Coder
+  deployment (`CODER_AGENT_URL` + `CODER_AGENT_TOKEN`), which fits the relay-only model: no inbound port.
+- Image (`images/machine`, VERSION 1.1.0, same image name so the agent's `MACHINE_IMAGE` rule and `MACHINE_CAPS`
+  apply unchanged): with both variables valid (https URL without credentials/query; token 16–256 of `[A-Za-z0-9_-]`)
+  the entrypoint downloads `<url>/bin/coder-linux-<arch>` over HTTPS (TLS ≥ 1.2, root-owned file, must be an ELF), runs
+  `coder agent` as cloudana via `setpriv` with `CODER_AGENT_AUTH=token`, and restarts it with backoff (5 s → 5 min),
+  detached under tini while sshd stays the main process. cloudana's home moves to `/root/cloudana` on the encrypted
+  volume. The token goes by environment only (never a command line, never the log). Without the variables the
+  image is 1.0.1.
+- Verified against Coder's source: the bootstrap script downloads `${ACCESS_URL}bin/coder-linux-${ARCH}` and runs
+  `coder agent` with `CODER_AGENT_AUTH` / `CODER_AGENT_URL`; the docker template passes `CODER_AGENT_TOKEN` as env;
+  terraform-provider-coder issues a new agent token on every build (prebuild claims excepted). Not verified: a real
+  Coder deployment end to end (the smoke test uses a stand-in agent).
+- Tests: `smoke-test.sh` §4 under runc and gVisor: a local HTTPS stub serves a stand-in agent, which runs as uid 1000
+  with token auth and the right URL; home on the volume; token absent from the log; an unresolvable URL retries
+  5 s, 10 s, … with SSH up; a non-ELF download is refused; an `http://` URL turns Coder mode off. §1 asserts nothing
+  of Coder mode happens without the variables.
+- Not yet: the API still pins 1.0.1 and offers no `coder-workspace` template. Part 2 (after the regions PR): sealed
+  env for workstations whose template declares it, `sealedEnv` on `POST /start` (Coder's fresh token on each start
+  while `/root` persists), CLI `secrets set` / `start --secret`, the template and docs/CODER.md.
+
+### 48 · Coder workspaces: the `coder-workspace` template, sealed secrets for it, `sealedEnv` on start, CLI sealing (2026-12-10)
+- Why: Coder workspaces on Cloudana machines (part 2 of 2; the image's Coder mode is entry 47).
+  The agent token is a credential: it must reach the node sealed, never as plain env in D1 or in node instructions.
+- Finding that shaped it (checked in terraform-provider-coder `provider/agent.go`): Coder issues a **new agent token on
+  every build**, so a stopped workspace's machine must start again with a new token while `/root` stays.
+- API:
+  - Template `coder-workspace`: the machine image, now `MACHINE_IMAGE` 1.1.0; S size by default; `secretEnv`
+    `CODER_AGENT_TOKEN`; new template field `requiredEnv` (`CODER_AGENT_URL`). createDeployment refuses a spec without
+    it.
+  - A workstation spec may expect sealed secrets only when its template declares secretEnv (`checkSpec(…,
+    { templateSecrets })`); expectsSecrets is then set as for containers, and an explicit false is honoured.
+  - `PATCH /secrets` takes such a workstation; any other is refused as before.
+  - `POST /deployments/{id}/start` takes an optional `sealedEnv` + `node`. It must be v2, from that template, and sealed
+    to the node that keeps the volume. It replaces `sealed_env` in the same conditional UPDATE as the resume, so
+    nodeTakes, the suspension check and the hold release on refusal are unchanged. Without it the stored payload goes
+    out again.
+  - `imageAllowed` accepts every published machine version, so a 1.0.x machine still starts again after the bump
+    (resumeRefusal would otherwise call its image "no longer on the curated list").
+- CLI:
+  - `cloudana secrets set <id> [K=V…] [--secret-env K]` waits up to 5 min for a node; `cloudana start <id> [--secret
+    K=V] [--secret-env K]`.
+  - Both seal locally with `shared/sealed.ts` after checking that the node key derives to the node's address, and
+    refuse keys outside the template's secretEnv.
+  - The build now includes `../shared/sealed.ts` (rootDir `..`; bin `dist/cli/src/cli.js`; `@noble/*` dependencies and
+    a tsconfig `paths` entry, as node-agent does).
+- Docs: docs/CODER.md (Terraform `main.tf` + `cloudana.sh`, prices, limits, what is verified); WORKSTATIONS §11;
+  cli/README.
+- Tests:
+  - API machines suite +5: template and checkSpec; required URL; start held then sealed with a deployments key; payload
+    bound to the deployment; explicit false; start with sealedEnv replaces it; refusals (other node, v1, malformed,
+    node alone, machine without secrets); older image version resumes.
+  - Workstations suite: the refusals now name the template rule.
+  - CLI +10: collectSecrets, address derivation, seal round trip and wrong aad/key, the API's golden payload opened
+    with the CLI's shared/sealed.ts, and the commands against a stub API (wait, PATCH, start body, refusals, token never
+    printed).
+- Open (flagged in the PR): a `deployments` key can stop a workspace and start it with its own sealed env (for example
+  another `CODER_AGENT_URL`). The API cannot see inside the payload. The fix is on the node: open only the keys the
+  template declares. That needs an agent release.
+
+### 49 · Agent 1.16.0: automatic updates (signed, opt-in) and sealed env limited to declared keys (2026-12-10)
+- Why: patch the data-center server (and every other node) without SSH; and close the Coder finding from entry 48.
+- API:
+  - `RECOMMENDED_AGENT_VERSION` (wrangler.toml `[vars]`, `1.16.0`; unset or not x.y.z → nothing offered) goes out as
+    the signed heartbeat key `agentUpdate: { version }`, only to nodes that announced `auto-update` and run a version
+    strictly below it (never lower). Other bodies are unchanged, so older agents (which never announce the capability)
+    still verify theirs. Suspended and outdated nodes get it too. `MIN_AGENT_VERSION` / `CURRENT_AGENT_VERSION`
+    untouched.
+  - `auto-update` is a known capability at announce (not a hosting one: kept without a public host).
+  - A workstation start that carries `sealedEnv` and whose template declares `secretEnv` carries `secretKeys` (signed,
+    inside the deployment instruction). Not for containers: the console lets their owner mark any variable secret.
+- Agent 1.16.0:
+  - `src/auto-update.ts`: announces `auto-update` only with `CLOUDANA_AUTO_UPDATE=1` and a writable
+    `CLOUDANA_IMAGE_TAG_FILE`. On a verified offer newer than itself it waits for a safe point (no deployment command
+    in flight, no status report waiting, no egress answer, no job), writes the tag, logs one line and exits 0. One
+    attempt per version per hour, remembered in `.data/auto-update.json`.
+  - `openSealed`: with `secretKeys`, only those keys are taken from the payload (dropped key names logged, never values),
+    so a sealed key never overrides plain spec env; a malformed list takes nothing; without it, every key as before.
+- Unit (install-ubuntu.sh, multipass-cloud-init.yaml): new `/usr/local/sbin/cloudana-agent-image`: `prepare`
+  (ExecStartPre) pulls the tag in `/etc/cloudana/agent-tag` and tags it `cloudana-node-agent:current`, which ExecStart
+  runs with `--pull never`; a failed pull → the last tag that worked (`agent-tag.good`), a local copy, or the default; a
+  new tag that does not stay up 10 minutes in 3 starts → the last good one. `good` (ExecStartPost, after 10 minutes, if
+  still running) records the tag. The unit sets `CLOUDANA_AUTO_UPDATE=1` (overridable in fleet.env) and mounts the tag
+  file. The installer writes its version to the tag file unless the node already runs a newer one, and rewrites the unit
+  in place.
+- Docs: node-agent README "Automatic updates" and "Sealed secrets"; CODER.md "The key is powerful".
+- Tests: agent `auto-update.selftest.ts` (46 checks: capability gating, downgrade/malformed refused, idle-only exit,
+  tag written, hourly limit across restarts, a failed write; sealed env limited to secretKeys, plain env kept,
+  malformed list, back-compat, busy while a start is in flight). API `tests/agent-update.test.ts` (3: signed and
+  accepted by the agent's verifier, stripped/forged body fails; never at/above the recommendation, without the
+  capability, unset or malformed); machines suite: `secretKeys` on Coder starts (and the start again); deployments
+  suite: none on a template container. The unit helper's fallbacks were run against a fake docker (not in CI).
+- Deploy order: the agent image publishes on merge; the API deploy (which carries `RECOMMENDED_AGENT_VERSION`) must
+  follow the image. Nodes installed before 1.16.0 need the installer run once more to get the helper and tag file.
+
+### 50 · Agent image release: no false failures on merges that leave the image unchanged (2026-12-11)
+- Why: "Build & push node agent image" failed on main for #134 (Dec 9), #143 and #144 (Dec 10) with "1.16.0 is already
+  published". Nothing was wrong with the release: those merges touched files the workflow's path filter watches
+  (`node-agent/deploy/*`, new `shared/ssh-key.ts`, `shared/image-ref.ts`) but that are not in the image, so there was
+  nothing new to publish. Published 1.16.0 (#142) is the current agent; no node is missing a change. The red runs hid
+  the one case that matters: an agent change merged without a version bump.
+- `node-agent/scripts/image-changed.sh <base> [<head>]`: lists the image inputs that changed: the Dockerfile and its
+  dockerignore, the agent's package and tsconfig files, `pouw/package.json`, and every repo file
+  `tsc -p node-agent/tsconfig.build.json` compiles (the agent's sources plus the pouw/ and shared/ modules they import).
+- Workflow: the `check` job runs it against the PR base (or the previous main commit) and exposes
+  `image_changed` = yes / no / unknown. On a PR, an image change with `node-agent/package.json` at the base's version
+  fails with the list of changed files. On main, an already-published version with no image change skips the publish,
+  sign and SBOM steps with a notice (green); with an image change, or a manual run, it still fails as before.
+- Tests: the script against real history: #142 → `package.json`, `auto-update.ts`, `deployments.ts`, `index.ts`;
+  #143, #144, #145 → nothing. The workflow change itself runs on this PR (it touches only the workflow and a script
+  outside the image, so `image_changed` = no and the check passes without a version bump).
+### 51 · `cloudana-set-token` keeps the node's other settings (2026-12-11)
+- Why: the helper rewrote `/etc/cloudana/fleet.env` with the token alone, so a token change on a server silently
+  dropped `CLOUDANA_ANY_IMAGE=1` (the data-center server's any-image service, docs/SERVICES.md) and
+  `CLOUDANA_AUTO_UPDATE=0`.
+- `deploy/install-ubuntu.sh`: the helper now replaces only the `CLOUDANA_FLEET_TOKEN=` line (written to a temp file in
+  /etc/cloudana and moved into place, mode 600); a malformed token still changes nothing. node-agent README
+  "Automatic updates" updated. Not an image input, so no agent version bump.
+- Tests: the helper extracted from the installer and run against a temp directory with a stub systemctl: fresh file
+  (token only, 600), token change with two other settings (both kept, token replaced), malformed token (exit 1,
+  file unchanged). `bash -n` on the installer. Not in CI (as for entry 49's unit helper).
+### 52 · Day-one runbook for the Computus R440 (docs, 2026-12-11)
+- `docs/DATACENTER_DAY_ONE.md`: before the hand-over (abuse mailbox test, fleet token, recommended agent version,
+  out-of-band console), first login (time sync, SSH passwords off, addresses recorded), the installer with the
+  firewall on, `CLOUDANA_ANY_IMAGE=1`, the log lines that prove each capability, verifying the fleet and setting
+  `us-east`, smoke tests (machine, any-image container, CPU endpoint, mail ports and private ranges blocked, egress
+  trace, abuse switch drill), abuse handling, monitoring until there is paging, capacity.
+- Tests: none (documentation). Every command and route in it was checked against the code on `main`.
+- **Day-one check.** `node-agent/deploy/check-node.sh` (run as root on the server, read-only but for two throwaway
+  test containers): Docker ≥ 28, overlay2, runsc, xfs + pquota, gVisor kernel, the unit, `fleet.env` mode and token,
+  agent tag, the boot log's capabilities / fleet / relay lines, SSH passwords off, ufw, and from a gVisor container
+  on `cld-tenant`: mail ports 25 and 587 and 169.254.169.254 blocked, HTTPS works. Tested with stubbed commands: a
+  healthy node (0 failed, exit 0), a node with password SSH, ext4, open mail ports, a group-readable token file and
+  no NTP (each a FAIL, exit 1), gVisor returning the host kernel (FAIL), and the agent down with no log (FAIL).
+### 53 · Contract toolchain: the critical handlebars advisories and other non-breaking fixes (2026-12-11)
+- Why: GitHub's 4 critical alerts were handlebars ≤ 4.7.9 (JavaScript injection in compile) in `contract/`'s lockfiles,
+  pulled in by the Hardhat toolchain (dev only; nothing ships to users). Dependabot's #24 for it was 260 commits behind.
+- `npm audit fix --package-lock-only` in `contract/` (no `--force`, so no major bumps; npm also rewrote `yarn.lock`):
+  handlebars 4.7.10; `npm audit` 62 → 50 (critical 1 → 0, high 20 → 9). What is left needs a major change of the
+  Hardhat toolbox, ethers v6 typechain or `ws` (SECURITY_AUDIT §3b), not done here.
+- Tests: CI's `npx hardhat compile && npx hardhat test` (this sandbox cannot download solc).
+### 54 · Security updates for the API, gateway, relay and keeper lockfiles (2026-12-11)
+- **Problem.** Dependabot reported known advisories in the API's and the three Workers' locked dependencies
+  (hono, vite, vitest, ws, wrangler/workerd and their transitive packages).
+- **Files.** `client/api/package-lock.json`, `client/api/yarn.lock`, `gateway/package-lock.json`,
+  `relay/package-lock.json`, `keeper/package-lock.json`. Lockfiles only, from `npm audit fix --package-lock-only`;
+  no `package.json` range changed.
+- **Results.** `npm audit`: API 11 → 5, gateway → 0, relay → 0, keeper → 4 moderate. The root (console) lockfile
+  was left out on purpose: its fix pulls `@solana/*` 5 → 8 and other wallet-stack majors, which belong with the
+  wallet-stack upgrade in SECURITY_AUDIT §3b, not a lockfile refresh.
+- **Tests.** `client/api`: `npm ci --legacy-peer-deps && npm run type-check && npm test`, 69 files, 632 tests pass.
+  `gateway`, `relay`, `keeper`: `npm ci && npx tsc --noEmit && npx vitest run`, 40, 34 and 30 tests pass.
+- **Deploy.** None. The Workers pick up the new wrangler only at their next deploy.
+### 55 · Uptime alert: a scheduled check that a region has a node online (2026-12-11)
+- **Problem.** Nothing alerted when the API or a region's nodes went offline (gap 3 in the data-center readiness
+  review); the day-one runbook only suggested an external keyword monitor.
+- **Files.** `scripts/monitor/check.mjs`, `scripts/monitor/check.test.mjs`, `.github/workflows/uptime.yml` (every 15
+  min, `MONITOR_REGIONS` / `MONITOR_MIN_NODES` repository variables), `.github/workflows/ci.yml` (new "Scripts —
+  node --test" job), `docs/MONITORING.md`.
+- **Why this shape.** A failed scheduled run emails the owner with no new account or service; the region rule
+  reads the public `/v1/network` regions list, so it needs no key. Two tries 20 s apart so one dropped request
+  is not an alert.
+- **Tests.** `node --test scripts/monitor/check.test.mjs`: 7 pass. `check.mjs` end to end against a local fake API:
+  healthy (exit 0, "us-east: 1"), a watched region with no node (exit 1, error line), API unreachable (exit 1).
+- **Deploy.** None. Turning on the region check is setting `MONITOR_REGIONS=us-east` once the server is online
+  (docs/MONITORING.md).
+### 56 · Monthly spend caps: an owner's hosting spend cannot pass the ceiling they set (2026-12-11)
+- Why: users comparing Cloudana with Cloudflare, Hetzner or DigitalOcean want to know the most a month can cost them.
+  No cap existed: an owner with credits kept paying for whatever ran.
+- API:
+  - New table `spend_caps (owner, monthly_cap_ucld, updated_at)` and index `idx_deployment_bills_owner` (schema.sql
+    and the V1_TABLES list; no column changed, nothing reordered).
+  - `services/spend-caps.service.ts`: month-to-date spend = this UTC month's `deployment_bills` by owner plus what is
+    held now on the owner's deployments; `spendCapRefusal(owner, adding)` refuses a hold that would pass the cap.
+  - Checked before the hold at create (`deployments.service`), at restart (`startAgain`) and at the hourly re-hold in
+    `bill()` (N4). At the re-hold the hour served is billed first; over the cap the row ends from a fresh read as
+    `monthly spend cap reached`, the same shape as out of credits, so no hold is stranded.
+  - `GET/PUT/DELETE /v1/account/spend-cap` (USD or µCLD in). `/v1/account/*` now goes through `requireAuth`; writes
+    are wallet only (an API key gets 403).
+- Money paths: no change to `hold`, `capture`, `release`, `chargeHour` or `settleHold`; a refused create holds
+  nothing; the billing test checks both hours served are billed once, the owner's held total is 0 and the free
+  balance moved by exactly one hour.
+- Tests: `tests/spend-caps.test.ts` (6): set/read/remove in dollars and µCLD; validation; a key can read but not raise
+  or remove; month-to-date counts this month only and allows spend equal to the cap; create refused with nothing
+  held; hourly re-hold ends the row after billing the hour served. Full API suite 638/638, `tsc` clean.
+- Not done: compute jobs are not counted (each has `maxPriceUcld`); no alert before the stop; no console control
+  (B-27). Bandwidth metering (B-28) and one-click export (B-29) logged as the next user controls.
+- Deploy: API only (the table is created on the next cold start by the schema fingerprint). No agent change.
+### 57 · Price revision: vCPU $0.007, RAM $0.002, container disk $0.00005 per hour (proposed 2026-12-11)
+- Why: Cloudana is now compared with general-purpose clouds for always-on CPU boxes. vCPU was overpriced and RAM
+  underpriced, while RAM is what a server sells out of first. Machines drop about 12% (S $9.86, M $17.89, L $33.95);
+  a 4 vCPU / 8 GB / 160 GB container is $37.96 a month, under DigitalOcean ($48), Lightsail ($84) and Cloudflare
+  Containers (≈ $139+), above Hetzner's EU shared boxes. Market prices and the split per size: docs/PRICES_USD.md
+  "December 2026 revision".
+- Files: `client/api/src/config/env.ts` defaults, `client/src/lib/prices.ts` (console defaults until /v1/network
+  answers), console docs page, PRICES_USD.md, SERVICES.md, CODER.md, whitepaper price line. GPU, volume, static-site,
+  compute-job, interruptible and fee-split values unchanged.
+- Money paths: the formula is unchanged; a deployment keeps the price fixed at its creation, so running deployments
+  are not repriced. Tokenomics: the 86 / 12 / 2 split is unchanged and hosting earns no lane-B subsidy; the cut comes
+  out of the provider's gross (R440 break-even moves from 58% to 74% sold).
+- Tests: `tests/prices-usd.test.ts` pins the new documented examples (small container, GPU replicas, interruptible
+  H100, and a new Machine M check). API suite 632/632, `tsc` clean.
+- Deploy: API (prices are read at deployment creation) and console. If production sets `PRICE_*` in its Worker vars,
+  those win over these defaults and must be changed with them (wrangler.toml sets none today).
+- Entry number may need renumbering at merge (entry 50 is the spend-cap PR).
+
+### 58 · Agent 1.16.1: ws and viem security updates (2026-12-13)
+- **Problem.** `npm audit` in `node-agent` reported 2 high advisories: `ws` 8.21 (memory exhaustion through
+  unbounded automatic pong replies) and `viem`, which depends on it. The lockfile also still named the package 1.2.0.
+- **Files.** `node-agent/package-lock.json` (`npm audit fix`: ws 8.23.1, viem 2.58.13 and their dependencies), `node-agent/package.json`
+  1.16.1, the pins that follow it: `install-ubuntu.sh` `AGENT_VERSION`, `multipass-cloud-init.yaml` `DEFAULT`,
+  `client/api/wrangler.toml` `RECOMMENDED_AGENT_VERSION`, and the day-one checklist row.
+- **Results.** `npm audit` 2 high → 0. No source change.
+- **Tests.** `node-agent`: `npm ci && npx tsc --noEmit && npm run selftest && npm run build`, all pass.
+- **Deploy.** Merging publishes the 1.16.1 image. Nodes with automatic updates move to it only after the API is
+  deployed with the new `RECOMMENDED_AGENT_VERSION` (owner); until then they stay on 1.16.0, which never downgrades.
 ## Evidence summary
 
 | Suite | Baseline | Now |

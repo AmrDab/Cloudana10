@@ -21,6 +21,7 @@ import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { getEnv } from "../config/env.js";
 import { capture, hold, release } from "./balance.service.js";
+import { spendCapRefusal } from "./spend-caps.service.js";
 import { recordHostingRewards } from "./ledger.service.js";
 import {
   checkSpec,
@@ -31,7 +32,10 @@ import {
   replicaSpec,
   trustOf,
   COMMUNITY_CAPABILITIES,
+  CONTAINER_VOLUMES_CAPABILITY,
   ENCRYPTED_VOLUMES_CAPABILITY,
+  NAMED_PORTS_CAPABILITY,
+  portNames,
   type ApiKind,
   type ContainerSpec,
   type DeploymentKind,
@@ -42,6 +46,7 @@ import {
 } from "./deployment-spec.js";
 import { eligibleGpus, type Gpu } from "./workstation.js";
 import { TemplateService } from "./template.service.js";
+import { effectiveRegionSql, regionLabel } from "./regions.js";
 
 export const HOUR_MS = 3_600_000;
 
@@ -99,6 +104,8 @@ export interface DeploymentRow {
    * that node restarted): no re-queue moves it elsewhere; if it cannot start there it goes back to stopped.
    */
   volume_node: string | null;
+  /** Stopped with its volume kept: storage billed up to here (null: from stopped_at). */
+  volume_billed_at?: number | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -185,8 +192,8 @@ export interface Deployment extends Partial<WorkstationView> {
   lastProbeAt: number | null;
   probeOk: boolean | null;
   spec: Record<string, unknown>;
-  /** B-9: pinned to this fleet (spec.placement): only its nodes run it. */
-  placement?: { fleetId: string };
+  /** B-9: pinned to this fleet (spec.placement): only its nodes run it; region: only nodes there (docs/REGIONS.md). */
+  placement?: { fleetId?: string; region?: string };
   /** Containers, workstations and endpoints: the lowest host tier it runs on (docs/TRUST_TIERS.md §3). */
   trust?: TrustTier;
   /** Once on a node: that node's fleet, so the owner sees it before sealing secrets; null = a node in no fleet. */
@@ -235,16 +242,16 @@ function workstationView(r: DeploymentRow, spec: WorkstationSpec, nodeGpus: Gpu[
 const DAY_MS = 86_400_000;
 
 /**
- * Until when the node keeps an ended workstation's volume, i.e. it may be started again there: stopped_at +
+ * Until when the node keeps an ended deployment's volume, i.e. it may be started again there: stopped_at +
  * spec.volume.keepDays (the agent counts from when it closed the volume, a little later). Null when there is none:
- * not a workstation, not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
+ * not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
  */
 export function volumeKeptUntil(
-  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">,
+  r: Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">,
   now = Date.now(),
 ): number | null {
   // Not before the node confirmed the stop: until then a start is refused (409), so nothing is offered.
-  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null || r.stop_acked_at === null) return null;
+  if ((r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null || r.stop_acked_at === null) return null;
   const keepDays = (JSON.parse(r.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
   const until = r.stopped_at + keepDays * DAY_MS;
   return until > now ? until : null;
@@ -329,6 +336,8 @@ export function toDeployment(
     ...(endpoint && { replicas: replicas.map((x) => replicaView(x, detail, pubkeys, fleets)), auth: (spec as EndpointSpec).auth }),
     ...(detail && r.last_logs && { logs: r.last_logs }),
     ...(r.workstation ? workstationView(r, spec as WorkstationSpec, nodeGpus, now, detail) : {}),
+    ...(!r.workstation && (spec as ContainerSpec).volume && { resumableUntil: volumeKeptUntil(r, now) }),
+    ...(r.kind === "container" && portNames(spec).length && { portUrls: Object.fromEntries(portNames(spec).map((n) => [n, `https://${r.id}--${n}.${sitesDomain()}`])) }),
   };
 }
 
@@ -394,9 +403,10 @@ export async function getOwnedRow(owner: string, id: string): Promise<Deployment
 
 /**
  * Bound nodes seen within NODE_ACTIVE_SECONDS that advertise `capability` (only those of `fleetId` when given; only
- * those that may host `trust` work when given: a verified fleet's, or sandboxed ones — docs/TRUST_TIERS.md §3).
+ * those that may host `trust` work when given: a verified fleet's, or sandboxed ones — docs/TRUST_TIERS.md §3; only those
+ * in `region` when given — docs/REGIONS.md).
  */
-export async function capableNodesOnline(capability: string, now = Date.now(), minAgent?: string, fleetId?: string, trust?: TrustTier): Promise<number> {
+export async function capableNodesOnline(capability: string, now = Date.now(), minAgent?: string, fleetId?: string, trust?: TrustTier, region?: string): Promise<number> {
   const tier =
     trust === "verified"
       ? " AND EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL)"
@@ -408,9 +418,13 @@ export async function capableNodesOnline(capability: string, now = Date.now(), m
       await getD1()
         .prepare(
           "SELECT nodes.agent_version AS v FROM nodes, json_each(nodes.work_types) w " +
-            `WHERE nodes.payout IS NOT NULL AND nodes.last_seen >= ? AND w.value = ?${fleetId ? " AND nodes.fleet_id = ?" : ""}${tier}`,
+            `WHERE nodes.payout IS NOT NULL AND nodes.last_seen >= ? AND w.value = ?${fleetId ? " AND nodes.fleet_id = ?" : ""}${tier}` +
+            (region ? ` AND ${effectiveRegionSql("nodes")} = ?` : ""),
         )
-        .bind(now - getEnv().NODE_ACTIVE_SECONDS * 1000, capability, ...(fleetId ? [fleetId] : []), ...(trust === "community" ? COMMUNITY_CAPABILITIES : []))
+        .bind(
+          now - getEnv().NODE_ACTIVE_SECONDS * 1000, capability, ...(fleetId ? [fleetId] : []), ...(trust === "community" ? COMMUNITY_CAPABILITIES : []),
+          ...(region ? [region] : []),
+        )
         .all<{ v: string | null }>()
     ).results ?? [];
   return minAgent ? rows.filter((r) => !!r.v && compareVersions(r.v, minAgent) >= 0).length : rows.length;
@@ -423,7 +437,8 @@ type FleetInfo = { id: string; name: string | null; owner: string };
 
 /**
  * The warning a new deployment gets when no online node could run it (a secret-carrying one needs a newer agent; its
- * trust tier needs a verified fleet or a sandboxed node). A pinned one (B-9) counts only the nodes of its fleet.
+ * trust tier needs a verified fleet or a sandboxed node; its region a node there). A pinned one (B-9) counts only the
+ * nodes of its fleet.
  */
 async function capableWarning(kind: string, spec: unknown, now: number, fleet: FleetRef | null): Promise<string | null> {
   const cap = neededCapability(kind as never, spec as never);
@@ -435,6 +450,10 @@ async function capableWarning(kind: string, spec: unknown, now: number, fleet: F
     return trust === "verified"
       ? `waiting for a node in a verified fleet${fleet ? ` (pinned to fleet ${fleet.name ?? fleet.id}, which must be verified)` : ""}: trust "verified" runs only on fleets Cloudana has verified`
       : `waiting for a node with ${COMMUNITY_CAPABILITIES.join(" and ")}: trust "community" runs only on sandboxed nodes, and community hosting is not open yet`;
+  }
+  const region = kind === "static" ? undefined : (spec as ContainerSpec).placement?.region;
+  if (region && (await capableNodesOnline(cap, now, undefined, fleet?.id ?? undefined, trust, region)) === 0) {
+    return `waiting for a node in region ${regionLabel(region) ?? region}`;
   }
   const secrets = (spec as { expectsSecrets?: boolean }).expectsSecrets === true;
   if (secrets && (await capableNodesOnline(cap, now, SEALED_V2_MIN_AGENT, fleet?.id ?? undefined)) === 0) {
@@ -479,9 +498,11 @@ export const capabilityFor = (kind: DeploymentKind) => (kind === "static" ? "hos
 function neededCapability(kind: ApiKind, spec: unknown): string {
   if (kind === "static") return "hosting";
   const c = spec as ContainerSpec;
-  if (kind === "endpoint" && !imageAllowed(c.image)) return "any-image";
+  if (!imageAllowed(c.image)) return "any-image";
   if ((c.gpu?.count ?? 0) > 0) return "gpu";
-  if ((c as Partial<WorkstationSpec>).volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
+  if (c.volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
+  if (c.volume && kind === "container") return CONTAINER_VOLUMES_CAPABILITY;
+  if (portNames(c).length) return NAMED_PORTS_CAPABILITY;
   return "container";
 }
 
@@ -499,7 +520,10 @@ export async function createDeployment(input: {
   // The abuse switch (docs/TRUST_TIERS.md §4): a suspended wallet creates nothing.
   const suspension = await accountSuspension(input.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
-  const checked = checkSpec(input.kind, input.spec);
+  // A workstation template is read first: one that declares secretEnv lets its spec expect sealed secrets.
+  const wsTemplate = input.kind === "workstation" && input.templateId ? await new TemplateService().getTemplateById(input.templateId) : null;
+  const templateSecrets = wsTemplate?.kind === "workstation" && !!wsTemplate.secretEnv?.length;
+  const checked = checkSpec(input.kind, input.spec, { templateSecrets });
   if (!checked.ok) return checked;
   // The dollar price, converted to µCLD at the reference rate now and fixed for this deployment.
   const usd = priceUsdPerHour(input.kind, checked.spec);
@@ -511,17 +535,19 @@ export async function createDeployment(input: {
     const t = await new TemplateService().getTemplateById(input.templateId);
     if (t?.secretEnv?.length) (checked.spec as ContainerSpec).expectsSecrets = true;
   }
-  if (input.kind === "workstation" && input.templateId) {
+  if (wsTemplate?.kind === "workstation") {
     // The node agent reads these from the spec; the template is their source when the console leaves them out.
-    const t = await new TemplateService().getTemplateById(input.templateId);
+    const t = wsTemplate;
     const w = checked.spec as WorkstationSpec;
-    if (t?.kind === "workstation") {
-      w.workdir ??= t.workdir;
-      w.sshPort ??= t.sshPort;
-      w.tokenEnv ??= t.tokenEnv;
-      w.tokenQuery ??= t.tokenQuery;
-      for (const k of ["workdir", "sshPort", "tokenEnv", "tokenQuery"] as const) if (w[k] === undefined) delete w[k];
-    }
+    w.workdir ??= t.workdir;
+    w.sshPort ??= t.sshPort;
+    w.tokenEnv ??= t.tokenEnv;
+    w.tokenQuery ??= t.tokenQuery;
+    for (const k of ["workdir", "sshPort", "tokenEnv", "tokenQuery"] as const) if (w[k] === undefined) delete w[k];
+    const missing = (t.requiredEnv ?? []).find((k) => !w.env?.[k]?.trim());
+    if (missing) return { ok: false, code: "validation_failed", message: `spec.env.${missing}: the ${t.id} template needs it` };
+    // Its secrets are sealed in the client after assignment, as for containers (an explicit false is honoured).
+    if (templateSecrets) w.expectsSecrets ??= true;
   }
   // B-9: a pin names a live fleet — the owner's own or a partner's (whose owner is never revealed).
   const pin = input.kind === "static" ? undefined : (checked.spec as ContainerSpec).placement?.fleetId;
@@ -531,6 +557,8 @@ export async function createDeployment(input: {
   if (pin && !fleet) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
   const owner = normalizeAddress(input.owner);
   const replicas = input.kind === "endpoint" ? (checked.spec as EndpointSpec).replicas : 1;
+  const capped = await spendCapRefusal(owner, price * replicas);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(owner, price * replicas))) {
     const what = replicas > 1 ? `${replicas} replicas cost ${price * replicas} µCLD for the first hour` : `the first hour costs ${price} µCLD`;
     return { ok: false, code: "unprocessable", message: `Insufficient credits: ${what}` };
@@ -621,15 +649,20 @@ export type Update = { ok: true } | { ok: false; code: "not_found" | "conflict" 
  * after the start went out would be reported as applied while the container runs the old one; for the same reason
  * a container created without expectsSecrets (its start goes out on the first heartbeat, without a payload) takes
  * none. The start-timeout clock restarts at that first seal: no start could go out before the secrets existed.
- * Workstations take no sealed env at all — their access token is issued by the node (tokenEnv); a `deployments`-
+ * Workstations take sealed env only when their template declares secretEnv (expectsSecrets set at create) — otherwise
+ * their access token is issued by the node (tokenEnv) and nothing else is injected; a `deployments`-
  * scoped key must not be able to inject environment into a workstation it is not allowed to connect to.
  */
 export async function setSealedEnv(owner: string, id: string, sealedEnv: string, sealedFor: string, now = Date.now()): Promise<Update> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
   if (row.kind !== "container") return { ok: false, code: "validation_failed", message: "sealed secrets are for containers only" };
-  if (row.workstation) {
-    return { ok: false, code: "validation_failed", message: "workstations take no sealed secrets: the node issues the access token (tokenEnv) and nothing else is injected" };
+  if (row.workstation && (JSON.parse(row.spec_json) as WorkstationSpec).expectsSecrets !== true) {
+    return {
+      ok: false,
+      code: "validation_failed",
+      message: "this workstation takes no sealed secrets (its template declares none): the node issues the access token (tokenEnv) and nothing else is injected",
+    };
   }
   if (isEndpoint(row)) return { ok: false, code: "validation_failed", message: "seal secrets per replica (each is sealed to its node): PATCH /deployments/{replicaId}/secrets" };
   if (!isSealedV2(sealedEnv)) {
@@ -787,13 +820,13 @@ export async function extendWorkstation(owner: string, id: string, maxHours: num
 }
 
 /**
- * Owner stop. `purge` (workstations): the node also deletes the volume now ("purge" instead of "stop",
+ * Owner stop. `purge` (deployments with a volume): the node also deletes the volume now ("purge" instead of "stop",
  * until it confirms); without it the volume is kept keepDays. Purge also works on an already stopped one.
  */
 export async function stopDeployment(owner: string, id: string, purge = false): Promise<Update> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (purge && !row.workstation) return { ok: false, code: "validation_failed", message: "purge applies to workstations only" };
+  if (purge && !(JSON.parse(row.spec_json) as Partial<ContainerSpec>).volume) return { ok: false, code: "validation_failed", message: "purge applies to deployments with a volume only" };
   if (isEndpoint(row)) await endReplicas(id, "endpoint stopped by owner");
   const ended = row.status === "stopped" || row.status === "failed";
   if (!ended && !(await endDeployment(row, "stopped", "stopped by owner"))) {
@@ -933,6 +966,7 @@ export async function publicRoute(id: string): Promise<PublicRoute | null> {
     targets: running && row.node ? [{ node: row.node, dep: row.id }] : [],
     endpoint: running && !row.relayed ? row.endpoint : null,
     ...(running && row.relayed && row.node && (await nodeStreams(row.node)) && { streams: true }),
+    ...(row.kind === "container" && portNames(JSON.parse(row.spec_json)).length && { ports: portNames(JSON.parse(row.spec_json)) }),
   };
 }
 

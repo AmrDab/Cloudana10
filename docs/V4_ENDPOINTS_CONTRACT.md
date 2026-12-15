@@ -9,7 +9,7 @@ Source: [V4_VERIFIED_SERVICES.md](V4_VERIFIED_SERVICES.md) §3, §6, §7. Built 
 | field | meaning |
 |---|---|
 | `image`, `command?`, `env?`, `cpu`, `memMb`, `storageMb`, `user?`, `expectsSecrets?` | as a container |
-| `gpu?: { count, minVramGb?, class? }` | GPUs per replica (as workstations) |
+| `gpu?: { count, minVramGb?, class? }` | GPUs per replica (as workstations); none, or count 0, is a CPU endpoint |
 | `port` | the container port the server listens on |
 | `health?: { path?, startupGraceSec? }` | GET `path` (default `/`) must answer 2xx/3xx before a replica is *running*; grace default 600 s, max 1800 s |
 | `replicas` | 1–8, fixed for the endpoint's life |
@@ -23,7 +23,10 @@ and the node protocol are the ones that already exist. The parent never reaches 
 ## Placement
 A replica goes to a **relay** node (requests are POSTs; the direct path is GET/HEAD only) that announced `container`
 (fleet), `gpu` when GPUs are asked for, and `any-image` when the image is not on the curated list; never to a node
-already running a sibling replica. `any-image` is announced by agents started with `CLOUDANA_ANY_IMAGE=1`.
+already running a sibling replica. `any-image` is announced by agents started with `CLOUDANA_ANY_IMAGE=1`; an image
+outside the curated list must be a public image by tag or digest (`shared/image-ref.ts`) and runs on verified fleets
+only. A CPU endpoint needs no `gpu` capability: any relay container node takes it, under gVisor where the node is
+sandboxed. The curated CPU serving templates (category "AI - CPU", docs/SERVICES.md) are curated images.
 
 ## Health, running, replacement
 The agent reserves GPUs (`--gpus "device=…"`, `--shm-size=1g`), starts the container and polls the health path on

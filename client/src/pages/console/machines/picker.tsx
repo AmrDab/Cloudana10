@@ -13,6 +13,7 @@ import { isWorkstationTemplate, useSession, useTemplates, type TrustTier } from 
 import { errText, signInWithToast } from "@/components/console/actions";
 import { NumberField, Section, Segmented, SubLabel, dur } from "@/pages/console/workstations/spec-picker";
 import { TrustPicker } from "@/pages/console/deploy/trust";
+import { RegionSelect } from "@/pages/console/deploy/region";
 import { connectCommand, draftError, MACHINE_HOME, MACHINE_TEMPLATE_ID, machineSpec, ROOT_DISK_MB, SIZES, VOLUME_GB, type Size } from "./model";
 
 const DURATIONS = [1, 6, 24, 72, 168, 720];
@@ -40,6 +41,7 @@ export function MachinePicker({ onDone }: { onDone: (id: string) => void }) {
   const [volumeGb, setVolumeGb] = useState(20);
   const [keepDays, setKeepDays] = useState(3);
   const [trust, setTrust] = useState<TrustTier>("verified");
+  const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -54,7 +56,7 @@ export function MachinePicker({ onDone }: { onDone: (id: string) => void }) {
     if (err || !image) return;
     setBusy(true);
     try {
-      const spec = machineSpec({ image, size, hours, publicKey, volumeGb, keepDays, trust });
+      const spec = machineSpec({ image, size, hours, publicKey, volumeGb, keepDays, trust, region });
       const r = await api<{ id: string; priceUcldPerHour: number }>("/deployments", {
         method: "POST",
         auth: true,
@@ -121,6 +123,10 @@ export function MachinePicker({ onDone }: { onDone: (id: string) => void }) {
 
           <Section label="Trust">
             <div className="max-w-md"><TrustPicker value={trust} onChange={setTrust} /></div>
+          </Section>
+
+          <Section label="Region">
+            <div className="max-w-md"><RegionSelect id="m-region" value={region} onChange={setRegion} /></div>
           </Section>
 
           <Section label="Name">

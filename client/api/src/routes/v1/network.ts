@@ -5,7 +5,9 @@ import { getEnv } from "../../config/env.js";
 import { ok } from "../../lib/http.js";
 import { epochOf, lastSettledEpochAt } from "../../services/ledger.service.js";
 import { getPriceQuote } from "../../services/pricing.service.js";
+import { BEATS_PER_HOUR, hourOf, uptimeByNode } from "../../services/node-stats.service.js";
 import { signPublic } from "../../services/public-signing.service.js";
+import { REGIONS, effectiveRegionSql } from "../../services/regions.js";
 import { SignatureSchema } from "./ledger.js";
 import { createRouter, json, responses } from "./_openapi.js";
 
@@ -50,6 +52,21 @@ const networkRoute = createRoute({
         deploymentsRunning: int,
         gpusOnline: int.openapi({ description: "GPUs in manifests of online, bound nodes that advertise the gpu capability" }),
         workstationsRunning: int,
+        regions: z
+          .array(
+            z.object({
+              id: z.string(),
+              label: z.string(),
+              nodesOnline: int,
+              threadsFree: int.optional(),
+              memFreeMb: int.optional(),
+            }),
+          )
+          .openapi({
+            description:
+              "Regions with at least one bound node (docs/REGIONS.md), in list order; an id is what spec.placement.region takes. " +
+              "threadsFree (threads − 1-min load) and memFreeMb sum the online nodes' last usage reports; absent when none reported.",
+          }),
         signature: SignatureSchema,
       }),
       "Network stats",
@@ -75,13 +92,41 @@ const STATS_SQL = `SELECT
       AND EXISTS (SELECT 1 FROM json_each(n.work_types) w WHERE w.value = 'gpu')) AS gpusOnline,
   (SELECT COUNT(*) FROM deployments WHERE status = 'running' AND workstation = 1) AS workstationsRunning`;
 
+// Per region, over bound nodes: online ones (as nodesOnline above), and the free capacity their usage reports (fresh as
+// the node is online) show. SUM over no reports is NULL, so a region without any leaves the field out.
+const ONLINE = "(n.last_seen >= ?1 AND n.state <> 'suspended')";
+const REPORTED = `${ONLINE} AND n.usage_at >= ?1`;
+const REGIONS_SQL = `SELECT ${effectiveRegionSql("n")} AS region,
+  SUM(${ONLINE}) AS nodesOnline,
+  SUM(CASE WHEN ${REPORTED} AND json_extract(n.usage_json, '$.threads') IS NOT NULL AND json_extract(n.usage_json, '$.load1') IS NOT NULL
+    THEN MAX(0, json_extract(n.usage_json, '$.threads') - json_extract(n.usage_json, '$.load1')) END) AS threadsFree,
+  SUM(CASE WHEN ${REPORTED} AND json_extract(n.usage_json, '$.memTotalMb') IS NOT NULL AND json_extract(n.usage_json, '$.memUsedMb') IS NOT NULL
+    THEN MAX(0, json_extract(n.usage_json, '$.memTotalMb') - json_extract(n.usage_json, '$.memUsedMb')) END) AS memFreeMb
+FROM nodes n WHERE n.payout IS NOT NULL GROUP BY 1`;
+
+type RegionRow = { region: string | null; nodesOnline: number; threadsFree: number | null; memFreeMb: number | null };
+/** The regions with bound nodes, in REGIONS order (rows for a region not on the list are dropped). */
+const regionsOf = (rows: RegionRow[]) =>
+  REGIONS.flatMap(({ id, label }) => {
+    const r = rows.find((x) => x.region === id);
+    if (!r) return [];
+    return [{
+      id,
+      label,
+      nodesOnline: r.nodesOnline ?? 0,
+      ...(r.threadsFree !== null && { threadsFree: Math.floor(r.threadsFree) }),
+      ...(r.memFreeMb !== null && { memFreeMb: Math.floor(r.memFreeMb) }),
+    }];
+  });
+
 networkRouter.openapi(networkRoute, async (c) => {
   const env = getEnv();
   const now = Date.now();
-  const [row, quote, settledAt] = await Promise.all([
+  const [row, quote, settledAt, regionRows] = await Promise.all([
     getD1().prepare(STATS_SQL).bind(now - env.NODE_ACTIVE_SECONDS * 1000, now - 86_400_000).first<Record<string, number>>(),
     getPriceQuote(now),
     lastSettledEpochAt(),
+    getD1().prepare(REGIONS_SQL).bind(now - env.NODE_ACTIVE_SECONDS * 1000).all<RegionRow>(),
   ]);
   const stats = {
     nodesOnline: row?.nodesOnline ?? 0,
@@ -112,9 +157,83 @@ networkRouter.openapi(networkRoute, async (c) => {
     deploymentsRunning: row?.deploymentsRunning ?? 0,
     gpusOnline: row?.gpusOnline ?? 0,
     workstationsRunning: row?.workstationsRunning ?? 0,
+    regions: regionsOf(regionRows.results ?? []),
   };
   // Signed so mirrors and dashboards can prove what the orchestrator claimed at signedAt.
   return ok(c, { ...stats, signature: await signPublic(stats, now) });
+});
+
+const HEARTBEAT_HOURS = 24;
+const share = z.number().nullable();
+const nodesRoute = createRoute({
+  method: "get",
+  path: "/network/nodes",
+  tags: ["Network"],
+  description:
+    "Live heartbeat of every bound, non-suspended node: online now, seconds since its last heartbeat (agents beat every 15 s), " +
+    `uptime shares, and the share of expected beats in each of the last ${HEARTBEAT_HOURS} hours (oldest first). ` +
+    "No payout wallet, IP, agent version or tenant data. Signed like /network.",
+  responses: responses({
+    200: json(
+      z.object({
+        status: z.literal("success"),
+        nodes: z.array(
+          z.object({
+            address: z.string(),
+            region: z.string().nullable(),
+            verified: z.boolean().openapi({ description: "In a verified fleet (docs/TRUST_TIERS.md)" }),
+            online: z.boolean(),
+            lastHeartbeatAgoS: int.nullable(),
+            uptime: z.object({ h24: share, d7: share, d30: share }),
+            hours: z.array(z.number()),
+          }),
+        ),
+        signature: SignatureSchema,
+      }),
+      "Node heartbeats",
+    ),
+  }),
+});
+
+networkRouter.openapi(nodesRoute, async (c) => {
+  const now = Date.now();
+  const cur = hourOf(now);
+  const db = getD1();
+  const [rows, beats, uptime] = await Promise.all([
+    db
+      .prepare(
+        `SELECT n.address, ${effectiveRegionSql("n")} AS region, (f.verified_at IS NOT NULL) AS verified, n.last_seen ` +
+          "FROM nodes n LEFT JOIN fleets f ON f.id = n.fleet_id " +
+          "WHERE n.payout IS NOT NULL AND n.state <> 'suspended' ORDER BY n.last_seen DESC",
+      )
+      .all<{ address: string; region: string | null; verified: number; last_seen: number | null }>(),
+    db
+      .prepare("SELECT u.address, u.hour, u.beats FROM node_uptime u JOIN nodes n ON n.address = u.address WHERE n.payout IS NOT NULL AND u.hour > ?")
+      .bind(cur - HEARTBEAT_HOURS)
+      .all<{ address: string; hour: number; beats: number }>(),
+    uptimeByNode(null, now),
+  ]);
+  const cutoff = now - getEnv().NODE_ACTIVE_SECONDS * 1000;
+  const nodes = (rows.results ?? []).map((n) => {
+    const mine = (beats.results ?? []).filter((b) => b.address === n.address);
+    return {
+      address: n.address,
+      region: n.region,
+      verified: n.verified === 1,
+      online: (n.last_seen ?? 0) >= cutoff,
+      lastHeartbeatAgoS: n.last_seen ? Math.max(0, Math.round((now - n.last_seen) / 1000)) : null,
+      uptime: uptime.get(n.address) ?? { h24: null, d7: null, d30: null },
+      // The current hour counts pro rata, so a fully live node reads ~1 in every cell.
+      hours: Array.from({ length: HEARTBEAT_HOURS }, (_, i) => {
+        const hour = cur - HEARTBEAT_HOURS + 1 + i;
+        const expected = hour === cur ? ((now % 3_600_000) / 3_600_000) * BEATS_PER_HOUR : BEATS_PER_HOUR;
+        const got = mine.find((b) => b.hour === hour)?.beats ?? 0;
+        return expected > 0 ? Math.round(Math.min(1, got / expected) * 100) / 100 : 0;
+      }),
+    };
+  });
+  c.header("Cache-Control", "public, max-age=30");
+  return ok(c, { nodes, signature: await signPublic({ nodes }, now) });
 });
 
 const RECENT_LIMIT = 12;

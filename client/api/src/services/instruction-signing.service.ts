@@ -15,6 +15,7 @@
  *   INSTRUCTION_SIGNING_KEY  32-byte hex private key (unset → responses go out unsigned and the
  *                            agent ignores them; /v1/nodes/instruction-key answers 503)
  *   MIN_AGENT_VERSION        semver; nodes below it get no work (default: CURRENT_AGENT_VERSION)
+ *   RECOMMENDED_AGENT_VERSION semver; offered (signed) to older `auto-update` agents (unset: none)
  */
 import { keccak256, stringToBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -92,4 +93,31 @@ export function minAgentVersion(): string {
 /** Whether a node that reported `agentVersion` (null = never reported) may receive work. */
 export function agentVersionAllowed(agentVersion: string | null | undefined): boolean {
   return !!agentVersion && compareVersions(agentVersion, minAgentVersion()) >= 0;
+}
+
+/** Announced by agents ≥ 1.16.0 that run under the cloudana-node unit with CLOUDANA_AUTO_UPDATE=1 (node-agent/src/auto-update.ts). */
+export const AUTO_UPDATE_CAPABILITY = "auto-update";
+const SEMVER = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+
+/**
+ * RECOMMENDED_AGENT_VERSION (wrangler.toml [vars]): the release `auto-update` agents move to. Unset or not x.y.z: none
+ * is offered. Set it only once that image is published (ghcr.io/amrdab/cloudana-node-agent:<version>).
+ */
+export function recommendedAgentVersion(): string | null {
+  const v = process.env.RECOMMENDED_AGENT_VERSION?.trim();
+  return v && SEMVER.test(v) ? v : null;
+}
+
+/**
+ * The signed heartbeat key `agentUpdate` for a node: only when it announced `auto-update` (older agents would fail to
+ * verify a body with a key they do not know) and runs a version strictly below the recommendation — never lower.
+ */
+export function agentUpdateFor(agentVersion: string | null | undefined, workTypes: string | null | undefined): { version: string } | null {
+  const target = recommendedAgentVersion();
+  if (!target || !agentVersion || !SEMVER.test(agentVersion)) return null;
+  let capable = false;
+  try {
+    capable = (JSON.parse(workTypes ?? "[]") as unknown[]).includes(AUTO_UPDATE_CAPABILITY);
+  } catch {}
+  return capable && compareVersions(agentVersion, target) < 0 ? { version: target } : null;
 }

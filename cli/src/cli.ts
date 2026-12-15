@@ -8,7 +8,9 @@
  *   cloudana list
  *   cloudana get <id>
  *   cloudana stop <id>
- *   cloudana start <id>                          (a stopped workstation or machine, on its node, with its kept volume)
+ *   cloudana start <id> [--secret K=V] [--secret-env K]   (a stopped workstation or machine, on its node, with its kept
+ *                                                          volume; secrets replace the sealed ones for this run)
+ *   cloudana secrets set <id> [K=V…] [--secret-env K]      (seal secrets for a deployment waiting for them)
  *   cloudana ssh <id> [-l user] [--print] [-- ssh options]
  *   cloudana ssh --proxy <id>.cloudana.run       (ssh's ProxyCommand: stdin/stdout ↔ the workstation's sshd)
  *
@@ -20,8 +22,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { Readable, Writable } from "node:stream";
-import { ApiError, client, type Client, type Deployment } from "./api.js";
+import { ApiError, client, type Client, type Deployment, type Sealed } from "./api.js";
 import { resolve, saveConfig } from "./config.js";
+import { collectSecrets, sealFor } from "./secrets.js";
 import { readSite } from "./site.js";
 import { DEFAULT_SITES_DOMAIN, hostFromUrl, pipe, platformSocket, proxyCommand, sshProtocols, sshUrl, trustedHost, type SocketFactory } from "./ssh.js";
 
@@ -44,8 +47,12 @@ const USAGE = `usage: cloudana <command>
   list                                     your deployments
   get <id>                                 one deployment and its latest events
   stop <id>                                stop and remove a deployment
-  start <id>                               start a stopped workstation or machine again on its node, with its kept
-                                           volume (holds the first hour)
+  start <id> [--secret K=V] [--secret-env K]
+                                           start a stopped workstation or machine again on its node, with its kept
+                                           volume (holds the first hour); secrets, sealed here to that node, replace
+                                           the stored ones for this run (templates that take secrets, e.g. Coder)
+  secrets set <id> [K=V…] [--secret-env K] seal secrets for a deployment whose start waits for them (waits up to
+                                           5 min for a node); --secret-env K reads K's value from the environment
   ssh <id> [-l <user>] [--print] [-- <ssh options>]
                                            SSH to a workstation through the relay (runs ssh with this CLI as ProxyCommand;
                                            --print shows that command instead)
@@ -63,6 +70,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     options: {
       key: { type: "string" }, api: { type: "string" }, name: { type: "string" }, "no-wait": { type: "boolean" },
       proxy: { type: "boolean" }, user: { type: "string", short: "l" }, print: { type: "boolean" },
+      secret: { type: "string", multiple: true }, "secret-env": { type: "string", multiple: true },
     },
   });
   const [cmd, arg] = positionals;
@@ -74,7 +82,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     io.log(`saved to ${file}`);
     return 0;
   }
-  if (!cmd || !["deploy", "list", "get", "stop", "start", "ssh"].includes(cmd)) return usage(io);
+  if (!cmd || !["deploy", "list", "get", "stop", "start", "secrets", "ssh"].includes(cmd)) return usage(io);
 
   const { api, apiKey, sitesDomain } = await resolve(env);
   if (!apiKey) {
@@ -105,11 +113,24 @@ export async function run(argv: string[], io: Io): Promise<number> {
         await c.stop(arg);
         io.log(`stopped ${arg}`);
         return 0;
-      case "start":
+      case "start": {
         if (!arg) return usage(io, "start needs an id");
-        await c.start(arg);
-        io.log(`starting ${arg} again on its node (first hour held)`);
+        const secrets = collectSecrets(values.secret ?? [], values["secret-env"] ?? [], env);
+        const keys = Object.keys(secrets);
+        await c.start(arg, keys.length ? await sealed(c, arg, secrets, io, false) : undefined);
+        io.log(`starting ${arg} again on its node (first hour held)${keys.length ? `; secrets replaced: ${keys.join(", ")}` : ""}`);
         return 0;
+      }
+      case "secrets": {
+        const id = positionals[2];
+        if (arg !== "set" || !id) return usage(io, "secrets set needs an id");
+        const secrets = collectSecrets([...positionals.slice(3), ...(values.secret ?? [])], values["secret-env"] ?? [], env);
+        if (!Object.keys(secrets).length) return usage(io, "secrets set needs KEY=VALUE or --secret-env KEY");
+        const s = await sealed(c, id, secrets, io, true);
+        await c.setSecrets(id, s);
+        io.log(clean(`sealed ${Object.keys(secrets).join(", ")} to node ${s.node} for ${id}`));
+        return 0;
+      }
       case "ssh":
         if (!arg) return usage(io, "ssh needs a workstation id");
         return await ssh(
@@ -147,6 +168,27 @@ async function deploy(c: Client, dir: string, name: string | undefined, wait: bo
   }
   io.log(`still ${(await c.get(created.id)).deployment.status}; check later with: cloudana get ${created.id}`);
   return 0;
+}
+
+/**
+ * Seal `secrets` to the node that holds deployment `id`. `wait`: while it is still queued (no node, so no key), poll
+ * for up to 5 minutes. Keys outside the template's secretEnv are refused here: the API cannot see inside the payload.
+ */
+async function sealed(c: Client, id: string, secrets: Record<string, string>, io: Io, wait: boolean): Promise<Sealed> {
+  const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let got = await c.get(id);
+  for (let i = 0; wait && got.deployment.status === "queued" && i < 100; i++) {
+    if (i === 0) io.log(`waiting for a node to take ${id}…`);
+    await sleep(3000);
+    got = await c.get(id);
+  }
+  const { deployment: d, nodePubkey } = got;
+  if (d.templateId) {
+    const allowed = await c.templateSecretEnv(d.templateId).catch(() => [] as string[]);
+    const extra = Object.keys(secrets).filter((k) => !allowed.includes(k));
+    if (allowed.length && extra.length) throw new Error(`the ${d.templateId} template takes ${allowed.join(", ")} sealed, not ${extra.join(", ")}`);
+  }
+  return sealFor(id, d.node, nodePubkey, secrets);
 }
 
 /**

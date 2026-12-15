@@ -15,8 +15,9 @@ import { savePendingSecrets } from "@/pages/console/deploy/model";
 import { NumberField, Section, Segmented, SubLabel } from "@/pages/console/workstations/spec-picker";
 import { FleetPin, placementOf, useFleetPin } from "@/pages/console/deploy/fleet";
 import { TrustPicker } from "@/pages/console/deploy/trust";
+import { RegionSelect } from "@/pages/console/deploy/region";
+import { imageRefProblem } from "../../../../../shared/image-ref";
 
-const IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]*$/;
 const HEALTH = /^\/[A-Za-z0-9._~/?=&%-]*$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const GPU_COUNTS = [0, 1, 2, 4, 8];
@@ -41,7 +42,8 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
 
   const [name, setName] = useState("");
   const [image, setImage] = useState("vllm/vllm-openai:v0.6.3");
-  const [command, setCommand] = useState("--model Qwen/Qwen2.5-7B-Instruct --max-model-len 8192");
+  // Empty on purpose: the user names their model; Cloudana never picks one (docs/POSITIONING.md).
+  const [command, setCommand] = useState("");
   const [port, setPort] = useState(8000);
   const [health, setHealth] = useState("/health");
   const [grace, setGrace] = useState(10);
@@ -56,6 +58,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
   const [env, setEnv] = useState<[string, string][]>([["HF_TOKEN", ""]]);
   const pin = useFleetPin();
   const [trust, setTrust] = useState<TrustTier>("verified");
+  const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -68,7 +71,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
   const err =
     !name.trim() ? "Name is required."
     : name.trim().length > 80 ? "Name: 80 characters at most."
-    : !IMAGE.test(image.trim()) ? "Image must be a Docker image reference, e.g. vllm/vllm-openai:v0.6.3."
+    : imageRefProblem(image.trim()) ? imageRefProblem(image.trim())
     : !(port >= 1 && port <= 65535) ? "Port is 1–65535."
     : !HEALTH.test(health.trim()) ? "Health path starts with / and is a plain path, e.g. /health."
     : badEnv ? `Environment key "${badEnv[0]}" must be letters, digits and _ (not starting with a digit).`
@@ -92,7 +95,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
       health: { path: health.trim(), startupGraceSec: grace * 60 },
       replicas,
       auth,
-      ...placementOf(pin),
+      ...placementOf(pin, region),
       trust,
     };
     try {
@@ -121,7 +124,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
       <PanelHeader title={<span id="ne-h">Serve your model</span>} kicker="New endpoint" right={<Updated at={net.updatedAt} offline={net.offline} />} />
       <form onSubmit={submit} noValidate className="grid lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-7 p-5">
-          <Section label="Image" hint="Any image the node can pull: your own server, vLLM, Ollama, TGI. Cloudana runs it; it never picks or hosts a model for you.">
+          <Section label="Image" hint="Any public image, by tag or digest: your own server, vLLM, Ollama, TGI. Cloudana runs it; it never picks or hosts a model for you.">
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <div>
                 <SubLabel htmlFor="ep-name">Name</SubLabel>
@@ -134,7 +137,7 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
             </div>
             <div className="mt-3">
               <SubLabel htmlFor="ep-cmd">Command (optional)</SubLabel>
-              <input id="ep-cmd" value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} placeholder="arguments after the image" className={cn(input, "font-mono text-[13px]")} />
+              <input id="ep-cmd" value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} placeholder="--model <your model repo> --max-model-len 8192" className={cn(input, "font-mono text-[13px]")} />
             </div>
           </Section>
 
@@ -186,6 +189,10 @@ export function NewEndpoint({ onDone }: { onDone: (id: string) => void }) {
 
           <Section label="Trust">
             <div className="max-w-md"><TrustPicker value={trust} onChange={setTrust} /></div>
+          </Section>
+
+          <Section label="Region">
+            <div className="max-w-md"><RegionSelect id="ep-region" value={region} onChange={setRegion} /></div>
           </Section>
 
           <Section label="Run only on a fleet">

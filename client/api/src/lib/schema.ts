@@ -13,6 +13,7 @@ import { getEnv } from "../config/env.js";
 import { log } from "./logger.js";
 import { HOSTING_MIGRATIONS } from "../db/migrations-hosting.js";
 import { NODE_SECURITY_MIGRATIONS } from "../db/migrations-node-security.js";
+import { EGRESS_MIGRATIONS } from "../db/migrations-egress.js";
 
 export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS nodes (
@@ -150,6 +151,10 @@ export const V1_TABLES = [
   `CREATE TABLE IF NOT EXISTS node_uptime (address TEXT NOT NULL, hour INTEGER NOT NULL, beats INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, hour))`,
   `CREATE TABLE IF NOT EXISTS node_events (id TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_node_events ON node_events(address, at)`,
+  // Spend caps (docs/SPEND_CAPS.md): one monthly hosting cap per owner in µCLD; month-to-date spend is summed from
+  // deployment_bills by owner since the start of the UTC month.
+  `CREATE TABLE IF NOT EXISTS spend_caps (owner TEXT PRIMARY KEY, monthly_cap_ucld INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_deployment_bills_owner ON deployment_bills(owner, billed_at)`,
 ];
 
 const BALANCE_COLUMNS = [
@@ -246,6 +251,14 @@ const BALANCE_COLUMNS = [
   // (the owner's POST /deployments/{id}/start, or reopening an encrypted volume after the node restarted). While set,
   // no re-queue moves it to another node: if it cannot start on this one it goes back to stopped.
   "ALTER TABLE deployments ADD COLUMN volume_node TEXT",
+  // Regions (docs/REGIONS.md): the node's region as Cloudflare places its requests, and an admin-set region per fleet
+  // that wins for all of its nodes. spec.placement.region runs only where they match.
+  "ALTER TABLE nodes ADD COLUMN region TEXT",
+  "ALTER TABLE fleets ADD COLUMN region_override TEXT",
+  // Provider heartbeat: when the duties cron saw the node stop beating (a "went offline" event); the next beat clears it.
+  "ALTER TABLE nodes ADD COLUMN offline_at INTEGER",
+  // Kept volumes are billed while stopped (owner decision 2026-12-14, docs/PRICES_USD.md): billed up to here (null: from stopped_at).
+  "ALTER TABLE deployments ADD COLUMN volume_billed_at INTEGER",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
@@ -265,7 +278,7 @@ function fingerprint(statements: string[]): string {
   }
   return `${statements.length}-${h.toString(16)}`;
 }
-export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, MIGRATE_BALANCES]);
+export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, MIGRATE_BALANCES]);
 
 async function run(): Promise<void> {
   const db = getD1();
@@ -277,7 +290,7 @@ async function run(): Promise<void> {
     return;
   }
   for (const sql of V1_TABLES) await db.prepare(sql).run();
-  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS]) {
+  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS]) {
     try {
       await db.prepare(sql).run();
     } catch (err) {

@@ -55,6 +55,12 @@ type StaticSpec = { files: { path: string; contentBase64: string }[] };     // i
 type ContainerSpec = {
   image: string; command?: string[]; env?: Record<string,string>;           // env is plain; secrets go in sealedEnv
   ports: { container: number; protocol?: "tcp" }[]; cpu: number /* millicores */; memMb: number; storageMb: number;
+  // Persistent volume at workdir (default /workspace), agents ≥ 1.19.0 (`container-volumes`); kept keepDays after a stop
+  // (POST /deployments/{id}/start runs it again on the same node), erased by DELETE ?purge=1. Billed per GB-hour.
+  volume?: { sizeGb: number /* 1–500 */; keepDays: number /* 0–30 */; encrypted?: boolean }; workdir?: string;
+  // ports[].name?: [a-z][a-z0-9]{0,14}, unique — that port is also served at https://<id>--<name>.<sites domain>
+  // (relayed nodes, agents ≥ 1.20.0 `named-ports`); GET /deployments/{id} lists them in portUrls. The first port stays
+  // at https://<id>.<sites domain>.
 };
 ```
 Price (protocol-set, env-configurable): `PRICE_HOSTING_UCLD_PER_HOUR` default 50; container =
