@@ -131,11 +131,11 @@ describe("volumes on plain containers", () => {
     expect((await beat(n)).find((i) => i.id === id)?.action).toBe("purge");
   });
 
-  it("a container without a volume cannot be purged or started again; an endpoint takes no volume", async () => {
+  it("a container without a volume cannot be purged, nor started again while queued; an endpoint takes no volume", async () => {
     await clear();
     const id = (await (await authed("POST", "/v1/deployments", { name: "p", kind: "container", spec: { ...SPEC, volume: undefined } })).json()).id as string;
     expect((await authed("DELETE", `/v1/deployments/${id}?purge=1`)).status).toBe(400);
-    expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(400);
+    expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(409);
     const ep = await authed("POST", "/v1/deployments", {
       name: "e",
       kind: "endpoint",
@@ -187,5 +187,40 @@ describe("volumes on plain containers", () => {
     expect(await row(id)).toMatchObject({ purge_pending: 0, status: "stopped" });
     const events = (await getD1().prepare("SELECT message FROM deployment_events WHERE deployment_id = ?").bind(id).all<{ message: string }>()).results!;
     expect(events.some((e) => /not charged \(out of credits\)/.test(e.message))).toBe(true);
+
+    // Credits back, but the monthly spend cap is reached: storage is not charged either (docs/SPEND_CAPS.md).
+    await creditUcld(owner.addr, 10_000_000);
+    await getD1().prepare("INSERT OR REPLACE INTO spend_caps (owner, monthly_cap_ucld, updated_at) VALUES (?, 1, ?)").bind(owner.addr, Date.now()).run();
+    const capped = Date.now() - 2 * 3_600_000 - 60_000;
+    await getD1().prepare("UPDATE deployments SET stopped_at = ?, stop_acked_at = ?, volume_billed_at = NULL WHERE id = ?").bind(capped, capped, id).run();
+    await beat(n);
+    expect((await bills()).c - before.c).toBe(5);
+    const later = (await getD1().prepare("SELECT message FROM deployment_events WHERE deployment_id = ?").bind(id).all<{ message: string }>()).results!;
+    expect(later.some((e) => /not charged \(monthly spend cap reached\)/.test(e.message))).toBe(true);
+    await getD1().prepare("DELETE FROM spend_caps WHERE owner = ?").bind(owner.addr).run();
+  });
+
+  it("a deployment without a volume starts again through the queue, on any node (A3)", async () => {
+    await clear();
+    const a = await node(VOLUME_AGENT);
+    const id = (await (await authed("POST", "/v1/deployments", { name: "p", kind: "container", spec: { ...SPEC, volume: undefined, workdir: undefined } })).json()).id as string;
+    await beat(a);
+    await report(a, id, { status: "running", endpoint: "http://127.0.0.1:42001" });
+    expect((await authed("DELETE", `/v1/deployments/${id}`)).status).toBe(200);
+    // Not before its node confirmed the stop.
+    expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(409);
+    await beat(a);
+    await report(a, id, { status: "stopped" });
+    const held = (await getBalanceUcld(owner.addr)).heldUcld;
+    expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(200);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "queued", node: null, volume_node: null, stopped_at: null });
+    expect((await getBalanceUcld(owner.addr)).heldUcld - held).toBe(r!.price_ucld_per_hour);
+    // Placement picks any node: here a fresh one, the first one being offline.
+    await getD1().prepare("UPDATE nodes SET last_seen = 0 WHERE address = ?").bind(a.address.toLowerCase()).run();
+    const b = await node(VOLUME_AGENT);
+    expect((await beat(b)).find((i) => i.id === id)?.action).toBe("start");
+    // Running: not started again.
+    expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(409);
   });
 });

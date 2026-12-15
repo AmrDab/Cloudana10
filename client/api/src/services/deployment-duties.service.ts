@@ -636,6 +636,40 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 }
 
 /**
+ * Start again without a volume (hosting foundations A3): nothing ties it to its old node, so it goes back to the queue
+ * and placement chooses a node, as at create (the first hour held, the monthly cap checked). Secrets were sealed to the
+ * old node's key: they are dropped and the start waits for the owner to seal them again (expectsSecrets), as a re-queue
+ * does. The old node must have confirmed the stop, so a late "stopped" report cannot end the new run.
+ */
+async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node?: string } | undefined, now: number): Promise<StartResult> {
+  if (secrets) return { ok: false, code: "validation_failed", message: "sealedEnv: a deployment without a volume may land on any node — seal after it is assigned (PATCH /deployments/{id}/secrets)" };
+  if (row.node && row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
+  const price = row.price_ucld_per_hour;
+  const capped = await spendCapRefusal(row.owner, price, now);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
+  if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
+  const reseal = row.sealed_env !== null;
+  const spec = reseal ? JSON.stringify({ ...JSON.parse(row.spec_json), expectsSecrets: true }) : row.spec_json;
+  const r = await getD1()
+    .prepare(
+      "UPDATE deployments SET status = 'queued', status_reason = NULL, node = NULL, assigned_at = NULL, started_at = NULL, stopped_at = NULL, " +
+        "stop_acked_at = NULL, endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, " +
+        "probe_fail = 0, probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = NULL, sealed_env = NULL, spec_json = ? " +
+        "WHERE id = ? AND status = ? AND held_ucld = 0 AND (node IS NULL OR stop_acked_at IS NOT NULL) " +
+        "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
+    )
+    .bind(price, spec, row.id, row.status, row.owner)
+    .run();
+  if ((r.meta?.changes ?? 0) === 0) {
+    await release(row.owner, price);
+    return { ok: false, code: "conflict", message: "it changed while starting — retry" };
+  }
+  await addEvent(row.id, "info", "started again by the owner — waiting for a node", now);
+  if (reseal) await addEvent(row.id, "warn", "secrets were sealed to the old node — seal them again once it is assigned", now);
+  return { ok: true };
+}
+
+/**
  * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped deployment with a volume (or a failed one whose volume is still kept) starts
  * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
  * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
@@ -652,10 +686,11 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 export async function startAgain(owner: string, id: string, secrets?: { sealedEnv: string; node?: string }, now = Date.now()): Promise<StartResult> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (!specOf(row).volume) return { ok: false, code: "validation_failed", message: "only a deployment with a volume can be started again (its volume is kept on its node)" };
+  if (row.replicas > 0 || row.parent_id) return { ok: false, code: "validation_failed", message: "an endpoint (or one of its replicas) is not started again: deploy it anew" };
   const suspension = await accountSuspension(row.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
   if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
+  if (row.kind === "static" || !specOf(row).volume) return startFresh(row, secrets, now);
   if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
   if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
   const keepDays = specOf(row).volume?.keepDays ?? 0;
@@ -1258,7 +1293,8 @@ const KEPT_VOLUME_SQL =
  * N4b. Kept volumes are billed while stopped (owner decision 2026-12-14): volume.sizeGb × PRICE_VOLUME per full hour from
  * the stop until the keep period ends (or a purge or a new start ends it first). Each hour is claimed on the row
  * first (volume_billed_at), then held and charged like any hour, so the node's provider earns it. An owner out of
- * credits is not billed and the volume is not cut short: it stays until its keep period ends, with a warning.
+ * credits or at the monthly spend cap is not billed and the volume is not cut short: it stays until its keep period
+ * ends, with a warning.
  */
 async function billKeptVolumes(node: string, now: number): Promise<void> {
   const db = getD1();
@@ -1282,9 +1318,12 @@ async function billKeptVolumes(node: string, now: number): Promise<void> {
       if ((claimed.meta?.changes ?? 0) === 0) break; // started again, purged or billed by a concurrent beat
       from = next;
       if (fee <= 0) continue;
-      const paid = (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
+      // The owner's monthly cap (docs/SPEND_CAPS.md) holds for storage too: a capped hour is not charged, like one without credits.
+      const capped = await spendCapRefusal(row.owner, fee, now);
+      const paid = !capped && (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
       if (!paid) {
-        await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (out of credits); it stays until ${new Date(until).toISOString()}`, now);
+        const why = capped ? "monthly spend cap reached" : "out of credits";
+        await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (${why}); it stays until ${new Date(until).toISOString()}`, now);
         break;
       }
       await addEvent(row.id, "info", `billed ${fee} µCLD for one hour of kept volume (${specOf(row).volume?.sizeGb} GB)`, now);

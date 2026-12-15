@@ -478,7 +478,9 @@ const startRoute = createRoute({
     "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
     "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone, no longer in its region). " +
     "A workstation whose template declares secretEnv may send `sealedEnv` (sealed to its node's key with the deployment-bound aad, as for PATCH /deployments/{id}/secrets) " +
-    "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again.",
+    "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again. " +
+    "Without a volume (static sites, containers without spec.volume): a stopped one goes back to the queue and placement picks any node; the first hour is held, " +
+    "secrets sealed to the old node are dropped (seal again once assigned), and its old node must have confirmed the stop. Endpoints are deployed anew instead (400).",
   security: BEARER_AUTH,
   request: {
     params: IdParam,
