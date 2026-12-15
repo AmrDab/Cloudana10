@@ -163,13 +163,16 @@ const proxy = (path: string, init: { method?: string; body?: Uint8Array; headers
     signal: init.signal,
   });
 
-// 1. A plain GET through hub → socket → agent → app, with the visitor's host forwarded.
+// 1. A plain GET through hub → socket → agent → app, with the public host forwarded as Host.
 {
   const res = await proxy("/hello", { headers: [["x-forwarded-host", "abc.cloudana.run"], ["host", "evil"]] });
   check(res.status === 200, `GET status ${res.status}`);
   check((await res.text()) === "hello from the node", "GET body");
   check(lastForwardedHost === "abc.cloudana.run", "x-forwarded-host reached the app");
-  check(lastHost === `127.0.0.1:${appPort}`, `the app saw its local host, not the visitor's (${lastHost})`);
+  check(lastHost === "abc.cloudana.run", `the app saw the public host as Host, not the visitor's own Host header (${lastHost})`);
+  // Not a host name: the app keeps the loopback Host (x-forwarded-host still reaches it as sent).
+  const odd = await proxy("/hello", { headers: [["x-forwarded-host", "abc.cloudana.run/x y"]] });
+  check(odd.status === 200 && lastHost === `127.0.0.1:${appPort}`, `a malformed x-forwarded-host is not used as Host (${lastHost})`);
 }
 
 // 1b. Owner logs: hub → socket → agent's ops server (dep "agent"), never the app; unknown deployments are 404.

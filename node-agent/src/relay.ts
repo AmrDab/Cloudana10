@@ -61,6 +61,8 @@ const BATCH_MS = 50;
 /** What the hub's parser accepts in one text frame / one `res`. */
 const MAX_TEXT = 64 * 1024;
 const MAX_HEADERS = 128;
+/** A Host value worth passing to the app (same check as the relay's WebSocket handshake, relay/src/bridge.ts). */
+const PUBLIC_HOST = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
 
 export interface RelayOptions {
   /** Signed POST to the API (index.ts request()); errors for non-2xx answers carry `status` and `code`. */
@@ -342,6 +344,10 @@ export class RelayClient {
       // else explicit chunking for methods that may carry a body (servers without chunked uploads get the length).
       const h = forwardableHeaders(m.h, { keepLength: true });
       if (!h.some(([k]) => k === "content-length") && m.m !== "GET" && m.m !== "HEAD") h.push(["transfer-encoding", "chunked"]);
+      // The app sees the public host it is served under (the gateway's x-forwarded-host), as behind any reverse proxy;
+      // the visitor's own Host was dropped above. Without one it is the loopback address, as before.
+      const fwd = h.find(([k]) => k === "x-forwarded-host")?.[1];
+      if (fwd && PUBLIC_HOST.test(fwd)) h.push(["host", fwd]);
       up = http.request({ host: "127.0.0.1", port: target.port, method: m.m, path: m.path, headers: headerObject(h), agent: false });
     } catch (err) {
       return this.fail(m.s, "bad_request", (err as Error).message); // a path or header Node refuses
