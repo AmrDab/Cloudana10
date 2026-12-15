@@ -5,7 +5,7 @@
  * status: queued → assigned → done | failed; an expired assignment is re-queued.
  */
 import { createHash, createHmac } from "node:crypto";
-import { getD1 } from "../lib/storage.js";
+import { getD1, getKV } from "../lib/storage.js";
 import { getArtifactStore } from "../lib/artifacts.js";
 import { registerObject } from "./storage.service.js";
 import { getEnv } from "../config/env.js";
@@ -216,22 +216,62 @@ export function clusterTest(candidates: Candidate[], nMin: number, sCap: number,
   return (byWallet.get(operator) ?? 0) / total <= sCap;
 }
 
-/** Latest block hash from CHAIN_RPC_URL; "local:<ms>" when unavailable (the prefix flags the fallback). */
+/** KV key of the last block hash the chain returned ({ hash, at }), the seed when the chain is briefly unreachable. */
+export const SEED_CACHE_KEY = "seed:last-block";
+/** A cached block hash older than this is not used as a seed: the draw falls back to "local:". */
+export const SEED_CACHE_MAX_AGE_MS = 10 * 60_000;
+/** An isolate stores a fresh hash at most this often (keeps KV writes low; 1 write/s per key is KV's limit). */
+const SEED_STORE_EVERY_MS = 60_000;
+let seedStoredAt = 0;
+
+async function latestBlockHash(url: string, timeoutMs: number): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBlockByNumber", params: ["latest", false] }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = (await res.json()) as { result?: { hash?: string } };
+    if (body.result?.hash && /^0x[0-9a-fA-F]{64}$/.test(body.result.hash)) return body.result.hash;
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+/**
+ * Latest block hash from CHAIN_RPC_URL, tried twice; when the chain stays unreachable, the last hash it returned if
+ * that is at most SEED_CACHE_MAX_AGE_MS old (still a real block hash, so the draw stays replayable); else
+ * "local:<ms>" (the prefix flags the fallback: the network does not stall on the chain).
+ */
 export async function fetchSeedSource(): Promise<string> {
   const url = getEnv().CHAIN_RPC_URL;
   if (url) {
+    const hash = (await latestBlockHash(url, 2000)) ?? (await latestBlockHash(url, 1000));
+    const now = Date.now();
+    if (hash) {
+      if (now - seedStoredAt >= SEED_STORE_EVERY_MS) {
+        seedStoredAt = now;
+        try {
+          await getKV().put(SEED_CACHE_KEY, JSON.stringify({ hash, at: now }));
+        } catch {
+          /* a missed store only shortens the window the cache covers */
+        }
+      }
+      return hash;
+    }
     try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBlockByNumber", params: ["latest", false] }),
-        signal: AbortSignal.timeout(2000),
-      });
-      const body = (await res.json()) as { result?: { hash?: string } };
-      if (body.result?.hash && /^0x[0-9a-fA-F]{64}$/.test(body.result.hash)) return body.result.hash;
+      const cached = await getKV().get(SEED_CACHE_KEY);
+      const c = cached ? (JSON.parse(cached) as { hash?: string; at?: number }) : null;
+      if (c?.hash && /^0x[0-9a-fA-F]{64}$/.test(c.hash) && typeof c.at === "number" && now - c.at <= SEED_CACHE_MAX_AGE_MS) {
+        L.warn(`[Jobs] Chain RPC unreachable: seeding the draw with the block hash seen ${Math.round((now - c.at) / 1000)} s ago`);
+        return c.hash;
+      }
     } catch {
       /* fall through */
     }
+    L.warn("[Jobs] Chain RPC unreachable and no block hash from the last 10 minutes: the draw is seeded locally (not replayable)");
   }
   return `local:${Date.now()}`;
 }

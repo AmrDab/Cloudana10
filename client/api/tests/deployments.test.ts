@@ -149,6 +149,14 @@ describe("create", () => {
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 1000, heldUcld: 0 });
   });
 
+  it("shows the dollar price without float slivers", async () => {
+    const u = await user(1000);
+    // 0.25 × 0.00002 + 0.25 × 0.00001 + 0.5 × 0.000002 is 0.000008500000000000002 in floating point.
+    const body = await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, cpu: 250, memMb: 256, storageMb: 512 } })).json();
+    expect(body.priceUsdPerHour).toBe(0.0000085);
+    expect(body.priceUcldPerHour).toBe(priceUcldPerHour("container", { ...CONTAINER, cpu: 250, memMb: 256, storageMb: 512 }));
+  });
+
   it("prices containers from resources with a 50 µCLD floor", () => {
     expect(priceUcldPerHour("container", { ...CONTAINER, cpu: 1000, memMb: 1024, storageMb: 1024 })).toBe(320);
     expect(priceUcldPerHour("container", { ...CONTAINER, cpu: 100, memMb: 64, storageMb: 64 })).toBe(50);

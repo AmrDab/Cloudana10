@@ -13,7 +13,7 @@
  * The GETs first re-queue the caller's deployments whose node went offline (as heartbeats do for all).
  *
  * Hosting gateway (docs/IMPL_SPEC_2026-10.md):
- *   GET    /v1/deployments/:id/route     — public, cached 30 s: { id, state, endpoint|null, kind } for the gateway
+ *   GET    /v1/deployments/:id/route     — public, cached 5 s (2 s when not running): { id, state, endpoint|null, kind } for the gateway
  *   POST   /v1/deployments/:id/ssh       — X-Internal-Key + the visitor's bearer: SSH byte-stream target (owner only)
  *   POST   /v1/admin/deployments/:id/stop — X-Internal-Key: status stopped, reason admin
  *   (the abuse switch, POST /v1/admin/deployments/:id/abuse, is in admin-trust.ts)
@@ -335,7 +335,7 @@ const createKeyRoute = createRoute({
   tags: TAGS,
   description:
     "A new visitor key for an endpoint (auth \"key\"): callers send `Authorization: Bearer <key>`. The key is returned once; " +
-    "only its SHA-256 is stored. At most 20 live keys. A revoked key may work for up to 30 s more (the gateway's route cache).",
+    "only its SHA-256 is stored. At most 20 live keys. A revoked key may work for up to 5 s more (the gateway's route cache).",
   security: BEARER_AUTH,
   request: {
     params: IdParam,
@@ -530,7 +530,7 @@ const routeRoute = createRoute({
   description:
     "Internal (X-Internal-Key; the gateway): what it needs to proxy a deployment. Relayed deployments name the node and " +
     "deployment id to ask for (one target per running replica); legacy direct ones carry the node endpoint while running. " +
-    "Endpoints add auth and, for auth key, the sha256 of each live key. Direct workstations answer 404. Cached 30 s by the gateway.",
+    "Endpoints add auth and, for auth key, the sha256 of each live key. Direct workstations answer 404. Cached by the gateway 5 s while running, 2 s otherwise.",
   middleware: [requireInternalKey] as const,
   request: { params: IdParam },
   responses: responses(

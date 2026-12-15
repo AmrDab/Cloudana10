@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { diskOf, parseNvidiaSmi } from "./hardware.ts";
-import { dockerRunArgs, parseDeviceRequests, type DockerOps } from "./container.ts";
+import { dockerRunArgs, parseDeviceRequests, portAnswers, type DockerOps } from "./container.ts";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { DeploymentManager, httpOk, type StatusBody } from "./deployments.ts";
 import {
   dueVolumes,
@@ -266,6 +266,23 @@ async function main() {
   probes = 0;
   await e1.handle({ id: "c0", action: "start", kind: "container", spec: { ...replica, gpu: undefined, health: undefined }, imageAllowed: false, relayed: true });
   check(reports.at(-1)?.status === "running" && !runs.get("c0")!.includes("--gpus") && probes === 0, "plain container: no gpus, no health wait");
+  // No health path (1.20.1): running waits until the first port answers on 127.0.0.1, and only up to portWaitMs.
+  const asked: number[] = [];
+  let answersAfter = 3;
+  const portFake: DockerOps = { ...fake, portAnswers: async (p) => (asked.push(p), --answersAfter <= 0) };
+  const portLogs: string[] = [];
+  const pwDir = mkdtempSync(path.join(os.tmpdir(), "cld-pw-"));
+  const pw = new DeploymentManager({ ...eopts, dataDir: pwDir, docker: portFake, portWaitMs: 5000, log: (m: string) => portLogs.push(m) });
+  const plain = { ...replica, gpu: undefined, health: undefined, ports: [{ container: 8080 }, { container: 9000 }] };
+  await pw.handle({ id: "pw1", action: "start", kind: "container", spec: plain, imageAllowed: false, relayed: true });
+  check(reports.at(-1)?.status === "running" && asked.length === 3, `running reported once the port answered (${asked.length} tries)`);
+  check(asked.every((p) => p === pw.localTarget("pw1")?.port), "the first published port is the one waited on");
+  asked.length = 0;
+  answersAfter = Infinity;
+  const pw2 = new DeploymentManager({ ...eopts, dataDir: mkdtempSync(path.join(os.tmpdir(), "cld-pw2-")), docker: portFake, portWaitMs: 600, log: (m: string) => portLogs.push(m) });
+  await pw2.handle({ id: "pw2", action: "start", kind: "container", spec: plain, imageAllowed: false, relayed: true });
+  check(reports.at(-1)?.status === "running" && asked.length >= 2, "a port that never answers: running anyway after the bound");
+  check(portLogs.some((m) => /pw2: port \d+ did not answer within 1 s; reporting running anyway/.test(m)), "the timeout is logged");
   // Boot: a GPU container's devices are reconciled like a workstation's.
   const e3 = new DeploymentManager(eopts);
   await e3.resume();
@@ -284,6 +301,18 @@ async function main() {
   const t0 = Date.now();
   check((await httpOk(`http://127.0.0.1:${(hang.address() as AddressInfo).port}/health`, 150)) === false && Date.now() - t0 < 1000, "httpOk gives up at its deadline");
   hang.close();
+  // portAnswers: a listener answers; a closed port does not; nor does one that accepts and drops at once (Docker's
+  // userland proxy before the app listens).
+  const tcp = net.createServer(() => {});
+  await new Promise<void>((r) => tcp.listen(0, "127.0.0.1", r));
+  const tcpPort = (tcp.address() as AddressInfo).port;
+  check((await portAnswers(tcpPort, 100)) === true, "portAnswers: a listening port answers");
+  await new Promise<void>((r) => tcp.close(() => r()));
+  check((await portAnswers(tcpPort, 100)) === false, "portAnswers: a closed port does not");
+  const drop = net.createServer((s) => s.destroy());
+  await new Promise<void>((r) => drop.listen(0, "127.0.0.1", r));
+  check((await portAnswers((drop.address() as AddressInfo).port, 300)) === false, "portAnswers: accept-then-drop does not count");
+  drop.close();
   // Tier- and VRAM-aware picking on a mixed node (shared/gpu-tier.ts).
   const mixed = [{ name: "NVIDIA GeForce RTX 3060", vramGB: 12 }, { name: "NVIDIA A100-SXM4-80GB", vramGB: 80 }, { name: "NVIDIA H100 80GB HBM3", vramGB: 80 }];
   check(pickGpus(1, mixed, new Set()).join() === "0", "standard (default) gets the 3060, never the A100 or H100");

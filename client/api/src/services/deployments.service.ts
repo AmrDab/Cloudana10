@@ -528,7 +528,8 @@ export async function createDeployment(input: {
   // The dollar price, converted to µCLD at the reference rate now and fixed for this deployment.
   const usd = priceUsdPerHour(input.kind, checked.spec);
   const price = priceUcldPerHour(input.kind, checked.spec);
-  const quoted = (n: number) => ({ priceUcldPerHour: price * n, priceUsdPerHour: usd * n, usdPerCld: getEnv().USD_PER_CLD });
+  // The dollar figure is for display: 12 significant digits drop float slivers (0.0024000000000000002); µCLD is unchanged.
+  const quoted = (n: number) => ({ priceUcldPerHour: price * n, priceUsdPerHour: Number((usd * n).toPrecision(12)), usdPerCld: getEnv().USD_PER_CLD });
   if (input.kind === "container" && input.templateId && (checked.spec as ContainerSpec).expectsSecrets === undefined) {
     // A template that declares secretEnv means the browser will seal secrets after assignment — unless the client said
     // so itself (the console sends true or false from what the user typed; an explicit false is honoured).

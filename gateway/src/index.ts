@@ -1,7 +1,7 @@
 /**
  * cloudana-gateway — serves hosted sites at https://{deploymentId}.{SITES_DOMAIN}/… (docs/IMPL_SPEC_2026-10.md).
  *
- *   host label → deployment id → GET {API_URL}/v1/deployments/{id}/route (cached 30 s in caches.default)
+ *   host label → deployment id → GET {API_URL}/v1/deployments/{id}/route (cached in caches.default: 5 s while running, 2 s otherwise)
  *   → proxy GET/HEAD to the node endpoint (10 s timeout) with security headers; branded 404/503 otherwise.
  *
  * Tenant isolation: Set-Cookie from the origin is dropped and every response gets `CSP: sandbox allow-scripts
@@ -90,7 +90,9 @@ export interface Route {
   ports?: string[];
 }
 
-export const ROUTE_TTL_SECONDS = 30;
+/** Route cache: a running route is kept 5 s; any other answer (not found, stopped, starting) 2 s, so a start or a stop shows within seconds. */
+export const ROUTE_TTL_SECONDS = 5;
+export const ROUTE_TTL_NOT_RUNNING_SECONDS = 2;
 export const ORIGIN_TIMEOUT_MS = 10_000;
 const API_TIMEOUT_MS = 5_000;
 const DEFAULT_API = "https://api.cloudana.io";
@@ -192,7 +194,7 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
   }
   if (deps.cache) {
     const stored = new Response(JSON.stringify(route), {
-      headers: { "content-type": "application/json", "cache-control": `public, max-age=${ROUTE_TTL_SECONDS}` },
+      headers: { "content-type": "application/json", "cache-control": `public, max-age=${route.state === "running" ? ROUTE_TTL_SECONDS : ROUTE_TTL_NOT_RUNNING_SECONDS}` },
     });
     const put = deps.cache.put(key, stored).catch(() => undefined);
     deps.waitUntil ? deps.waitUntil(put) : await put;
@@ -256,6 +258,8 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   if ((site || !route.relayed) && request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   }
+  // A stopped or failed endpoint says so before the key check: there is nothing behind it to protect.
+  if (endpoint && (route.state === "stopped" || route.state === "failed")) return notRunning(id, route.state, true);
   if (endpoint && route.auth === "key") {
     const key = await authorizedKey(request, route.keys ?? []);
     if (!key) return jsonError(401, "unauthorized", "This endpoint needs a valid key: Authorization: Bearer cld_ek_…", {}, { "www-authenticate": 'Bearer realm="cloudana"' });
@@ -264,7 +268,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
     }
   }
   // A static site is immutable under its id (no update route; a redeploy is a new id), so a 200 for a GET is kept in
-  // the gateway cache keyed by id and path (B-21), whichever node serves it. The route lookup above (30 s) still runs
+  // the gateway cache keyed by id and path (B-21), whichever node serves it. The route lookup above (5 s) still runs
   // first, so a stopped site stops being served within that; the key never names a node, so a node's address being
   // reused by another tenant cannot surface the wrong content.
   // Relayed sites only: a legacy direct origin is a node's host:port that another tenant may be given later.

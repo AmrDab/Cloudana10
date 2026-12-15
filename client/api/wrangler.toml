@@ -37,7 +37,7 @@ PROTOCOL_WORK = "on"
 # Agent release offered (signed) to nodes that run the cloudana-node unit with auto-update on (node-agent/README.md
 # "Automatic updates"). Raise it only after ghcr.io/amrdab/cloudana-node-agent:<version> is published; never below a
 # release nodes already run (they are never downgraded). Remove the line to offer none.
-RECOMMENDED_AGENT_VERSION = "1.20.0"
+RECOMMENDED_AGENT_VERSION = "1.20.1"
 
 [[d1_databases]]
 binding = "DB"
