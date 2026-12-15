@@ -119,7 +119,7 @@ describe("draining (owner)", () => {
     expect((await resumed.json()).state).toBe("active");
     expect(await mine(owner, addr)).toMatchObject({ state: "active", stateReason: null });
     expect(await heartbeat(node)).toEqual([expect.objectContaining({ id: second, action: "start" })]);
-    expect(await runAssignment()).toBe(1);
+    expect(await runAssignment()).toBe(0); // that heartbeat drew it already: the node was idle with a job waiting
     expect((await getD1().prepare("SELECT status, node FROM work_jobs WHERE id = ?").bind(q.jobId).first<{ status: string; node: string }>())).toMatchObject({ status: "assigned", node: addr });
     void payout;
   });

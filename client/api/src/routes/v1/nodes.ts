@@ -17,7 +17,7 @@ import type { AuthVariables } from "../../middleware/auth.js";
 import { EthAddressSchema } from "../../schemas/common.schema.js";
 import { NODE_STATES, announceNode, bindNode, bindNodeToFleet, getNode, listNodesForPayout, setOwnNodeDraining, touchNode, unbindOwnNode } from "../../services/nodes.service.js";
 import { fleetForToken } from "../../services/fleets.service.js";
-import { getActiveAssignment } from "../../services/jobs.service.js";
+import { getActiveAssignment, runAssignment } from "../../services/jobs.service.js";
 import { workTypeIds } from "../../services/work-types.js";
 import { nodeActivity, requeueAwaitingSecrets, requeuePinnedOffFleet, runDeploymentDuties } from "../../services/deployment-duties.service.js";
 import { CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY } from "../../services/deployment-spec.js";
@@ -360,9 +360,18 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   const egress = row ? await egressInstructions(node, row.work_types ?? null, now).catch(() => null) : null;
   // Updates reach suspended and outdated nodes too (a fix may be what they need): never lower than what they run.
   const agentUpdate = row ? agentUpdateFor(version, row.work_types) : null;
+  // An idle node with a user job queued that it can run: draw now (the same weighted draw) rather than at the next cron
+  // tick, up to 60 s away. The draw may pick another node; that one gets it on its own next beat.
+  const drawn =
+    allowed && !suspended && !!row?.payout && activity && activity.assignedJobs === 0 && (activity.queuedJobs ?? 0) > 0
+      ? (await runAssignment(now).catch((err) => {
+          log.api.warn("[nodes] job draw on heartbeat failed:", err);
+          return 0;
+        })) > 0
+      : false;
   const instructions = {
     assignment:
-      allowed && !suspended && activity && activity.assignedJobs > 0
+      allowed && !suspended && activity && (activity.assignedJobs > 0 || drawn)
         ? await getActiveAssignment(node, now, version).catch((err) => {
             log.api.warn("[nodes] assignment on heartbeat failed:", err); // e.g. an unreadable input artifact: the rest of the beat still goes out
             return null;

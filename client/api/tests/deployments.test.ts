@@ -9,7 +9,7 @@ import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
 import { closeEpochs } from "../src/services/ledger.service.js";
 import { endpointAllowed, priceUcldPerHour } from "../src/services/deployment-spec.js";
-import { NODE_CANNOT_SERVE, runDutiesCron } from "../src/services/deployment-duties.service.js";
+import { BEST_FIT_GRACE_MS, NODE_CANNOT_SERVE, runDutiesCron } from "../src/services/deployment-duties.service.js";
 
 const TREASURY = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
 let app: ReturnType<typeof buildApp>;
@@ -705,6 +705,8 @@ describe("secrets and the node's state", () => {
     const { node } = await boundNode(["matmul", "hosting", "container", "any-image"]);
     const waiting = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
     const sealedOne = (await (await create(u.jwt, { kind: "container", spec: { ...CONTAINER, expectsSecrets: true } })).json()).id;
+    // Past the best-fit grace, the node that heartbeats takes them (earlier tests' idle nodes would be a better fit).
+    for (const id of [waiting, sealedOne]) await shift(id, "created_at", BEST_FIT_GRACE_MS);
     await heartbeat(node);
     expect(await row(waiting)).toMatchObject({ status: "assigned" });
     expect(await row(sealedOne)).toMatchObject({ status: "assigned" });
