@@ -54,7 +54,7 @@ export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
 import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
-import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY, portNames, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -485,12 +485,15 @@ function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState)
 }
 
 /**
- * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume, gpu when GPUs are asked for, any-image when the image
+ * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume,
+ * named-ports and relay for named ports, gpu when GPUs are asked for, any-image when the image
  * is not curated (the agent refuses it otherwise), and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams).
  */
 const neededCapabilities = (q: Pick<DeploymentRow, "workstation" | "spec_json">) => [
   "container",
   ...(!q.workstation && specOf(q).volume ? [CONTAINER_VOLUMES_CAPABILITY] : []),
+  // Named ports are reached only through the relay (<id>--<name>): a relayed agent that maps them.
+  ...(portNames(specOf(q)).length ? [NAMED_PORTS_CAPABILITY, "relay"] : []),
   ...((gpuRequest(q)?.count ?? 0) > 0 ? ["gpu"] : []),
   ...(imageAllowed(String(specOf(q).image ?? "")) ? [] : [ANY_IMAGE_CAPABILITY]),
   ...requiredCapabilities(specOf(q)),

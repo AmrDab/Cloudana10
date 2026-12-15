@@ -111,6 +111,7 @@ const DeploymentSchema = z.object({
         "webToken = password for UIs whose token cannot go in the URL (GET /deployments/{id} only, never in the list)",
     }),
   gpu: z.object({ count: z.number().int(), names: z.array(z.string()) }).nullable().optional(),
+  portUrls: z.record(z.string(), z.string()).optional().openapi({ description: "Containers with named ports: the public address of each (https://<id>--<name>.<sites domain>)" }),
   resumableUntil: z.number().nullable().optional().openapi({
     description: "Stopped (or failed) with its volume kept on its node: until when POST /deployments/{id}/start may start it again there (ms); null otherwise",
   }),

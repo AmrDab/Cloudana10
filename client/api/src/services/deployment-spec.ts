@@ -74,6 +74,13 @@ const MACHINE_LOGINS = ["root", "cloudana"];
 export const ENCRYPTED_VOLUMES_CAPABILITY = "encrypted-volumes";
 /** Agent capability (≥ 1.19.0): plain containers mount spec.volume. Older agents would ignore it and run on no volume. */
 export const CONTAINER_VOLUMES_CAPABILITY = "container-volumes";
+/** Agent capability (≥ 1.20.0): a relayed request for `<id>--<name>` reaches the container port named so. */
+export const NAMED_PORTS_CAPABILITY = "named-ports";
+/** A port name: it becomes part of a hostname label (<36-char id>--<name> stays well under 63). */
+export const PORT_NAME = /^[a-z][a-z0-9]{0,14}$/;
+/** The named ports of a container spec (none for sites, endpoints and specs without names). */
+export const portNames = (spec: unknown): string[] =>
+  ((spec as { ports?: { name?: string }[] } | null)?.ports ?? []).map((p) => p.name).filter((n): n is string => typeof n === "string");
 /** Agent capability: non-GPU containers under gVisor. */
 export const SANDBOX_CAPABILITY = "sandbox";
 
@@ -128,9 +135,20 @@ export const ContainerSpecSchema = z.object({
   command: z.array(z.string().max(1024)).max(32).optional(),
   env: z.record(EnvKey, z.string().max(4096)).optional(),
   ports: z
-    .array(z.object({ container: z.number().int().min(1).max(65535), protocol: z.literal("tcp").optional() }))
+    .array(
+      z.object({
+        container: z.number().int().min(1).max(65535),
+        protocol: z.literal("tcp").optional(),
+        /**
+         * A named port has its own address, https://<id>--<name>.<sites domain> (hosting foundations A4); the first port
+         * is also served at https://<id>.<sites domain>. Needs a relayed agent that announces `named-ports`.
+         */
+        name: z.string().regex(PORT_NAME, "port name must be a lowercase letter then up to 14 lowercase letters or digits").optional(),
+      }),
+    )
     .min(1)
-    .max(8),
+    .max(8)
+    .refine((ps) => new Set(ps.map((p) => p.name).filter(Boolean)).size === ps.filter((p) => p.name).length, "port names must be unique"),
   cpu: z.number().int().min(100).max(64_000),
   memMb: z.number().int().min(64).max(262_144),
   storageMb: z.number().int().min(64).max(1_048_576),

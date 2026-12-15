@@ -34,6 +34,8 @@ import {
   COMMUNITY_CAPABILITIES,
   CONTAINER_VOLUMES_CAPABILITY,
   ENCRYPTED_VOLUMES_CAPABILITY,
+  NAMED_PORTS_CAPABILITY,
+  portNames,
   type ApiKind,
   type ContainerSpec,
   type DeploymentKind,
@@ -335,6 +337,7 @@ export function toDeployment(
     ...(detail && r.last_logs && { logs: r.last_logs }),
     ...(r.workstation ? workstationView(r, spec as WorkstationSpec, nodeGpus, now, detail) : {}),
     ...(!r.workstation && (spec as ContainerSpec).volume && { resumableUntil: volumeKeptUntil(r, now) }),
+    ...(r.kind === "container" && portNames(spec).length && { portUrls: Object.fromEntries(portNames(spec).map((n) => [n, `https://${r.id}--${n}.${sitesDomain()}`])) }),
   };
 }
 
@@ -499,6 +502,7 @@ function neededCapability(kind: ApiKind, spec: unknown): string {
   if ((c.gpu?.count ?? 0) > 0) return "gpu";
   if (c.volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
   if (c.volume && kind === "container") return CONTAINER_VOLUMES_CAPABILITY;
+  if (portNames(c).length) return NAMED_PORTS_CAPABILITY;
   return "container";
 }
 
