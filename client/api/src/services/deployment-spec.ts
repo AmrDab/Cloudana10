@@ -176,7 +176,12 @@ export const ContainerSpecSchema = z.object({
     })
     .optional(),
   /** Where the volume is mounted. Agent default /workspace. */
-  workdir: z.string().max(200).regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path").optional(),
+  workdir: z
+    .string()
+    .max(200)
+    .regex(/^\/[A-Za-z0-9._\-/]*$/, "workdir must be an absolute path")
+    .refine((w) => w.replace(/\/+$/, "") !== "" && !w.split("/").includes(".."), "workdir must not be / or contain ..")
+    .optional(),
 });
 
 /** Endpoint (docs/V4_ENDPOINTS_CONTRACT.md): a container spec with one port, replicas and visitor auth; no gpu (or count 0) serves from CPU. */

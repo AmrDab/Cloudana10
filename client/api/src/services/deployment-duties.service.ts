@@ -126,10 +126,11 @@ async function requeueRows(
   const db = getD1();
   let requeued = 0;
   for (const row of rows) {
-    if (row.volume_node) {
-      // Started again on the node that holds its volume (volume_node): never moved to another one, which would start
-      // it on an empty volume. It goes back to stopped (the hold settled as for any stop; the node owes a stop should it
-      // come back), and the owner starts it again later.
+    // A container with a volume that ran has its data on that node: like one started again there (volume_node), it is
+    // never moved to another node, which would start it on an empty volume.
+    if (row.volume_node || (!row.workstation && row.started_at !== null && specOf(row).volume)) {
+      // It goes back to stopped (the hold settled as for any stop; the node owes a stop should it come back), and the
+      // owner starts it again later.
       if (await endDeployment(row, "stopped", `${reason}; its volume stays on that node — start it again later`, { acked: false, level: "warn", now })) requeued++;
       continue;
     }
@@ -644,6 +645,11 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node?: string } | undefined, now: number): Promise<StartResult> {
   if (secrets) return { ok: false, code: "validation_failed", message: "sealedEnv: a deployment without a volume may land on any node — seal after it is assigned (PATCH /deployments/{id}/secrets)" };
   if (row.node && row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
+  // Pinned to a fleet that is gone or revoked: nothing would ever place it (create refuses the same pin).
+  const pin = row.kind === "static" ? undefined : specOf(row).placement?.fleetId;
+  if (pin && !(await getD1().prepare("SELECT 1 FROM fleets WHERE id = ? AND revoked_at IS NULL").bind(pin).first())) {
+    return { ok: false, code: "conflict", message: `its fleet ${pin} was revoked or removed; a pinned deployment runs on no other fleet — deploy it anew` };
+  }
   const price = row.price_ucld_per_hour;
   const capped = await spendCapRefusal(row.owner, price, now);
   if (capped) return { ok: false, code: "unprocessable", message: capped };
@@ -1286,7 +1292,8 @@ async function bill(node: string, now: number): Promise<void> {
  * purged, and billed-to (volume_billed_at, never before the latest stop) + 1 h ≤ stopped_at + volume.keepDays (the same keep period volumeKeptUntil() gives).
  */
 const KEPT_VOLUME_SQL =
-  "status IN ('stopped','failed') AND stop_acked_at IS NOT NULL AND purge_pending = 0 AND stopped_at IS NOT NULL " +
+  // started_at: it ran since its last start, so its node made the volume (a start that never ran may have none).
+  "status IN ('stopped','failed') AND stop_acked_at IS NOT NULL AND purge_pending = 0 AND stopped_at IS NOT NULL AND started_at IS NOT NULL " +
   "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) + 3600000 <= stopped_at + COALESCE(json_extract(spec_json, '$.volume.keepDays'), 0) * 86400000";
 
 /**

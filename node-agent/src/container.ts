@@ -209,13 +209,15 @@ export function dockerRunArgs(
   if (devices.length !== wanted || devices.some((d) => !Number.isInteger(d) || d < 0)) throw new Error("GPU devices do not match gpu.count");
   const args = ["run", "-d", "--name", containerName(id), "--restart", "unless-stopped", ...sandboxArgs(sandbox, devices)];
   args.push(...hardeningArgs(spec.memMb, spec.storageMb), "--cpus", String(spec.cpu / 1000));
+  // "/data/" and "/data" are one mount point to Docker: compare and mount without the trailing slash.
+  if (volume) volume = { ...volume, target: volume.target.replace(/\/+$/, "") || "/" };
   if (volume) {
     const bad = (p: string) => !MOUNT_PATH.test(p) || p.length > 256 || p.split("/").includes("..");
     if (bad(volume.target) || volume.target === "/" || (volume.source !== undefined && bad(volume.source))) throw new Error("invalid volume mount");
     args.push(...(volume.source !== undefined ? ["--mount", `type=bind,source=${volume.source},target=${volume.target}`] : ["-v", `${volumeName(id)}:${volume.target}`]));
   }
   // An image VOLUME at or under the volume's mount point is the volume's to hold, not a tmpfs that would hide it.
-  const under = (p: string) => volume !== undefined && (p === volume.target || p.startsWith(volume.target.replace(/\/$/, "") + "/"));
+  const under = (p: string) => volume !== undefined && (p.replace(/\/+$/, "") === volume.target || p.startsWith(volume.target + "/"));
   args.push(...volumeShadowArgs(imageVolumes.filter((p) => !under(p)), spec.storageMb));
   // gVisor and no explicit user: the image's own user with IMAGE_USER_CAPS. Elsewhere (runc, GPUs): uid 1000, no caps.
   if (sandbox && devices.length === 0 && spec.user === undefined) args.push(...IMAGE_USER_CAPS.map((c) => `--cap-add=${c}`));

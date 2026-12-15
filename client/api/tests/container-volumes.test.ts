@@ -14,6 +14,7 @@ import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
 import { usdToUcld } from "../src/services/deployment-spec.js";
 import { getEnv } from "../src/config/env.js";
+import { runDutiesCron } from "../src/services/deployment-duties.service.js";
 import { CPU_SERVING_TEMPLATES } from "../src/services/template-seed.js";
 
 let app: ReturnType<typeof buildApp>;
@@ -38,7 +39,7 @@ async function signed(node: PrivateKeyAccount, path: string, payload: unknown = 
 }
 
 let owner: { addr: string; jwt: string };
-const FLEET = "flt_volumes000000001";
+const FLEET = "flt_00000000000c0a01";
 
 async function node(workTypes: string[]) {
   const n = privateKeyToAccount(generatePrivateKey());
@@ -222,5 +223,48 @@ describe("volumes on plain containers", () => {
     expect((await beat(b)).find((i) => i.id === id)?.action).toBe("start");
     // Running: not started again.
     expect((await authed("POST", `/v1/deployments/${id}/start`)).status).toBe(409);
+  });
+
+  it("review fixes: bad workdirs refused; a stop before it ran bills no storage; a node lost under a container that ran stops it, volume kept; a revoked pin is not re-queued", async () => {
+    await clear();
+    for (const workdir of ["/", "//", "/a/../b"]) {
+      expect((await authed("POST", "/v1/deployments", { name: "w", kind: "container", spec: { ...SPEC, workdir } })).status).toBe(400);
+    }
+    const n = await node(VOLUME_AGENT);
+    const bills = async (id: string) => (await getD1().prepare("SELECT COUNT(*) c FROM deployment_bills WHERE deployment_id = ?").bind(id).first<{ c: number }>())!.c;
+
+    // Stopped before it ever ran: its node may have made no volume, so no storage is billed.
+    const never = (await (await authed("POST", "/v1/deployments", { name: "n", kind: "container", spec: SPEC })).json()).id as string;
+    await beat(n);
+    await authed("DELETE", `/v1/deployments/${never}`);
+    await beat(n);
+    await report(n, never, { status: "stopped" });
+    const ago = Date.now() - 3 * 3_600_000;
+    await getD1().prepare("UPDATE deployments SET stopped_at = ?, stop_acked_at = ? WHERE id = ?").bind(ago, ago, never).run();
+    await beat(n);
+    expect(await bills(never)).toBe(0);
+
+    // Ran, then its node went silent: stopped with its volume kept there, never re-queued onto an empty one.
+    const ran = (await (await authed("POST", "/v1/deployments", { name: "r", kind: "container", spec: SPEC })).json()).id as string;
+    await beat(n);
+    await report(n, ran, { status: "running", endpoint: "http://127.0.0.1:42001" });
+    await getD1().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(Date.now() - 3_600_000, n.address.toLowerCase()).run();
+    await runDutiesCron(undefined, Date.now());
+    const r = await row(ran);
+    expect(r).toMatchObject({ status: "stopped", node: n.address.toLowerCase() });
+    expect(r!.status_reason).toMatch(/its volume stays on that node/);
+
+    // Pinned to a fleet revoked since: start again is refused, nothing held.
+    const made = await authed("POST", "/v1/deployments", { name: "p", kind: "container", spec: { ...SPEC, volume: undefined, placement: { fleetId: FLEET } } });
+    expect(made.status).toBe(201);
+    const pinned = (await made.json()).id as string;
+    await authed("DELETE", `/v1/deployments/${pinned}`);
+    await getD1().prepare("UPDATE fleets SET revoked_at = ? WHERE id = ?").bind(Date.now(), FLEET).run();
+    const held = (await getBalanceUcld(owner.addr)).heldUcld;
+    const res = await authed("POST", `/v1/deployments/${pinned}/start`);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/revoked or removed/);
+    expect((await getBalanceUcld(owner.addr)).heldUcld).toBe(held);
+    await getD1().prepare("UPDATE fleets SET revoked_at = NULL WHERE id = ?").bind(FLEET).run();
   });
 });

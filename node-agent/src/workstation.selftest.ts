@@ -331,6 +331,8 @@ async function main() {
   throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/" }), /invalid volume mount/, "volume at / refused");
   throws(() => dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/v/../etc" }), /invalid volume mount/, "volume source with .. refused");
   check(after(dockerRunArgs("x", pg, {}, [42001], false, [], false, [], { target: "/data", source: "/var/lib/cloudana/volumes/x/data" }), "--mount") === "type=bind,source=/var/lib/cloudana/volumes/x/data,target=/data", "encrypted volume bind-mounted");
+  const slashed = dockerRunArgs("x", pg, {}, [42001], false, [], false, ["/var/lib/postgresql/data"], { target: "/var/lib/postgresql/data/" });
+  check(after(slashed, "-v") === "cld-x:/var/lib/postgresql/data" && !slashed.some((a) => a.includes("destination=/var/lib/postgresql/data")), "trailing-slash workdir: one mount, image VOLUME not shadowed");
   rmSync(vDir, { recursive: true, force: true });
 
   delete process.env.CLOUDANA_ANY_IMAGE;
