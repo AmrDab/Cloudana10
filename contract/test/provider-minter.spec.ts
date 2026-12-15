@@ -21,7 +21,8 @@ describe("ProviderMinter", function () {
     const MinterFactory = await ethers.getContractFactory("ProviderMinter");
     const minter = await MinterFactory.deploy(
       await cldToken.getAddress(),
-      await registry.getAddress()
+      await registry.getAddress(),
+      deployer.address // attestor
     );
     await minter.waitForDeployment();
 
@@ -87,6 +88,7 @@ describe("ProviderMinter", function () {
       const balanceBefore = await cldToken.balanceOf(provider1.address);
 
       // Claim reward (tier 0 = CPU_ONLY)
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
 
       const balanceAfter = await cldToken.balanceOf(provider1.address);
@@ -99,6 +101,7 @@ describe("ProviderMinter", function () {
         await loadFixture(deployProviderMinter);
 
       await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 4);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 4); // GPU_HIGH
 
       const balance = await cldToken.balanceOf(provider1.address);
@@ -120,6 +123,7 @@ describe("ProviderMinter", function () {
         const signer = signers[i + 4]; // skip deployer, provider1, provider2, other
         const deviceId = ethers.id(`tier-test-device-${i}`);
         await registry.connect(signer).registerProvider(deviceId, "ipfs://test");
+        await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId, tiers[i].tier);
         await minter.connect(signer).claimRegistrationReward(deviceId, tiers[i].tier);
         const balance = await cldToken.balanceOf(signer.address);
         expect(balance).to.equal(ethers.parseEther(tiers[i].expected));
@@ -132,6 +136,7 @@ describe("ProviderMinter", function () {
 
       await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
 
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await expect(minter.connect(provider1).claimRegistrationReward(deviceId1, 0))
         .to.emit(minter, "RegistrationRewardClaimed")
         .withArgs(
@@ -152,8 +157,10 @@ describe("ProviderMinter", function () {
       await registry.connect(provider2).registerProvider(deviceId2, metadataUri);
 
       expect(await minter.totalClaims()).to.equal(0);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
       expect(await minter.totalClaims()).to.equal(1);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId2, 0);
       await minter.connect(provider2).claimRegistrationReward(deviceId2, 0);
       expect(await minter.totalClaims()).to.equal(2);
     });
@@ -165,6 +172,7 @@ describe("ProviderMinter", function () {
       await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
 
       expect(await minter.hasClaimed(deviceId1)).to.equal(false);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
       expect(await minter.hasClaimed(deviceId1)).to.equal(true);
     });
@@ -176,6 +184,7 @@ describe("ProviderMinter", function () {
         await loadFixture(deployProviderMinter);
 
       await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
 
       await expect(
@@ -211,7 +220,9 @@ describe("ProviderMinter", function () {
       await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
       await registry.connect(provider2).registerProvider(deviceId2, metadataUri);
 
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId1, 0);
       await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
+      await minter.connect((await ethers.getSigners())[0]).attestTier(deviceId2, 4);
       await minter.connect(provider2).claimRegistrationReward(deviceId2, 4); // GPU_HIGH
 
       expect(await cldToken.balanceOf(provider1.address)).to.equal(ethers.parseEther("500"));
@@ -267,6 +278,38 @@ describe("ProviderMinter", function () {
       expect(await minter.previewReward(2)).to.equal(ethers.parseEther("1000"));
       expect(await minter.previewReward(3)).to.equal(ethers.parseEther("2000"));
       expect(await minter.previewReward(4)).to.equal(ethers.parseEther("5000"));
+    });
+  });
+
+  describe("Attested tier (security audit, Dec 2026)", function () {
+    it("Should refuse a claim for a device whose tier was never attested", async function () {
+      const { minter, registry, provider1, deviceId1, metadataUri } = await loadFixture(deployProviderMinter);
+      await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
+      await expect(minter.connect(provider1).claimRegistrationReward(deviceId1, 4))
+        .to.be.revertedWithCustomError(minter, "TierNotAttested");
+    });
+
+    it("Should refuse a claim for a higher tier than the attested one", async function () {
+      const { minter, registry, deployer, provider1, deviceId1, metadataUri } = await loadFixture(deployProviderMinter);
+      await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
+      await minter.connect(deployer).attestTier(deviceId1, 0);
+      await expect(minter.connect(provider1).claimRegistrationReward(deviceId1, 4))
+        .to.be.revertedWithCustomError(minter, "TierMismatch");
+    });
+
+    it("Should let only the attestor record a tier", async function () {
+      const { minter, provider1, deviceId1 } = await loadFixture(deployProviderMinter);
+      await expect(minter.connect(provider1).attestTier(deviceId1, 4))
+        .to.be.revertedWithCustomError(minter, "NotAttestor");
+    });
+
+    it("Should not let the tier change after the claim", async function () {
+      const { minter, registry, deployer, provider1, deviceId1, metadataUri } = await loadFixture(deployProviderMinter);
+      await registry.connect(provider1).registerProvider(deviceId1, metadataUri);
+      await minter.connect(deployer).attestTier(deviceId1, 0);
+      await minter.connect(provider1).claimRegistrationReward(deviceId1, 0);
+      await expect(minter.connect(deployer).attestTier(deviceId1, 4))
+        .to.be.revertedWithCustomError(minter, "AlreadyClaimed");
     });
   });
 });
