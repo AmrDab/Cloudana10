@@ -22,7 +22,7 @@ Every price is what the user pays per hour; the provider is minted 86 % of it, t
 | vCPU | $0.00002/h | **$0.007/h** (was $0.010 until the 2026-12 revision) | Fargate $0.0405, Fargate Spot $0.0124 |
 | RAM | $0.00001/GB-h | **$0.002/GB-h** (was $0.0012) | Fargate $0.0044 |
 | Container disk | $0.000002/GB-h | **$0.00005/GB-h** (≈ $0.04/GB-month; was $0.0001) | Fargate $0.000111 |
-| Workstation volume | $0.0000002/GB-h | **$0.0001/GB-h** | EBS gp3 ≈ $0.00011 |
+| Volume (workstations and containers) | $0.0000002/GB-h | **$0.0001/GB-h** | EBS gp3 ≈ $0.00011 |
 | GPU, standard (under 40 GB) | $0.0002/h | **$0.30/h** | RTX 4090 $0.34–0.50 on demand; 3090 $0.12–0.22 |
 | GPU, large (40–80 GB, A100, L40S, A6000) | $0.0006/h | **$1.20/h** | A100 80 GB $1.39–1.59 |
 | GPU, H100-class (H100, H200, B200, GH200) | $0.0006/h | **$2.00/h** | H100 $1.15–3.49, Akash $2.72, AWS P5 $6.88 |
@@ -57,7 +57,7 @@ home volume of 10–100 GB. Worked out with the default rates, 730 hours a month
 | L: 4 vCPU, 8 GB | 0.028 + 0.016 + 0.0005 = $0.0445 | + $0.002 | **$0.0465** | $33.95 | 0.465 |
 
 Each further 10 GB of volume adds $0.001/h ($0.73 a month): an L with the 100 GB maximum is $0.0545/h ($39.79 a month).
-A stopped machine's volume is billed at the volume rate while it is kept (`keepDays`). During the beta machines are paid
+A stopped deployment's volume (machines, workstations, containers) is billed at the volume rate, per full hour, while it is kept (`keepDays`), and its node's provider earns it. Without credits the hour is not charged and the volume still stays until its keep period ends. During the beta machines are paid
 from the balance, which free test credits fill (10 CLD per claim: about 74 hours of an S).
 
 ## December 2026 revision (proposed 2026-12-11)

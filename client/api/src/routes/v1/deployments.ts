@@ -5,7 +5,7 @@
  *   GET    /v1/deployments/:id           — one deployment + events (≤ 50) + the assigned node's pubkey
  *   PATCH  /v1/deployments/:id           — workstations: extend maxHours while assigned|running
  *   PATCH  /v1/deployments/:id/secrets   — set sealedEnv while queued|assigned (containers)
- *   DELETE /v1/deployments/:id[?purge=1]  — stop now (purge: workstation volume too); the node confirms on its next heartbeat
+ *   DELETE /v1/deployments/:id[?purge=1]  — stop now (purge: its volume too); the node confirms on its next heartbeat
  *   POST   /v1/deployments/:id/start     — workstations: start a stopped one again on its node (volume kept); holds the first hour;
  *                                           optional sealedEnv replaces its secrets for the run (templates with secretEnv)
  *   POST/GET /v1/deployments/:id/keys, DELETE …/keys/:keyId — endpoint visitor keys (docs/V4_ENDPOINTS_CONTRACT.md)
@@ -445,12 +445,12 @@ const deleteRoute = createRoute({
   description:
     "Stops billing now (a running deployment pays the elapsed part of its hour; the rest of the hold is released). " +
     "The node receives action \"stop\" (\"purge\" with ?purge=1) on its heartbeats until it confirms. " +
-    "purge also works on an already stopped workstation.",
+    "purge also works on an already stopped deployment with a volume.",
   security: BEARER_AUTH,
   request: {
     params: IdParam,
     query: z.object({
-      purge: z.enum(["1", "true"]).optional().openapi({ description: "Workstations: also delete the volume now (default: kept keepDays)" }),
+      purge: z.enum(["1", "true"]).optional().openapi({ description: "Deployments with a volume: also delete it now (default: kept keepDays)" }),
     }),
   },
   responses: responses(
@@ -473,12 +473,14 @@ const startRoute = createRoute({
   path: "/deployments/{id}/start",
   tags: TAGS,
   description:
-    "Workstations and machines: start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
+    "Deployments with a volume (workstations, machines, containers with spec.volume): start a stopped one again on the same node, where its volume is kept (until `resumableUntil`; " +
     "also a failed one whose volume is still kept). Holds the first hour as a create does (422 if short). It is never moved to " +
     "another node: if its node cannot start it, it goes back to stopped. 409 when it cannot be started again: not stopped, " +
     "purged, volume no longer kept, keepDays 0, the node has not confirmed the stop yet, its node left the network, is draining or suspended, or is no longer one placement would choose (fleet un-verified or revoked, a needed capability gone, no longer in its region). " +
     "A workstation whose template declares secretEnv may send `sealedEnv` (sealed to its node's key with the deployment-bound aad, as for PATCH /deployments/{id}/secrets) " +
-    "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again.",
+    "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again. " +
+    "Without a volume (static sites, containers without spec.volume): a stopped one goes back to the queue and placement picks any node; the first hour is held, " +
+    "secrets sealed to the old node are dropped (seal again once assigned), and its old node must have confirmed the stop. Endpoints are deployed anew instead (400).",
   security: BEARER_AUTH,
   request: {
     params: IdParam,

@@ -54,7 +54,7 @@ export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
 import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
-import { COMMUNITY_CAPABILITIES, endpointAllowed, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -126,10 +126,11 @@ async function requeueRows(
   const db = getD1();
   let requeued = 0;
   for (const row of rows) {
-    if (row.volume_node) {
-      // Started again on the node that holds its volume (volume_node): never moved to another one, which would start
-      // it on an empty volume. It goes back to stopped (the hold settled as for any stop; the node owes a stop should it
-      // come back), and the owner starts it again later.
+    // A container with a volume that ran has its data on that node: like one started again there (volume_node), it is
+    // never moved to another node, which would start it on an empty volume.
+    if (row.volume_node || (!row.workstation && row.started_at !== null && specOf(row).volume)) {
+      // It goes back to stopped (the hold settled as for any stop; the node owes a stop should it come back), and the
+      // owner starts it again later.
       if (await endDeployment(row, "stopped", `${reason}; its volume stays on that node — start it again later`, { acked: false, level: "warn", now })) requeued++;
       continue;
     }
@@ -447,18 +448,18 @@ function nodeState(caps: string[], hw: Partial<NodeHardware> | null | undefined,
 const diskMbOf = (spec: Partial<ContainerSpec & WorkstationSpec>) => (spec.storageMb ?? 0) + (spec.volume?.sizeGb ?? 0) * 1024;
 
 /**
- * MB of disk per node held by ended workstations whose volume the node still keeps (volumeKeptUntil): no longer live,
+ * MB of disk per node held by ended deployments whose volume the node still keeps (volumeKeptUntil): no longer live,
  * but their volume can be started again there, so it stays counted. All nodes, or only `node`.
  */
 async function keptVolumeMb(now: number, node?: string): Promise<Map<string, number>> {
   const rows = await getD1()
     .prepare(
-      "SELECT workstation, status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
-        "WHERE kind = 'container' AND workstation = 1 AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
+      "SELECT status, node, purge_pending, stopped_at, stop_acked_at, spec_json FROM deployments " +
+        "WHERE kind = 'container' AND json_extract(spec_json, '$.volume') IS NOT NULL AND status IN ('stopped','failed') AND node IS NOT NULL AND stopped_at > ? " +
         (node ? "AND node = ?" : ""),
     )
     .bind(...(node ? [now - 31 * 86_400_000, node] : [now - 31 * 86_400_000]))
-    .all<Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
+    .all<Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">>();
   const out = new Map<string, number>();
   for (const r of rows.results ?? []) {
     if (volumeKeptUntil(r, now) === null) continue;
@@ -484,11 +485,12 @@ function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState)
 }
 
 /**
- * The capabilities a node needs for a container row: container, gpu when GPUs are asked for, any-image when the image
+ * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume, gpu when GPUs are asked for, any-image when the image
  * is not curated (the agent refuses it otherwise), and requiredCapabilities (machines: encrypted-volumes, sandbox, relay + relay-streams).
  */
 const neededCapabilities = (q: Pick<DeploymentRow, "workstation" | "spec_json">) => [
   "container",
+  ...(!q.workstation && specOf(q).volume ? [CONTAINER_VOLUMES_CAPABILITY] : []),
   ...((gpuRequest(q)?.count ?? 0) > 0 ? ["gpu"] : []),
   ...(imageAllowed(String(specOf(q).image ?? "")) ? [] : [ANY_IMAGE_CAPABILITY]),
   ...requiredCapabilities(specOf(q)),
@@ -635,7 +637,46 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 }
 
 /**
- * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped workstation (or a failed one whose volume is still kept) starts
+ * Start again without a volume (hosting foundations A3): nothing ties it to its old node, so it goes back to the queue
+ * and placement chooses a node, as at create (the first hour held, the monthly cap checked). Secrets were sealed to the
+ * old node's key: they are dropped and the start waits for the owner to seal them again (expectsSecrets), as a re-queue
+ * does. The old node must have confirmed the stop, so a late "stopped" report cannot end the new run.
+ */
+async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node?: string } | undefined, now: number): Promise<StartResult> {
+  if (secrets) return { ok: false, code: "validation_failed", message: "sealedEnv: a deployment without a volume may land on any node — seal after it is assigned (PATCH /deployments/{id}/secrets)" };
+  if (row.node && row.stop_acked_at === null) return { ok: false, code: "conflict", message: "its node has not confirmed the stop yet: try again once it has (usually within a minute)" };
+  // Pinned to a fleet that is gone or revoked: nothing would ever place it (create refuses the same pin).
+  const pin = row.kind === "static" ? undefined : specOf(row).placement?.fleetId;
+  if (pin && !(await getD1().prepare("SELECT 1 FROM fleets WHERE id = ? AND revoked_at IS NULL").bind(pin).first())) {
+    return { ok: false, code: "conflict", message: `its fleet ${pin} was revoked or removed; a pinned deployment runs on no other fleet — deploy it anew` };
+  }
+  const price = row.price_ucld_per_hour;
+  const capped = await spendCapRefusal(row.owner, price, now);
+  if (capped) return { ok: false, code: "unprocessable", message: capped };
+  if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
+  const reseal = row.sealed_env !== null;
+  const spec = reseal ? JSON.stringify({ ...JSON.parse(row.spec_json), expectsSecrets: true }) : row.spec_json;
+  const r = await getD1()
+    .prepare(
+      "UPDATE deployments SET status = 'queued', status_reason = NULL, node = NULL, assigned_at = NULL, started_at = NULL, stopped_at = NULL, " +
+        "stop_acked_at = NULL, endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, " +
+        "probe_fail = 0, probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = NULL, sealed_env = NULL, spec_json = ? " +
+        "WHERE id = ? AND status = ? AND held_ucld = 0 AND (node IS NULL OR stop_acked_at IS NOT NULL) " +
+        "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
+    )
+    .bind(price, spec, row.id, row.status, row.owner)
+    .run();
+  if ((r.meta?.changes ?? 0) === 0) {
+    await release(row.owner, price);
+    return { ok: false, code: "conflict", message: "it changed while starting — retry" };
+  }
+  await addEvent(row.id, "info", "started again by the owner — waiting for a node", now);
+  if (reseal) await addEvent(row.id, "warn", "secrets were sealed to the old node — seal them again once it is assigned", now);
+  return { ok: true };
+}
+
+/**
+ * Owner resume (docs/WORKSTATIONS.md §11.4): a stopped deployment with a volume (or a failed one whose volume is still kept) starts
  * again on the same node, where its volume is. The first hour is held as at create; the row goes back to `assigned` on
  * that node with its per-run fields reset and `volume_node` set, so no re-queue moves it elsewhere. The next heartbeat
  * sends `start` with the spec and, for an encrypted volume, the sealed key stored for (id, node): the same key, so the
@@ -651,10 +692,14 @@ async function resumeRefusal(row: DeploymentRow): Promise<string | null> {
 export async function startAgain(owner: string, id: string, secrets?: { sealedEnv: string; node?: string }, now = Date.now()): Promise<StartResult> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (!row.workstation) return { ok: false, code: "validation_failed", message: "only a workstation or machine can be started again (its volume is kept on its node)" };
+  if (row.replicas > 0 || row.parent_id) return { ok: false, code: "validation_failed", message: "an endpoint (or one of its replicas) is not started again: deploy it anew" };
   const suspension = await accountSuspension(row.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
   if (row.status !== "stopped" && row.status !== "failed") return { ok: false, code: "conflict", message: `it is ${row.status}: only a stopped one can be started again` };
+  if (row.kind === "static" || !specOf(row).volume) return startFresh(row, secrets, now);
+  // A plain container whose volume was never made (no node) or not kept (keepDays 0) has nothing to resume: it starts
+  // again on a fresh one, anywhere.
+  if (!row.workstation && (!row.node || !specOf(row).volume!.keepDays)) return startFresh(row, secrets, now);
   if (row.purge_pending) return { ok: false, code: "conflict", message: "its volume was purged: there is nothing to start again" };
   if (!row.node) return { ok: false, code: "conflict", message: "it never reached a node, so no volume was kept" };
   const keepDays = specOf(row).volume?.keepDays ?? 0;
@@ -1245,6 +1290,57 @@ async function bill(node: string, now: number): Promise<void> {
   }
 }
 
+/**
+ * Rows whose kept volume has a full hour of storage left to bill inside its keep period: ended, stop confirmed, not
+ * purged, and billed-to (volume_billed_at, never before the latest stop) + 1 h ≤ stopped_at + volume.keepDays (the same keep period volumeKeptUntil() gives).
+ */
+const KEPT_VOLUME_SQL =
+  // started_at: it ran since its last start, so its node made the volume (a start that never ran may have none).
+  "status IN ('stopped','failed') AND stop_acked_at IS NOT NULL AND purge_pending = 0 AND stopped_at IS NOT NULL AND started_at IS NOT NULL " +
+  "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) + 3600000 <= stopped_at + COALESCE(json_extract(spec_json, '$.volume.keepDays'), 0) * 86400000";
+
+/**
+ * N4b. Kept volumes are billed while stopped (owner decision 2026-12-14): volume.sizeGb × PRICE_VOLUME per full hour from
+ * the stop until the keep period ends (or a purge or a new start ends it first). Each hour is claimed on the row
+ * first (volume_billed_at), then held and charged like any hour, so the node's provider earns it. An owner out of
+ * credits or at the monthly spend cap is not billed and the volume is not cut short: it stays until its keep period
+ * ends, with a warning.
+ */
+async function billKeptVolumes(node: string, now: number): Promise<void> {
+  const db = getD1();
+  const rows = await db
+    .prepare(`SELECT * FROM deployments WHERE node = ? AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?`)
+    .bind(node, now - HOUR_MS)
+    .all<DeploymentRow>();
+  for (const row of rows.results ?? []) {
+    const until = row.stopped_at! + (specOf(row).volume?.keepDays ?? 0) * 86_400_000;
+    const fee = usdToUcld((specOf(row).volume?.sizeGb ?? 0) * getEnv().PRICE_VOLUME_USD_PER_GB_HOUR);
+    let from = Math.max(row.volume_billed_at ?? 0, row.stopped_at!); // billed-to before the latest stop (a run since) does not count
+    for (let h = 0; h < MAX_HOURS_PER_BEAT && from + HOUR_MS <= Math.min(now, until); h++) {
+      const next = from + HOUR_MS;
+      const claimed = await db
+        .prepare(
+          "UPDATE deployments SET volume_billed_at = ? WHERE id = ? AND status IN ('stopped','failed') AND purge_pending = 0 AND stop_acked_at IS NOT NULL " +
+            "AND MAX(COALESCE(volume_billed_at, 0), stopped_at) = ?",
+        )
+        .bind(next, row.id, from)
+        .run();
+      if ((claimed.meta?.changes ?? 0) === 0) break; // started again, purged or billed by a concurrent beat
+      from = next;
+      if (fee <= 0) continue;
+      // The owner's monthly cap (docs/SPEND_CAPS.md) holds for storage too: a capped hour is not charged, like one without credits.
+      const capped = await spendCapRefusal(row.owner, fee, now);
+      const paid = !capped && (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
+      if (!paid) {
+        const why = capped ? "monthly spend cap reached" : "out of credits";
+        await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (${why}); it stays until ${new Date(until).toISOString()}`, now);
+        break;
+      }
+      await addEvent(row.id, "info", `billed ${fee} µCLD for one hour of kept volume (${specOf(row).volume?.sizeGb} GB)`, now);
+    }
+  }
+}
+
 /** N5. */
 async function instructions(node: string): Promise<NodeInstruction[]> {
   const db = getD1();
@@ -1326,6 +1422,8 @@ export interface NodeActivity {
   stale: number;
   /** Unexpired matmul assignments for this node (jobs.service getActiveAssignment would return one). */
   assignedJobs: number;
+  /** Stopped rows whose kept volume owes a full hour of storage. */
+  keptDue?: number;
 }
 
 export async function nodeActivity(node: string, now = Date.now()): Promise<NodeActivity> {
@@ -1341,11 +1439,12 @@ export async function nodeActivity(node: string, now = Date.now()): Promise<Node
         (SELECT COUNT(*) FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0) AS queuedContainer,
         (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND (status = 'assigned' OR (status IN ('stopped','failed') AND stop_acked_at IS NULL))) AS owed,
         (SELECT COUNT(*) FROM deployment_stale_nodes WHERE node = ?1) AS stale,
-        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs`,
+        (SELECT COUNT(*) FROM work_jobs WHERE node = ?1 AND status = 'assigned' AND expires_at >= ?4) AS assignedJobs,
+        (SELECT COUNT(*) FROM deployments WHERE node = ?1 AND ${KEPT_VOLUME_SQL} AND MAX(COALESCE(volume_billed_at, 0), stopped_at) <= ?2) AS keptDue`,
     )
     .bind(node, now - HOUR_MS, now - env.DEPLOY_PROBE_SECONDS * 1000, now)
     .first<NodeActivity>();
-  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0 };
+  return row ?? { live: 0, workstations: 0, billable: 0, probeDue: 0, queuedStatic: 0, queuedContainer: 0, owed: 0, stale: 0, assignedJobs: 0, keptDue: 0 };
 }
 
 /**
@@ -1380,6 +1479,7 @@ export async function runDeploymentDuties(
     ["assign", couldAssign, () => assign(node, caps, hw, row.fleet_id ?? null, now, relayed, !!row.public_host, row.agent_version ?? null)],
     ["probe", act.probeDue > 0, () => probe(node, now)],
     ["bill", act.billable > 0, () => bill(node, now)],
+    ["bill-volumes", (act.keptDue ?? 0) > 0, () => billKeptVolumes(node, now)],
   ];
   // Any step that ran may have changed what is owed (assign claims a start; auto-stop, a failed probe or an empty
   // balance owe a stop): then the instructions are read regardless of the snapshot taken before.
@@ -1612,7 +1712,7 @@ export async function reportDeploymentStatus(node: string, id: string, report: S
   }
   const message = report.message ?? "";
   if (report.logs) await db.prepare("UPDATE deployments SET last_logs = ? WHERE id = ?").bind(report.logs, id).run();
-  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && row.workstation && (JSON.parse(row.spec_json) as Partial<WorkstationSpec>).volume?.encrypted) {
+  if (report.status === "failed" && message.startsWith(VOLUME_LOCKED) && specOf(row).volume?.encrypted) {
     return reopenVolume(row, node, now);
   }
   const gpuRefusal = report.status === "failed" && row.kind === "container" && GPU_REFUSAL.test(message);

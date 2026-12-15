@@ -257,6 +257,8 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE fleets ADD COLUMN region_override TEXT",
   // Provider heartbeat: when the duties cron saw the node stop beating (a "went offline" event); the next beat clears it.
   "ALTER TABLE nodes ADD COLUMN offline_at INTEGER",
+  // Kept volumes are billed while stopped (owner decision 2026-12-14, docs/PRICES_USD.md): billed up to here (null: from stopped_at).
+  "ALTER TABLE deployments ADD COLUMN volume_billed_at INTEGER",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`

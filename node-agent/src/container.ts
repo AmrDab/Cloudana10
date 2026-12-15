@@ -17,7 +17,14 @@ export type ContainerSpec = {
   gpu?: { count: number; minVramGb?: number; class?: string };
   /** GPU endpoints (docs/V4_ENDPOINTS_CONTRACT.md): report `running` only once GET path on the first port answers 2xx/3xx. */
   health?: { path?: string; startupGraceSec?: number };
+  /** A persistent volume mounted at workdir (agents ≥ 1.19.0, `container-volumes`): kept keepDays after a stop, as for workstations. */
+  volume?: { sizeGb: number; keepDays: number; encrypted?: boolean };
+  workdir?: string;
 };
+
+/** Where a container's volume goes: `target` in the container; `source` = an encrypted volume's directory, else the Docker volume cld-<id>. */
+export type VolumeMount = { target: string; source?: string };
+const MOUNT_PATH = /^\/[A-Za-z0-9._/-]*$/;
 
 export function docker(args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -182,7 +189,17 @@ export function userArgs(user: string | undefined, fallback: string | undefined)
  * GPU containers also get 1 GB of /dev/shm (inference engines need it). `sandbox`: the node announced `sandbox`
  * (runs under gVisor unless it has GPUs — sandboxArgs).
  */
-export function dockerRunArgs(id: string, spec: ContainerSpec, env: Record<string, string>, hostPorts: number[], relayed = false, devices: number[] = [], sandbox = false, imageVolumes: string[] = []): string[] {
+export function dockerRunArgs(
+  id: string,
+  spec: ContainerSpec,
+  env: Record<string, string>,
+  hostPorts: number[],
+  relayed = false,
+  devices: number[] = [],
+  sandbox = false,
+  imageVolumes: string[] = [],
+  volume?: VolumeMount,
+): string[] {
   if (typeof spec.image !== "string" || !spec.image || spec.image.startsWith("-")) throw new Error("invalid image");
   if (!(spec.cpu > 0) || !(spec.memMb > 0)) throw new Error("cpu and memMb must be positive");
   // An explicit root user is refused (the API refuses it too); an image's own root runs only under gVisor (below).
@@ -192,7 +209,16 @@ export function dockerRunArgs(id: string, spec: ContainerSpec, env: Record<strin
   if (devices.length !== wanted || devices.some((d) => !Number.isInteger(d) || d < 0)) throw new Error("GPU devices do not match gpu.count");
   const args = ["run", "-d", "--name", containerName(id), "--restart", "unless-stopped", ...sandboxArgs(sandbox, devices)];
   args.push(...hardeningArgs(spec.memMb, spec.storageMb), "--cpus", String(spec.cpu / 1000));
-  args.push(...volumeShadowArgs(imageVolumes, spec.storageMb));
+  // "/data/" and "/data" are one mount point to Docker: compare and mount without the trailing slash.
+  if (volume) volume = { ...volume, target: volume.target.replace(/\/+$/, "") || "/" };
+  if (volume) {
+    const bad = (p: string) => !MOUNT_PATH.test(p) || p.length > 256 || p.split("/").includes("..");
+    if (bad(volume.target) || volume.target === "/" || (volume.source !== undefined && bad(volume.source))) throw new Error("invalid volume mount");
+    args.push(...(volume.source !== undefined ? ["--mount", `type=bind,source=${volume.source},target=${volume.target}`] : ["-v", `${volumeName(id)}:${volume.target}`]));
+  }
+  // An image VOLUME at or under the volume's mount point is the volume's to hold, not a tmpfs that would hide it.
+  const under = (p: string) => volume !== undefined && (p.replace(/\/+$/, "") === volume.target || p.startsWith(volume.target + "/"));
+  args.push(...volumeShadowArgs(imageVolumes.filter((p) => !under(p)), spec.storageMb));
   // gVisor and no explicit user: the image's own user with IMAGE_USER_CAPS. Elsewhere (runc, GPUs): uid 1000, no caps.
   if (sandbox && devices.length === 0 && spec.user === undefined) args.push(...IMAGE_USER_CAPS.map((c) => `--cap-add=${c}`));
   else args.push(...userArgs(spec.user, DEFAULT_USER));

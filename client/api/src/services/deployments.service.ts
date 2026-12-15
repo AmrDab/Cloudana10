@@ -32,6 +32,7 @@ import {
   replicaSpec,
   trustOf,
   COMMUNITY_CAPABILITIES,
+  CONTAINER_VOLUMES_CAPABILITY,
   ENCRYPTED_VOLUMES_CAPABILITY,
   type ApiKind,
   type ContainerSpec,
@@ -101,6 +102,8 @@ export interface DeploymentRow {
    * that node restarted): no re-queue moves it elsewhere; if it cannot start there it goes back to stopped.
    */
   volume_node: string | null;
+  /** Stopped with its volume kept: storage billed up to here (null: from stopped_at). */
+  volume_billed_at?: number | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -237,16 +240,16 @@ function workstationView(r: DeploymentRow, spec: WorkstationSpec, nodeGpus: Gpu[
 const DAY_MS = 86_400_000;
 
 /**
- * Until when the node keeps an ended workstation's volume, i.e. it may be started again there: stopped_at +
+ * Until when the node keeps an ended deployment's volume, i.e. it may be started again there: stopped_at +
  * spec.volume.keepDays (the agent counts from when it closed the volume, a little later). Null when there is none:
- * not a workstation, not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
+ * not ended, never on a node, purged, no volume or keepDays 0, or the keep period is over.
  */
 export function volumeKeptUntil(
-  r: Pick<DeploymentRow, "workstation" | "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">,
+  r: Pick<DeploymentRow, "status" | "node" | "purge_pending" | "stopped_at" | "stop_acked_at" | "spec_json">,
   now = Date.now(),
 ): number | null {
   // Not before the node confirmed the stop: until then a start is refused (409), so nothing is offered.
-  if (!r.workstation || (r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null || r.stop_acked_at === null) return null;
+  if ((r.status !== "stopped" && r.status !== "failed") || !r.node || r.purge_pending || r.stopped_at === null || r.stop_acked_at === null) return null;
   const keepDays = (JSON.parse(r.spec_json) as Partial<WorkstationSpec>).volume?.keepDays ?? 0;
   const until = r.stopped_at + keepDays * DAY_MS;
   return until > now ? until : null;
@@ -331,6 +334,7 @@ export function toDeployment(
     ...(endpoint && { replicas: replicas.map((x) => replicaView(x, detail, pubkeys, fleets)), auth: (spec as EndpointSpec).auth }),
     ...(detail && r.last_logs && { logs: r.last_logs }),
     ...(r.workstation ? workstationView(r, spec as WorkstationSpec, nodeGpus, now, detail) : {}),
+    ...(!r.workstation && (spec as ContainerSpec).volume && { resumableUntil: volumeKeptUntil(r, now) }),
   };
 }
 
@@ -493,7 +497,8 @@ function neededCapability(kind: ApiKind, spec: unknown): string {
   const c = spec as ContainerSpec;
   if (!imageAllowed(c.image)) return "any-image";
   if ((c.gpu?.count ?? 0) > 0) return "gpu";
-  if ((c as Partial<WorkstationSpec>).volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
+  if (c.volume?.encrypted === true) return ENCRYPTED_VOLUMES_CAPABILITY;
+  if (c.volume && kind === "container") return CONTAINER_VOLUMES_CAPABILITY;
   return "container";
 }
 
@@ -811,13 +816,13 @@ export async function extendWorkstation(owner: string, id: string, maxHours: num
 }
 
 /**
- * Owner stop. `purge` (workstations): the node also deletes the volume now ("purge" instead of "stop",
+ * Owner stop. `purge` (deployments with a volume): the node also deletes the volume now ("purge" instead of "stop",
  * until it confirms); without it the volume is kept keepDays. Purge also works on an already stopped one.
  */
 export async function stopDeployment(owner: string, id: string, purge = false): Promise<Update> {
   const row = await getOwnedRow(owner, id);
   if (!row) return { ok: false, code: "not_found", message: "deployment not found" };
-  if (purge && !row.workstation) return { ok: false, code: "validation_failed", message: "purge applies to workstations only" };
+  if (purge && !(JSON.parse(row.spec_json) as Partial<ContainerSpec>).volume) return { ok: false, code: "validation_failed", message: "purge applies to deployments with a volume only" };
   if (isEndpoint(row)) await endReplicas(id, "endpoint stopped by owner");
   const ended = row.status === "stopped" || row.status === "failed";
   if (!ended && !(await endDeployment(row, "stopped", "stopped by owner"))) {

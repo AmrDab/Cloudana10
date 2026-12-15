@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { open, sealedEnvAad, volumeKeyAad } from "../../shared/sealed.ts";
 import { findFreePort, serveSite, writeSite, type StaticSpec } from "./hosting.ts";
-import { dockerRunArgs, imageAllowed, realDocker, type ContainerSpec, type DockerOps } from "./container.ts";
+import { dockerRunArgs, imageAllowed, realDocker, type ContainerSpec, type DockerOps, type VolumeMount } from "./container.ts";
 import { preStartCheck, type HardeningResult } from "./hardening.ts";
 import type { GpuInfo } from "./hardware.ts";
 import { isVolumeKey, type EncryptedVolumes } from "./volumes.ts";
@@ -20,12 +20,17 @@ import {
   workstationEnv,
   workstationReport,
   workstationRunArgs,
+  workdirOf,
   type KeptVolume,
   type WorkstationPorts,
   type WorkstationSpec,
 } from "./workstation.ts";
 
 export type Kind = "static" | "container" | "workstation";
+
+/** Days a stopped deployment's volume is kept: a workstation always has one; a container only with spec.volume (else undefined: no volume). */
+export const volumeKeepDays = (kind: Kind, spec: unknown): number | undefined =>
+  kind === "workstation" || (kind === "container" && (spec as ContainerSpec | undefined)?.volume) ? keepDaysOf(spec) : undefined;
 
 export interface DeploymentCommand {
   id: string;
@@ -318,7 +323,7 @@ export class DeploymentManager {
           this.records.set(r.id, { ...r, port, ports: [port] });
           this.o.log(`deployment ${r.id}: resumed static site on :${port}`);
           await this.send(r.id, { status: "running", endpoint: this.endpoint(port, r.relayed) });
-        } else if (r.kind === "workstation" && this.o.volumes?.has(r.id) && !this.o.volumes.isOpen(r.id)) {
+        } else if (this.o.volumes?.has(r.id) && !this.o.volumes.isOpen(r.id)) {
           await this.volumeLocked(r);
         } else if (await this.dk.running(r.id)) {
           this.o.log(`deployment ${r.id}: container still running`);
@@ -405,7 +410,7 @@ export class DeploymentManager {
     let extra: Pick<DeploymentRecord, "keepDays" | "report" | "gpus" | "sshPort"> = {};
     // A kept volume started again (a resume, or a reopen after a restart): out of the kept list while the start uses it,
     // so housekeeping can never erase it; if the start fails, it goes back as it was (never erased by a failed start).
-    const kept = kind === "workstation" ? this.kept.get(id) : undefined;
+    const kept = kind !== "static" ? this.kept.get(id) : undefined;
     if (kept) {
       this.kept.delete(id);
       this.saveVolumes();
@@ -424,11 +429,11 @@ export class DeploymentManager {
         if (!h.ok) throw new Error(`${NODE_CANNOT_SERVE} hardening check failed: ${h.reason}`);
       }
       if (kind === "static") ports = [await this.startStatic(id, cmd.spec as StaticSpec, relayed)];
-      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed, cmd.secretKeys));
+      else if (kind === "container") ({ ports, ...extra } = await this.startContainer(id, cmd.spec as ContainerSpec, cmd.sealedEnv, relayed, cmd.secretKeys, cmd.volumeKey));
       else if (kind === "workstation") ({ ports, ...extra } = await this.startWorkstation(id, cmd.spec as WorkstationSpec, cmd.sealedEnv, relayed, cmd.volumeKey, cmd.secretKeys));
       else throw new Error(`unknown kind ${JSON.stringify(kind)}`);
     } catch (err) {
-      await this.cleanup(id, kind, keepDaysOf(cmd.spec), kept);
+      await this.cleanup(id, kind, volumeKeepDays(kind, cmd.spec), kept);
       throw err;
     }
     // The port HTTP is served on (what the relay forwards to): a workstation's web port (none when SSH-only), else the first.
@@ -446,8 +451,20 @@ export class DeploymentManager {
     return port;
   }
 
-  private async startContainer(id: string, spec: ContainerSpec, sealedEnv: string | undefined, relayed: boolean, secretKeys?: unknown): Promise<{ ports: number[]; gpus?: number[] }> {
+  private async startContainer(
+    id: string,
+    spec: ContainerSpec,
+    sealedEnv: string | undefined,
+    relayed: boolean,
+    secretKeys?: unknown,
+    volumeKey?: string,
+  ): Promise<{ ports: number[]; gpus?: number[]; keepDays?: number }> {
     if (!spec || !Array.isArray(spec.ports)) throw new Error("container spec has no ports array");
+    const encrypted = spec.volume?.encrypted === true;
+    if (encrypted && !this.o.volumes) throw new Error(`${NODE_CANNOT_SERVE} this node has no encrypted volumes`);
+    const mount: VolumeMount | undefined = spec.volume
+      ? { target: workdirOf(spec as WorkstationSpec), ...(encrypted && { source: this.o.volumes!.dataDir(id) }) }
+      : undefined;
     // Reserve GPUs before the first await so concurrent starts cannot pick the same device (as workstations do).
     const used = new Set([...this.gpuAlloc.values()].flat());
     const gpus = pickGpus(gpuCountOf(spec), this.o.gpus ?? this.o.gpuCount ?? 0, used, spec.gpu?.minVramGb, spec.gpu?.class);
@@ -460,14 +477,20 @@ export class DeploymentManager {
       taken.add(p);
       hostPorts.push(p);
     }
-    dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true); // validates before touching Docker
+    dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, [], mount); // validates before touching Docker
     const volumes = this.dk.imageVolumes ? await this.dk.imageVolumes(spec.image) : [];
-    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, volumes);
-    await this.dk.remove(id); // a stale container with this name would make `docker run` fail
+    const args = dockerRunArgs(id, spec, env, hostPorts, relayed, gpus, this.o.sandbox === true, volumes, mount);
+    await this.dk.remove(id); // a stale container with this name would make `docker run` fail; nothing may hold the volume while it is (re)opened
+    if (encrypted) {
+      await this.o.volumes!.prepare(id, spec.volume!.sizeGb * 1024, this.openVolumeKey(id, volumeKey));
+      this.o.log(`deployment ${id}: encrypted volume cld-${id} open`);
+    } else if (spec.volume) {
+      this.o.log(`deployment ${id}: volume cld-${id} ${await this.dk.volumeEnsure(id)}`);
+    }
     await this.dk.run(args);
     if (gpus.length) this.o.log(`deployment ${id}: GPU device(s) ${gpus.join(",")}`);
     if (spec.health) await this.waitHealthy(id, hostPorts[0], spec.health);
-    return { ports: hostPorts, ...(gpus.length && { gpus }) };
+    return { ports: hostPorts, ...(gpus.length && { gpus }), ...(spec.volume && { keepDays: keepDaysOf(spec) }) };
   }
 
   /**
@@ -641,7 +664,7 @@ export class DeploymentManager {
 
   private async stop(id: string, kind: Kind, spec?: unknown) {
     const rec = this.records.get(id);
-    await this.cleanup(id, rec?.kind ?? kind, rec?.keepDays ?? keepDaysOf(spec));
+    await this.cleanup(id, rec?.kind ?? kind, rec ? rec.keepDays : volumeKeepDays(kind, spec));
     if (rec) {
       this.records.delete(id);
       this.save();
@@ -651,7 +674,8 @@ export class DeploymentManager {
   }
 
   /**
-   * Close the server / remove the container (a workstation's volume is kept) and delete site files. Best-effort.
+   * Close the server / remove the container (a volume is kept: a workstation's always, a container's when it has one, i.e.
+   * keepDays is set) and delete site files. Best-effort.
    * `kept`: the volume was kept before a start that failed: it goes back to the kept list as it was.
    */
   private async cleanup(id: string, kind: Kind, keepDays?: number, kept?: KeptVolume) {
@@ -663,13 +687,11 @@ export class DeploymentManager {
         server.closeAllConnections();
       });
     }
-    if (kind === "container") {
+    if (kind === "container" || kind === "workstation") {
       await this.dk.remove(id);
       this.gpuAlloc.delete(id);
     }
-    if (kind === "workstation") {
-      await this.dk.remove(id);
-      this.gpuAlloc.delete(id);
+    if (kind === "workstation" || (kind === "container" && keepDays !== undefined)) {
       await this.o.volumes?.close(id); // an encrypted volume is unmounted and closed: the kernel forgets its key
       if (kept) {
         this.kept.set(id, kept);
