@@ -1,5 +1,7 @@
 /**
  * Epoch settlement for the keeper (header X-Internal-Key = INTERNAL_API_KEY).
+ * Every payload carries chainId (84532 testnet, 8453 mainnet). Once posted, an epoch's leaves and totals never change:
+ * nothing rewrites a closed epoch's row except a re-close after a veto (the keeper's watcher relies on this).
  *   POST /v1/admin/epochs/close        — close ended epochs → EpochPayload[] (root computed here)
  *   GET  /v1/admin/epochs?status=      — re-read closed/posted/settled/vetoed epochs (stateless keeper)
  *   POST /v1/admin/epochs/:id/posted   { root, txHash } — root must equal the one computed at close
@@ -7,14 +9,16 @@
  *   POST /v1/admin/epochs/:id/vetoed   { txHash?, reason? } — reopen: posted entries → pending; next close re-closes it
  *   POST /v1/admin/epochs/:id/entries/:entryId/claw          — claw one pending entry before the re-close
  *   POST /v1/admin/claws/:jobId/reverse                      — undo a failed sampled check's claw (held entries only)
+ *   POST /v1/admin/refunds/:id/cancel                        — mainnet: cancel a requested refund, credits back
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { createMiddleware } from "hono/factory";
-import { getEnv } from "../../config/env.js";
+import { getEnv, isMainnet, TESTNET_CHAIN_ID } from "../../config/env.js";
 import { ok, fail } from "../../lib/http.js";
 import {
-  clawEntry, closeEpochs, listEpochs, markEpochPosted, markEpochSettled, markEpochVetoed, reverseSampleClaw,
+  clawEntry, closeEpochs, listEpochs, markEpochPosted, markEpochSettled, markEpochVetoed, reverseSampleClaw, type EpochPayload,
 } from "../../services/ledger.service.js";
+import { cancelRefund } from "../../services/refunds.service.js";
 import { createRouter, json, responses } from "./_openapi.js";
 import { safeEqual } from "../../lib/safe-equal.js";
 
@@ -33,13 +37,26 @@ const IdParam = z.object({ id: z.coerce.number().int().min(0) });
 const Done = json(z.object({ status: z.literal("success") }), "Updated");
 
 const EpochPayloadSchema = z.object({
+  chainId: z.number().int().openapi({ description: "The chain this API settles on: 84532 (Base Sepolia) or 8453 (Base); the keeper refuses a mismatch" }),
   epoch: z.number().int(),
-  root: Hex32.openapi({ description: "OZ double-hash leaves keccak256(abi.encode(epoch, account, laneAWei, laneBWei)); amounts µCLD × 1e12" }),
+  root: Hex32.openapi({
+    description:
+      "OZ double-hash leaves keccak256(abi.encode(epoch, account, laneAWei, laneBWei)) — on mainnet keccak256(abi.encode(epoch, " +
+      "account, laneAWei, laneBWei, refundWei)); amounts µCLD × 1e12",
+  }),
   feesBurnedUcld: z.number().int(),
   totalLaneAUcld: z.number().int(),
   totalLaneBUcld: z.number().int(),
   treasuryUcld: z.number().int(),
-  leaves: z.array(z.object({ account: z.string(), laneAUcld: z.number().int(), laneBUcld: z.number().int() })),
+  totalRefundUcld: z.string().optional().openapi({ description: "Mainnet only: postEpoch's totalRefund in µCLD (decimal string); absent on testnet" }),
+  leaves: z.array(
+    z.object({
+      account: z.string(),
+      laneAUcld: z.number().int(),
+      laneBUcld: z.number().int(),
+      refundUcld: z.string().optional().openapi({ description: "Mainnet only: the leaf's refund in µCLD (decimal string); absent on testnet" }),
+    }),
+  ),
   status: z.string(),
 });
 const EpochsResponse = json(z.object({ status: z.literal("success"), epochs: z.array(EpochPayloadSchema) }), "Epoch payloads");
@@ -53,7 +70,13 @@ const closeRoute = createRoute({
   responses: responses({ 200: EpochsResponse }, 401, 503),
 });
 
-adminEpochsRouter.openapi(closeRoute, async (c) => ok(c, { epochs: await closeEpochs() }));
+/** Every admin payload names its chain, so a keeper pointed at the other network's API refuses it. */
+const withChain = (epochs: EpochPayload[]) => {
+  const chainId = getEnv().CHAIN_ID ?? TESTNET_CHAIN_ID;
+  return epochs.map((e) => ({ chainId, ...e }));
+};
+
+adminEpochsRouter.openapi(closeRoute, async (c) => ok(c, { epochs: withChain(await closeEpochs()) }));
 
 const listRoute = createRoute({
   method: "get",
@@ -65,7 +88,7 @@ const listRoute = createRoute({
   responses: responses({ 200: EpochsResponse }, 400, 401, 503),
 });
 
-adminEpochsRouter.openapi(listRoute, async (c) => ok(c, { epochs: await listEpochs(c.req.valid("query").status) }));
+adminEpochsRouter.openapi(listRoute, async (c) => ok(c, { epochs: withChain(await listEpochs(c.req.valid("query").status)) }));
 
 const postedRoute = createRoute({
   method: "post",
@@ -164,4 +187,36 @@ const reverseClawRoute = createRoute({
 adminEpochsRouter.openapi(reverseClawRoute, async (c) => {
   const restored = await reverseSampleClaw(c.req.valid("param").jobId);
   return restored === null ? fail(c, "not_found", "no job with a failed (or reversed) sampled check by that id") : ok(c, { restored });
+});
+
+const cancelRefundRoute = createRoute({
+  method: "post",
+  path: "/admin/refunds/{id}/cancel",
+  tags: TAGS,
+  description:
+    "Mainnet only. Cancel a requested refund: in one transaction it becomes cancelled, its amount goes back to the user's " +
+    "spendable credits and a credit line lands in their history. For an epoch the guardian vetoed because of a refund " +
+    "(veto first: that makes its refunds requested again), so the next close builds a different root. Posted or settled " +
+    "→ 409; repeating is a no-op. 404 on testnet.",
+  middleware: [requireInternalKey] as const,
+  request: { params: z.object({ id: z.string().min(1).max(64) }) },
+  responses: responses(
+    {
+      200: json(
+        z.object({ status: z.literal("success"), refund: z.object({ id: z.string(), amountUcld: z.number().int(), epoch: z.number().int(), status: z.string() }) }),
+        "Cancelled",
+      ),
+    },
+    400,
+    401,
+    404,
+    409,
+    503,
+  ),
+});
+
+adminEpochsRouter.openapi(cancelRefundRoute, async (c) => {
+  if (!isMainnet()) return fail(c, "not_found", "Not found");
+  const r = await cancelRefund(c.req.valid("param").id);
+  return r.ok ? ok(c, { refund: r.refund }) : fail(c, r.code, r.message);
 });

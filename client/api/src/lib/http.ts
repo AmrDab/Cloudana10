@@ -24,6 +24,7 @@ export type ErrorCode =
   | "upstream_failed"
   | "not_configured"
   | "service_unavailable"
+  | "contract_paused"
   | "internal";
 
 const STATUS_FOR: Record<ErrorCode, ContentfulStatusCode> = {
@@ -39,6 +40,7 @@ const STATUS_FOR: Record<ErrorCode, ContentfulStatusCode> = {
   upstream_failed: 502,
   not_configured: 503,
   service_unavailable: 503,
+  contract_paused: 503,
   internal: 500,
 };
 

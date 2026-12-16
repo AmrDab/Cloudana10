@@ -17,6 +17,7 @@ import { authRouter } from "./routes/v1/auth.js";
 import { templatesRouter } from "./routes/v1/templates.js";
 import { pouwRouter } from "./routes/v1/pouw.js";
 import { paymentsRouter } from "./routes/v1/payments.js";
+import { refundsRouter } from "./routes/v1/refunds.js";
 import { ipfsRouter } from "./routes/v1/ipfs.js";
 import { devRouter } from "./routes/v1/dev.js";
 import { accountRouter } from "./routes/v1/account.js";
@@ -39,7 +40,8 @@ import { adminTrustRouter } from "./routes/v1/admin-trust.js";
 import { egressLogRouter } from "./routes/v1/egress-log.js";
 import { oauthRouter } from "./routes/v1/oauth.js";
 import { mountOAuth } from "./routes/oauth.js";
-import { ensureSchema } from "./lib/schema.js";
+import { schemaGate } from "./lib/schema.js";
+import { fail } from "./lib/http.js";
 import { mcpHandler } from "./mcp/server.js";
 
 export const API_VERSION = "1.1.0";
@@ -87,9 +89,14 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   applySecurity(app);
 
   // v1 work-pipeline tables + µCLD balance columns, once per isolate. A failure
-  // is logged by ensureSchema and retried on the next request.
-  const schema: MiddlewareHandler = async (_c, next) => {
-    await ensureSchema().catch(() => undefined);
+  // is logged by ensureSchema and retried on the next request. A database of the other network (mainnet API on a
+  // testnet database or the reverse) serves nothing: 503 until the binding is fixed.
+  const schema: MiddlewareHandler = async (c, next) => {
+    const gate = await schemaGate();
+    if (gate === "mismatch") {
+      return fail(c, "not_configured", "This API's database belongs to another network; it serves nothing until that is fixed.");
+    }
+    if (gate === "unverified") return fail(c, "not_configured", "This API cannot check its database yet; try again shortly.");
     await next();
   };
   app.use("/v1/*", schema);
@@ -139,6 +146,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   app.route("/v1", templatesRouter);
   app.route("/v1", pouwRouter);
   app.route("/v1", paymentsRouter);
+  app.route("/v1", refundsRouter);
   app.route("/v1", ipfsRouter);
   // v1 work pipeline (docs/BUILD_SPEC_V1.md §5)
   app.route("/v1", devRouter);

@@ -76,7 +76,9 @@ const epochRoute = createRoute({
   description:
     "A closed, posted or settled epoch exactly as the keeper posts it: Merkle leaves (account, lane A, lane B in µCLD), " +
     "root (OZ double-hash of keccak256(abi.encode(epoch, account, laneA×1e12, laneB×1e12))), fees burned, lane totals and " +
-    "the treasury amount — enough to recompute the root and compare it with the one on-chain. 404 while the epoch is open.",
+    "the treasury amount — enough to recompute the root and compare it with the one on-chain. On mainnet each leaf also " +
+    "carries refundUcld (unspent escrow going back to that account) and the root hashes abi.encode(epoch, account, laneA, " +
+    "laneB, refund) ×1e12. 404 while the epoch is open.",
   request: { params: z.object({ id: z.coerce.number().int().min(0) }) },
   responses: responses(
     {
@@ -89,7 +91,15 @@ const epochRoute = createRoute({
           totalLaneAUcld: z.number().int(),
           totalLaneBUcld: z.number().int(),
           treasuryUcld: z.number().int(),
-          leaves: z.array(z.object({ account: z.string(), laneAUcld: z.number().int(), laneBUcld: z.number().int() })),
+          totalRefundUcld: z.string().optional().openapi({ description: "Mainnet only: unspent escrow refunded in this epoch, µCLD (decimal string)" }),
+          leaves: z.array(
+            z.object({
+              account: z.string(),
+              laneAUcld: z.number().int(),
+              laneBUcld: z.number().int(),
+              refundUcld: z.string().optional().openapi({ description: "Mainnet only: the 5th leaf field, µCLD (decimal string)" }),
+            }),
+          ),
           epochStatus: z.string(),
           signature: SignatureSchema,
         }),

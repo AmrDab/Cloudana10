@@ -62,6 +62,7 @@ describe("vetoed epochs", () => {
       { account: P2, laneAUcld: 860, laneBUcld: 0 },
     ];
     expect(first).toEqual({
+      chainId: 84532, // the keeper refuses an API on the other network
       epoch: EPOCH,
       root: epochRoot(EPOCH, leaves1),
       feesBurnedUcld: 2000,
@@ -119,6 +120,7 @@ describe("vetoed epochs", () => {
     const second = await close();
     const leaves2 = [{ account: P1, laneAUcld: 860, laneBUcld: 0 }];
     expect(second).toEqual({
+      chainId: 84532,
       epoch: EPOCH,
       root: epochRoot(EPOCH, leaves2),
       feesBurnedUcld: 2000,

@@ -20,10 +20,10 @@ This file is the contract between workstreams. If you must deviate, write the de
 
 ## Subsidy & cluster gate
 > **Superseded (2026-10-11, V4):** ρ is capped at **0.04** in code (`RHO_MAX`, ledger.service.ts) so that
-> 0.95 + ρ < 1: paying yourself can never return more than you paid, even owning every node. "Cluster" = payout
+> 0.86 + ρ < 1: paying yourself can never return more than you paid, even owning every node. "Cluster" = payout
 > wallet, so the gate alone could be passed with three wallets. See [V4_VERIFIED_SERVICES.md](V4_VERIFIED_SERVICES.md) rule 4.
 
-- ρ `SUBSIDY_RHO=0.25`. `EPOCH_SUBSIDY_BUDGET_UCLD` testnet = 7,300,000 per 1 h epoch (80% of chain allowance at 1M supply, 8%/yr).
+- ρ `SUBSIDY_RHO=0.04`. `EPOCH_SUBSIDY_BUDGET_UCLD` testnet = 7,300,000 per 1 h epoch (80% of chain allowance at 1M supply, 8%/yr).
 - `CLUSTER_N_MIN=3`, `CLUSTER_S_CAP=0.5`. Gate is PER OPERATOR: when an operator (cluster) exceeds S_CAP share of the epoch's eligible work, only that operator's lane-B is withheld; others still receive lane B. If the number of distinct clusters < N_MIN, lane B is withheld for all (no subsidy before a minimal decentralization).
 
 ## Epochs
@@ -46,7 +46,7 @@ This file is the contract between workstreams. If you must deviate, write the de
 All with header `x-internal-key: INTERNAL_API_KEY`.
 - `POST /v1/admin/epochs/close` → closes due epochs, returns `{ epochs: EpochPayload[] }`.
 - `GET /v1/admin/epochs?status=closed|posted` → `{ epochs: EpochPayload[] }` (stateless keeper re-reads; leaves come from persisted `leaves_json`).
-- `EpochPayload = { epoch, root, feesBurnedUcld, totalLaneAUcld, totalLaneBUcld, treasuryUcld, leaves: [{ account, laneAUcld, laneBUcld }], status }`. Root computed by the API with the exact leaf encoding above after ×1e12 conversion (keeper re-verifies the root before posting).
+- `EpochPayload = { epoch, root, feesBurnedUcld, totalLaneAUcld, totalLaneBUcld, treasuryUcld, leaves: [{ account, laneAUcld, laneBUcld }], status }`. Root computed by the API with the exact leaf encoding above after ×1e12 conversion (keeper re-verifies the root before posting). Mainnet (CHAIN_ID 8453) adds `totalRefundUcld` and each leaf's `refundUcld` (decimal strings, unspent escrow refunds) and roots the 5-field leaf `abi.encode(epoch, account, laneA, laneB, refund)` (docs/MAINNET_CONTRACTS.md); on testnet both are absent. Every admin payload also carries `chainId` (84532 testnet, 8453 mainnet); the keeper refuses a mismatch.
 - Existing `/posted`, `/settled`, `/vetoed`, `/entries/:id/claw` keep working.
 
 ## Keeper (new `keeper/` Cloudflare Worker, separate from the API)

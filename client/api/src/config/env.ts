@@ -50,8 +50,14 @@ export const envSchema = z.object({
   INTERNAL_API_KEY: z.string().min(16).optional(),
 
   // ── Chain (read-only; the API Worker holds no chain key) ──────────────────
+  /** "base" (or CHAIN_ID 8453) switches on mainnet mode: see MAINNET_OVERRIDES below. */
   CHAIN_NETWORK: z.enum(["baseSepolia", "base"]).default("baseSepolia"),
   CHAIN_ID: z.coerce.number().int().optional(),
+  /**
+   * Mainnet only: the settlement's genesisTimestamp (unix seconds). Lets the API compute the subsidy allowance from the
+   * schedule when the chain's allowance(epoch) cannot be read (chain-allowance.service.ts).
+   */
+  GENESIS_TIMESTAMP: z.coerce.number().int().positive().optional(),
   /** Generic read-only RPC fallback (config/contracts.ts getRpcUrl); CHAIN_RPC_URL below takes precedence. */
   RPC_URL: z.string().url().optional(),
 
@@ -180,7 +186,34 @@ export const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+export const TESTNET_CHAIN_ID = 84532;
+export const MAINNET_CHAIN_ID = 8453;
+/** Mainnet agents beat every 30 s (testnet agents: 15 s); a node counts as online for three beats. */
+export const MAINNET_HEARTBEAT_SECONDS = 30;
+
+/**
+ * Mainnet mode (Base, chain 8453; docs/MAINNET_CONTRACTS.md, tasks/todo.md M3). These values are forced, whatever the
+ * environment says: epochs and the vest must match the contract's immutables, and nothing that mints credits without
+ * an on-chain deposit may run on a value-bearing deployment (test credits, DEV_MODE's relaxations, card top-ups).
+ */
+export const MAINNET_OVERRIDES = {
+  TESTNET_CREDITS: false,
+  DEV_MODE: false,
+  STRIPE_ENABLED: false,
+  EPOCH_SECONDS: 86_400,
+  VEST_B_SECONDS: 604_800,
+  CLUSTER_N_MIN: 5,
+  CLUSTER_S_CAP: 0.34,
+  NODE_ACTIVE_SECONDS: 3 * MAINNET_HEARTBEAT_SECONDS,
+  RELAY_FRESH_SECONDS: 3 * MAINNET_HEARTBEAT_SECONDS,
+} as const satisfies Partial<Env>;
+
 let cached: Env | null = null;
+
+/** True on a mainnet deployment (CHAIN_ID 8453 / CHAIN_NETWORK "base"). */
+export function isMainnet(env: Env = getEnv()): boolean {
+  return env.CHAIN_ID === MAINNET_CHAIN_ID;
+}
 
 /** Parsed, validated configuration. Throws a readable error listing every bad variable. */
 export function getEnv(): Env {
@@ -189,6 +222,22 @@ export function getEnv(): Env {
   if (!parsed.success) {
     const lines = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`);
     throw new Error(`Invalid environment configuration:\n${lines.join("\n")}`);
+  }
+  const data = parsed.data;
+  if (data.CHAIN_ID === MAINNET_CHAIN_ID || data.CHAIN_NETWORK === "base") {
+    // Both must say mainnet when both are set: a half-switched deployment is refused rather than guessed.
+    if (data.CHAIN_ID !== undefined && data.CHAIN_ID !== MAINNET_CHAIN_ID) {
+      throw new Error(`Invalid environment configuration:\n  CHAIN_ID: ${data.CHAIN_ID} does not match CHAIN_NETWORK "base" (8453)`);
+    }
+    if (process.env.CHAIN_NETWORK && data.CHAIN_NETWORK !== "base") {
+      throw new Error(`Invalid environment configuration:\n  CHAIN_NETWORK: "${data.CHAIN_NETWORK}" does not match CHAIN_ID 8453 (expected "base")`);
+    }
+    for (const [key, value] of Object.entries(MAINNET_OVERRIDES)) {
+      if (process.env[key] !== undefined && data[key as keyof typeof MAINNET_OVERRIDES] !== value) {
+        log.config.warn(`mainnet: ${key}=${process.env[key]} is ignored; mainnet uses ${value}`);
+      }
+    }
+    Object.assign(data, MAINNET_OVERRIDES, { CHAIN_ID: MAINNET_CHAIN_ID, CHAIN_NETWORK: "base" });
   }
   // A hold shorter than one epoch could book a job into the open epoch, where the claw (epochs after the current one)
   // never reaches it.

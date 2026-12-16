@@ -24,7 +24,7 @@ bills it. Step 1 (fixes F1, F2, F4) is merged (PR #18).
 3. **One penalty: delayed earnings.** Where work is checked, earnings are booked 2 h after the work (same delay for
    everyone); a failed check removes the still-pending entries (`clawEntry`, exists), refunds the user and bans the
    node. No staking, no veto, no contract change.
-4. **One subsidy rule:** `0.95 + ρ < 1` → ρ capped at 0.04 (**done**, F1).
+4. **One subsidy rule:** `0.86 + ρ < 1` → ρ capped at 0.04 (**done**, F1).
 5. **Honest labels.** *Proven* (matmul) · *spot-checked* (verified endpoints) · *probed* (everything else) ·
    *challenged* (storage, later). Fees only unless proven or spot-checked.
 

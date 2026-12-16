@@ -9,7 +9,7 @@
  * statements (the cold start stalled requests 5–20 s, 2026-12-08).
  */
 import { getD1 } from "./storage.js";
-import { getEnv } from "../config/env.js";
+import { getEnv, isMainnet, MAINNET_CHAIN_ID } from "../config/env.js";
 import { log } from "./logger.js";
 import { HOSTING_MIGRATIONS } from "../db/migrations-hosting.js";
 import { NODE_SECURITY_MIGRATIONS } from "../db/migrations-node-security.js";
@@ -163,6 +163,14 @@ export const V1_TABLES = [
     owner TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER, body TEXT,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key))`,
   `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at)`,
+  // Mainnet refunds of unspent escrow (owner decision M0.4, refunds.service.ts): requested (credits already debited; one
+  // open row per address and epoch) → posted (in a closed epoch's leaf) → settled; a vetoed epoch's go back to
+  // requested; an operator may cancel a requested one (credits back). Testnet never writes here.
+  `CREATE TABLE IF NOT EXISTS escrow_refunds (
+    id TEXT PRIMARY KEY, address TEXT NOT NULL, amount_ucld INTEGER NOT NULL, epoch INTEGER NOT NULL,
+    status TEXT NOT NULL, created_at INTEGER NOT NULL, last_request_id TEXT)`,
+  `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_address ON escrow_refunds(address, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_epoch ON escrow_refunds(epoch, status)`,
 ];
 
 const BALANCE_COLUMNS = [
@@ -271,6 +279,13 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE deployments ADD COLUMN labels_json TEXT",
 ];
 
+// escrow_refunds made before last_request_id existed (dev and test databases of the first M3 commit): the column, then
+// its index. On a fresh database the ALTER is a tolerated "duplicate column".
+const REFUND_MIGRATIONS = [
+  "ALTER TABLE escrow_refunds ADD COLUMN last_request_id TEXT",
+  "CREATE INDEX IF NOT EXISTS idx_escrow_refunds_request ON escrow_refunds(last_request_id)",
+];
+
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
 // in the same statement makes it run at most once per row.
 const MIGRATE_BALANCES =
@@ -278,6 +293,8 @@ const MIGRATE_BALANCES =
   "WHERE balance_ucld = 0 AND balance > 0";
 
 let ready: Promise<void> | null = null;
+/** guardNetwork has passed once in this isolate (schemaGate: until then a mainnet API serves nothing). */
+let networkVerified = false;
 
 /** FNV-1a over every schema statement: changes whenever a table, column or migration is added. */
 function fingerprint(statements: string[]): string {
@@ -288,19 +305,24 @@ function fingerprint(statements: string[]): string {
   }
   return `${statements.length}-${h.toString(16)}`;
 }
-export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, ...AGENT_BUDGET_MIGRATIONS, ...OAUTH_MIGRATIONS, MIGRATE_BALANCES]);
+export const SCHEMA_HASH = fingerprint([...V1_TABLES, ...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, ...AGENT_BUDGET_MIGRATIONS, ...OAUTH_MIGRATIONS, ...REFUND_MIGRATIONS, MIGRATE_BALANCES]);
 
 async function run(): Promise<void> {
   const db = getD1();
   // Up to date: only the two env-dependent migrations (one SELECT each when nothing changed).
   const current = await db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_hash'").first<{ value: string }>().catch(() => null);
   if (current?.value === SCHEMA_HASH) {
+    await guardNetwork(db);
     await migrateEpochs(db);
     await migratePriceUnit(db);
     return;
   }
+  // Before any DDL or data migration: a mainnet API must never touch (or settle) a testnet database.
+  const stamp = await checkNetwork(db);
   for (const sql of V1_TABLES) await db.prepare(sql).run();
-  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, ...AGENT_BUDGET_MIGRATIONS, ...OAUTH_MIGRATIONS]) {
+  if (stamp) await stampMainnet(db);
+  networkVerified = true;
+  for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, ...AGENT_BUDGET_MIGRATIONS, ...OAUTH_MIGRATIONS, ...REFUND_MIGRATIONS]) {
     try {
       await db.prepare(sql).run();
     } catch (err) {
@@ -314,6 +336,57 @@ async function run(): Promise<void> {
     .prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(SCHEMA_HASH)
     .run();
+}
+
+/** The database belongs to the other network (guardNetwork). Never transient: requests get 503, the cron runs nothing. */
+export class NetworkMismatch extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NetworkMismatch";
+  }
+}
+
+/**
+ * Testnet balances are not carried over to mainnet (tasks/todo.md M3): mainnet runs on a fresh D1 database. A mainnet
+ * API stamps an empty database schema_meta('chain_id') = 8453 on its first request and refuses (every request fails,
+ * nothing is written) one that already holds balances, rewards, epochs, jobs, nodes or deployments without that stamp,
+ * so testnet credits can never be spent, refunded or posted on mainnet. A testnet API refuses a mainnet-stamped
+ * database. Refusals throw NetworkMismatch: schemaGate() turns it into 503s for requests and a skipped cron tick. On testnet this is one SELECT and writes nothing. Exported for its test; ensureSchema() is the caller.
+ */
+export async function guardNetwork(db = getD1()): Promise<void> {
+  if (await checkNetwork(db)) await stampMainnet(db);
+  networkVerified = true;
+}
+
+/**
+ * The read-only half of guardNetwork, safe before any table exists: throws NetworkMismatch, or returns true when a
+ * mainnet API must stamp this (empty, unstamped) database.
+ */
+async function checkNetwork(db: D1Database): Promise<boolean> {
+  const tables = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>();
+  const has = new Set((tables.results ?? []).map((t) => t.name));
+  const stamp = has.has("schema_meta")
+    ? (await db.prepare("SELECT value FROM schema_meta WHERE key = 'chain_id'").first<{ value: string }>())?.value
+    : undefined;
+  if (!isMainnet()) {
+    if (stamp === String(MAINNET_CHAIN_ID)) throw new NetworkMismatch("this database belongs to Base mainnet (chain 8453); the API is configured for testnet");
+    return false;
+  }
+  if (stamp === String(MAINNET_CHAIN_ID)) return false;
+  if (stamp !== undefined) throw new NetworkMismatch(`this database is stamped for chain ${stamp}; mainnet needs a fresh D1 database`);
+  const present = ["balances", "reward_entries", "epochs", "work_jobs", "nodes", "deployments"].filter((t) => has.has(t));
+  if (present.length) {
+    const used = await db.prepare(`SELECT ${present.map((t) => `EXISTS (SELECT 1 FROM ${t})`).join(" OR ")} AS used`).first<{ used: number }>();
+    if (used?.used) {
+      throw new NetworkMismatch("mainnet needs a fresh D1 database: this one holds testnet data (balances, rewards, epochs, jobs, nodes or deployments)");
+    }
+  }
+  return true;
+}
+
+async function stampMainnet(db: D1Database): Promise<void> {
+  await db.prepare("INSERT INTO schema_meta (key, value) VALUES ('chain_id', ?) ON CONFLICT(key) DO NOTHING").bind(String(MAINNET_CHAIN_ID)).run();
+  log.api.info("[schema] fresh database stamped for Base mainnet (chain 8453)");
 }
 
 /**
@@ -376,6 +449,23 @@ export async function migrateEpochs(db = getD1()): Promise<void> {
   log.api.warn(
     `[schema] EPOCH_SECONDS ${meta?.value ?? "unset"} → ${epochSeconds}: re-bucketed ${r.meta?.changes ?? 0} verifier entries, voided ${voided.meta?.changes ?? 0} unsettled settlement entries`,
   );
+}
+
+/**
+ * ensureSchema for request and cron entry points. "mismatch": the database belongs to the other network. "unverified":
+ * a mainnet API whose ensureSchema failed before guardNetwork ever passed in this isolate (it cannot tell which
+ * network the database is), so it fails closed. Either way the caller serves nothing and runs no job. Any other
+ * failure is treated as transient, as before: logged by ensureSchema, retried on the next call, and the caller goes on
+ * (testnet behaves exactly as it always has).
+ */
+export async function schemaGate(): Promise<"ok" | "mismatch" | "unverified"> {
+  try {
+    await ensureSchema();
+    return "ok";
+  } catch (err) {
+    if (err instanceof NetworkMismatch) return "mismatch";
+    return isMainnet() && !networkVerified ? "unverified" : "ok";
+  }
 }
 
 /** Create/upgrade the v1 tables once per isolate. Retries on the next call if it failed. */

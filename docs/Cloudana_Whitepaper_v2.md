@@ -99,7 +99,7 @@ From the user's side this is invisible: they select the model and scale they nee
 
 v1.0 specified a fixed 1B supply with Bitcoin-style emission halving to **zero**. For a useful-work network this is self-defeating: the work must keep happening, so the incentive to keep providers online must never reach zero.
 
-v2.0 replaced that with an 8%-per-year drip of "mining rewards" decaying to a 1.5% tail, paid from an emission controller, and a genesis table whose allocations summed to 60%. The drip was never built. What shipped — and what this section now documents — is different: **new CLD exists only because someone paid for real, verified computation.** The subsidy that bootstraps the network is small, capped and declining, and governance can set its floor to zero.
+v2.0 replaced that with an 8%-per-year drip of "mining rewards" decaying to a 1.5% tail, paid from an emission controller, and a genesis table whose allocations summed to 60%. The drip was never built. What shipped — and what this section now documents — is different: **new CLD exists only because someone paid for real, verified computation.** The subsidy that bootstraps the network is small, capped and declining, with a floor of 1% of genesis a year.
 
 ### 6.2 The model: burn the fee, mint for the verified job
 
@@ -115,14 +115,13 @@ Burn-then-mint rather than a plain transfer gives the contract one invariant to 
 
 **Price.** Prices are in US dollars. You pay in CLD at the rate on your quote. The rate enters in one place only: how many CLD a quote asks for. Testnet uses a fixed reference rate of $0.10 per CLD; after listing, the rate is a one-hour average of the public CLD/USDC pool. A quote, rate included, is locked for five minutes. Compute jobs are priced in **nano-dollars per tera-multiply-add** (about $2.02 per H100-hour of matrix work) plus a $0.0001 base fee; that price is set by a utilization controller — it moves at most ±2% per hour toward a 70% utilization target and holds when the network is idle. Hourly services have fixed dollar prices: static site $0.0014/h (≈ $1/month), vCPU $0.007/h, RAM $0.002/GB-h, container disk $0.00005/GB-h, workstation volumes $0.0001/GB-h, and GPUs by tier — standard (under 40 GB) $0.30/h, large (40–80 GB, A100-class) $1.20/h, H100-class $2.00/h. Interruptible runs are half price. Settlement is in CLD: the ledger, the split and the settlement contract see only CLD, and there is no oracle in settlement. Testnet prices are shown in dollars for reference; test CLD has no value. Users may add a ceiling, providers a floor; both are optional. The mainnet launch compute price is taken from the testnet median.
 
-**Subsidy (lane B).** While the network bootstraps, a provider chosen by the random draw for proven work (matrix jobs) also receives `S = ρ·F` with ρ ≤ 0.04. ρ is capped so that 0.86 + ρ < 1: paying yourself always returns less than you paid, even if you own every node. Lane B is withheld when fewer than N_MIN independent clusters are online, and withheld from any single operator whose share of the epoch's eligible work exceeds S_CAP (testnet N_MIN 3 / S_CAP 0.5; mainnet 5 / 0.34). If an epoch's lane-B entries add up to more than its budget, every entry is scaled by the same factor when the epoch closes (pro rata); the provider's 86% is paid in full. Hosting and other unproven services earn no subsidy. The budget is set in CLD, as a share of supply, not in dollars. The total lane B minted in a year is capped by the **subsidy allowance**:
+**Subsidy (lane B).** While the network bootstraps, a provider chosen by the random draw for proven work (matrix jobs) also receives `S = ρ·F` with ρ ≤ 0.04. ρ is capped so that 0.86 + ρ < 1: paying yourself always returns less than you paid, even if you own every node. Lane B is withheld when fewer than N_MIN independent clusters are online, and withheld from any single operator whose share of the epoch's eligible work exceeds S_CAP (testnet N_MIN 3 / S_CAP 0.5; mainnet 5 / 0.34). If an epoch's lane-B entries add up to more than its budget, every entry is scaled by the same factor when the epoch closes (pro rata); the provider's 86% is paid in full. Hosting and other unproven services earn no subsidy. The budget is set in CLD, as a share of genesis supply, not in dollars. The total lane B minted in a year is capped by the **subsidy allowance**:
 
 | Period | Annual allowance (illustrative on a 100M genesis) |
 |---|---|
 | Years 1–4 | min(chain allowance, 4% of genesis) ≤ 4.0M CLD/yr |
 | Years 5–8 | ≤ 2.0M CLD/yr (halved) |
-| Years 9–12 | ≤ 1.0M CLD/yr (halved) |
-| Thereafter | floor of 1% of live supply per year; governance may set it to 0 |
+| Years 9 onwards | ≤ 1.0M CLD/yr (halved; the floor, 1% of genesis) |
 
 Unused allowance is never minted. Lane B vests before it can be claimed (1 hour on testnet, 7 days at mainnet); a guardian can void it before vesting.
 

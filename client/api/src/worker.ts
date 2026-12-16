@@ -30,16 +30,21 @@ type Bindings = {
   [key: string]: unknown;
 };
 
-/** Bridge Worker bindings into the process-style config the services expect. */
-const bindBindings: MiddlewareHandler<AppEnv<Bindings>> = async (c, next) => {
+/** Copy the Worker's string bindings into process.env (getEnv reads it), re-parsing when one changed. */
+function bridgeEnv(env: Record<string, unknown>): void {
   let changed = false;
-  for (const [key, value] of Object.entries(c.env)) {
+  for (const [key, value] of Object.entries(env)) {
     if (typeof value === "string" && process.env[key] !== value) {
       process.env[key] = value;
       changed = true;
     }
   }
   if (changed) resetEnv();
+}
+
+/** Bridge Worker bindings into the process-style config the services expect. */
+const bindBindings: MiddlewareHandler<AppEnv<Bindings>> = async (c, next) => {
+  bridgeEnv(c.env);
   initStorage(c.env.DB, c.env.CLOUDANA_KV);
   setRelay(c.env.RELAY ? relayFromBinding(c.env.RELAY) : null);
   setArtifactStore(c.env.ARTIFACTS ? r2Artifacts(c.env.ARTIFACTS) : null);
@@ -71,9 +76,16 @@ const app = buildApp<Bindings>({
  * itself; one failing job never blocks the others.
  */
 async function scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext): Promise<void> {
+  // The same config the requests see (CHAIN_ID decides which database is acceptable), before the schema check.
+  bridgeEnv(env);
   initStorage(env.DB, env.CLOUDANA_KV);
-  // New columns land on the first request after a deploy; a cron tick before it must not hit "no such column".
-  await (await import("./lib/schema.js")).ensureSchema().catch(() => undefined);
+  // New columns land on the first request after a deploy; a cron tick before it must not hit "no such column". A
+  // database of the other network runs no job at all (no duties, deposits or price steps against it).
+  const gate = await (await import("./lib/schema.js")).schemaGate();
+  if (gate !== "ok") {
+    console.error(`[cron] skipped: this Worker's database ${gate === "mismatch" ? "belongs to another network (CHAIN_ID vs schema_meta.chain_id)" : "is not verified yet (mainnet)"}`);
+    return;
+  }
   setRelay(env.RELAY ? relayFromBinding(env.RELAY) : null);
   setArtifactStore(env.ARTIFACTS ? r2Artifacts(env.ARTIFACTS) : null);
   const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { moveJobArtifacts, sweepChallenges }, { runStorageCron }, { deliverWebhooks }] = await Promise.all([

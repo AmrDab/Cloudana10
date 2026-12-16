@@ -62,6 +62,12 @@ async function cronTick(): Promise<void> {
   if (cronRunning) return;
   cronRunning = true;
   try {
+    // A database of the other network (CHAIN_ID vs schema_meta.chain_id) runs no job.
+    const gate = await (await import("./lib/schema.js")).schemaGate();
+    if (gate !== "ok") {
+      console.error(`[cron] skipped: database ${gate === "mismatch" ? "belongs to another network" : "not verified yet (mainnet)"}`);
+      return;
+    }
     const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { sweepChallenges }, { deliverWebhooks }] = await Promise.all([
       import("./services/deployment-duties.service.js"),
       import("./services/pricing.service.js"),

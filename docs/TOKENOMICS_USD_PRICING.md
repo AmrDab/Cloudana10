@@ -12,7 +12,7 @@ the settlement contract exactly as they are — CLD-native, no oracle in settlem
 the number of CLD a quote asks for. Confidence ≈80 % for mainnet; the residual risk is a thin launch pool, handled by
 a constant rate until the pool is deep.
 
-**On testnet, do the same with a constant rate.** `CLD_USD_RATE` already exists; make the µCLD price tables USD tables
+**On testnet, do the same with a constant rate.** `CLD_USD_RATE` already exists (since replaced by `USD_PER_CLD`, US dollars per CLD, default 0.1); make the µCLD price tables USD tables
 multiplied by it. Nothing changes economically (there is no market price), but the quote path, the rate lock and the
 console copy get built and tested before an oracle is read.
 
@@ -38,7 +38,7 @@ Per $1 of fees, with every minted CLD sold:
 | User buys CLD | +$1.00 | +$1.00 |
 | Provider minted (lane A) | −$0.95 | −$0.95 |
 | Treasury minted | −$0.03 | −$0.03 |
-| Subsidy (ρ 0.04 × ~85 % proven) | −$0.034 | fixed CLD/yr (≤ 4 % of genesis, later 1 % of supply) |
+| Subsidy (ρ 0.04 × ~85 % proven) | −$0.034 | fixed CLD/yr (≤ 4 % of genesis, later 1 % of genesis) |
 | **Net demand for CLD** | **−$0.014** | **+$0.02 − subsidy** |
 
 Only 2 % of a fee is destroyed, and lane B can add 4 % back: while the budget is not binding (base case: through
@@ -105,7 +105,7 @@ TMAC; the controller steps it exactly as `stepPrice` does today, EMA bounds incl
 floors in $/kWh. A quote carries `{usdPrice, rateUsdPerCld, cldAmount, expiresAt}`; the CLD amount is escrowed and
 split by the ledger. Hourly bills convert at each hour's rate; the console shows "$2.50/h ≈ 25 CLD/h at today's rate".
 
-**Rate before listing:** a governance constant. Today `CLD_USD_RATE=100` means $0.01/CLD while the 14,000 nCLD/TMAC
+**Rate before listing:** a governance constant. On 2026-10-12 `CLD_USD_RATE=100` meant $0.01/CLD while the 14,000 nCLD/TMAC
 launch price assumes $0.10: an H100-hour is 20.16 CLD — $0.20 at the constant, $2 in the DECISIONS table — and the
 datacenter GPU-hour env price (6,000 µCLD) is 3,360× below the matmul price of the same GPU-hour. One USD reference
 fixes both. At mainnet keep the constant at the listing price, stepped ≤ ±10 %/day by the Safe, until the CLD/USDC

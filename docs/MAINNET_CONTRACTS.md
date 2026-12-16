@@ -162,6 +162,71 @@ Nothing here runs in CI and nobody else deploys. Do these in order:
    the timelock since deployment: the only holders should be the ones listed in the roles table above.
 8. Commit `shared/addresses.base.json`. The keeper and API switch to mainnet in M3.
 
+## The API in mainnet mode (M3)
+
+One codebase. `CHAIN_ID=8453` (or `CHAIN_NETWORK=base`; when both are set they must agree, or the API refuses to start)
+switches the API to mainnet; anything else is testnet and behaves exactly as before.
+
+| Setting | Testnet (as configured) | Mainnet (forced, whatever the env says) |
+|---|---|---|
+| `TESTNET_CREDITS`, `DEV_MODE`, `STRIPE_ENABLED` | as set | off: `POST /v1/dev/credits` is 404, no card top-ups; the only way to get credits is an on-chain deposit |
+| `EPOCH_SECONDS` / `VEST_B_SECONDS` | 3600 / 3600 | 86400 / 604800 (the contract's immutables) |
+| `CLUSTER_N_MIN` / `CLUSTER_S_CAP` | 3 / 0.5 | 5 / 0.34 |
+| Heartbeat | agents beat every 15 s; online for `NODE_ACTIVE_SECONDS` 45 | the heartbeat answer carries `heartbeatSeconds: 30`; `NODE_ACTIVE_SECONDS` and `RELAY_FRESH_SECONDS` 90; best-fit grace 60 s |
+| Lane-B budget per epoch | min(`EPOCH_SUBSIDY_BUDGET_UCLD`, chain allowance) | the chain's `allowance(epoch)`; if it cannot be read, the same schedule computed from `GENESIS_TIMESTAMP`; with neither the close fails and is retried (never a guessed budget) |
+| Epoch payload | 4-field leaf | 5-field leaf; `totalRefundUcld` and each leaf's `refundUcld` (decimal strings) |
+
+Every admin epochs payload (close and list) carries `chainId` (84532 or 8453), so the keeper refuses an API on the
+other network. Once an epoch is posted, its leaves and totals as `GET /v1/admin/epochs` returns them never change: a
+claw of a posted entry is refused (409), and late entries and refunds move to the open epoch. Only a veto reopens it;
+it then leaves the posted list and is closed again under the same id. The watcher rebuilds the root from those leaves
+during the veto window.
+
+**Fresh database.** Testnet balances are not carried over: mainnet runs on a new D1 database (and its own KV namespace).
+On its first request a mainnet API stamps an empty database `schema_meta.chain_id = 8453`; it refuses a database that
+already holds balances, rewards, epochs, jobs, nodes or deployments, before any migration touches it. A testnet API
+refuses a mainnet-stamped database. On such a mismatch every `/v1` and `/oauth` request gets 503 `not_configured` and
+the cron runs no job at all (no duties, deposit watcher, price step or epoch work), until the binding is fixed. The
+check reads the database before any table is created or altered. A mainnet API that cannot run the check at all (D1
+unreachable) also serves nothing until the check has passed once in that isolate; testnet keeps serving through a
+transient schema error, as before. So
+testnet credits can never be spent, refunded or posted on mainnet, and the epoch-length migration (`migrateEpochs`, which voids unsettled entries
+when `EPOCH_SECONDS` changes) only ever stamps 86400 on the empty mainnet database; testnet's pending entries stay
+untouched in the testnet database. The deposit watcher keeps its block cursor under its own KV key on mainnet, and on
+mainnet it does not start at all (an `ALERT` error line on every tick) until `DEPOSIT_WATCHER_START_BLOCK` is set to
+the settlement's deploy block, so no deposit is ever skipped by starting at the chain head.
+
+**Refunds (M0.4).** `GET /v1/payments/refunds` shows what a user can ask back; `POST /v1/payments/refunds
+{ amountUcld }` (wallet session only, no API keys; at least 10000 µCLD = 0.01 CLD) asks for it. Withdrawable =
+min(spendable credits, deposits credited to the user − refunds requested, posted or settled; cancelled ones excluded). Spendable credits already exclude what was spent and
+what is held for running work. The amount leaves the credits at once and is booked into the epoch open a minute from
+now (never one about to close). A user's requests in one epoch add up into one row, so an epoch holds at most one
+refund per depositor and its close is bounded. The close reads the epoch's requested rows without changing them; its
+batch writes the epoch and posts those rows only while they are still exactly the ones read (same ids and amounts), so a
+cancel or a late request in between makes that close write nothing and the next pass reads again. A parked close
+(vetoed, root unchanged) leaves them requested, so the operator can cancel one. When that
+epoch closes it goes into the user's leaf as `refund` (a refund-only leaf if they earned nothing) and into
+`totalRefund`. A veto puts it back to requested for the re-close; settling marks it settled. The leaf always names
+the credited user (the `user` of `depositFor`). The API does not read `escrowOf`: it checks refunds against the
+`Deposited` logs its watcher credited, which never exceed `escrowOf`, so `refundedTo <= escrowOf` holds on-chain.
+
+**Cancelling a refund (operator).** If the guardian vetoes an epoch because of a refund, a re-close with the same
+refund would rebuild the same root and park again. After the veto (which makes the epoch's refunds requested again),
+`POST /v1/admin/refunds/{id}/cancel` with `x-internal-key` cancels one: in one transaction it becomes `cancelled`, its
+amount goes back to the user's spendable credits and a credit line lands in their history; the next close builds the
+epoch without it. A posted or settled refund gets 409 (veto first), a repeat is a no-op, testnet gets 404. Refund ids
+are in the user's `GET /v1/payments/refunds` and in the `escrow_refunds` table.
+
+**Pause (M0.3).** The API reads `paused()` (cached 30 s). While paused, or when it cannot tell, refund requests get 503
+`contract_paused`. Deposits need no API check: the contract itself refuses them, and the watcher still credits deposits
+that landed before the pause. Epochs keep closing; the keeper posts them after the unpause.
+
+Mainnet env: `CHAIN_ID=8453`, `CHAIN_NETWORK=base`, `CHAIN_RPC_URL` (Base mainnet), `SETTLEMENT_ADDRESS`,
+`DEPOSIT_WATCHER_START_BLOCK` (required: the watcher does not start without it), `GENESIS_TIMESTAMP` (fallback for the
+budget: the epoch's share, capped at what the schedule year has left after the lane B already closed in it), a fresh
+D1 `DB` and KV `CLOUDANA_KV`. An epoch with no lane-B entries (refunds or hosting only) closes without the budget, so
+an RPC outage only holds back epochs that mint lane B.
+
 ## Keeper and guardian watcher (M3)
 
 The keeper (`keeper/`, Cloudflare Worker) runs this contract when `CHAIN_ID=8453` and keeps running `CloudanaSettlementV2`
