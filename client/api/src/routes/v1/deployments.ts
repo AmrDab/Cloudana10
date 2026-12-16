@@ -674,7 +674,7 @@ deploymentsRouter.openapi(startRoute, async (c) => {
   }
   if (body.node && !body.sealedEnv) return fail(c, "validation_failed", "node: send it with sealedEnv (the node the payload was sealed to)");
   const secrets = body.sealedEnv ? { sealedEnv: body.sealedEnv, node: body.node } : undefined;
-  const keyRefused = await keyStartRefusal(c.get("jwtPayload").keyId, c.req.valid("param").id);
+  const keyRefused = await keyStartRefusal(c.get("jwtPayload").keyId, c.get("jwtPayload").sub, c.req.valid("param").id);
   if (keyRefused) return fail(c, "forbidden", keyRefused);
   const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id, secrets);
   return r.ok ? ok(c, { deploymentStatus: "assigned" as const }) : fail(c, r.code, r.message);

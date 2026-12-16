@@ -173,6 +173,15 @@ describe("a key's own monthly cap", () => {
     expect((await authed(capped.token, "POST", `/v1/deployments/${await stopped(capped.id)}/start`, {})).status).toBe(200);
     expect((await authed(uncapped.token, "POST", `/v1/deployments/${byWallet}/start`, {})).status).toBe(200);
     expect((await authed(o.jwt, "POST", `/v1/deployments/${byOther}/start`, {})).status).toBe(200);
+    // Another owner's deployment answers like a missing one, not 403: no existence oracle across accounts.
+    const stranger = await owner();
+    const theirs = crypto.randomUUID();
+    await getD1()
+      .prepare("INSERT INTO deployments (id, owner, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at) VALUES (?, ?, 'x', 'container', '{}', 50, 'stopped', 0, ?)")
+      .bind(theirs, stranger.addr, Date.now())
+      .run();
+    expect((await authed(capped.token, "POST", `/v1/deployments/${theirs}/start`, {})).status).toBe(404);
+    expect((await authed(capped.token, "POST", `/v1/deployments/${crypto.randomUUID()}/start`, {})).status).toBe(404);
   });
 
   it("POST /v1/quote reports the calling key's cap (null for the wallet) and queues no alert", async () => {
