@@ -8,6 +8,10 @@ workers_dev = true
 [observability]
 enabled = true
 
+# Compiles shared/addresses.base.json (or null) into src/generated/addresses.base.ts before every deploy / dev build.
+[build]
+command = "node scripts/sync-addresses.mjs"
+
 [triggers]
 crons = ["*/5 * * * *"]
 
@@ -21,3 +25,27 @@ CHAIN_ID = "84532"
 CLAIM_CHUNK = "250"
 
 # Secrets (wrangler secret put ...): POSTER_PRIVATE_KEY, INTERNAL_API_KEY
+
+# ---- Base mainnet (M3/M5): `npx wrangler deploy --env mainnet` ----
+# Its own Worker (cloudana-keeper-mainnet), so testnet and mainnet keep separate secrets and a plain `wrangler deploy`
+# can never run testnet code with the mainnet poster key. Two keepers on one API are refused by the payload chainId
+# check; at switch-over the testnet keeper's cron is disabled anyway (keeper/README.md "Base mainnet").
+# The settlement address and the expected poster/vetoer come from shared/addresses.base.json (committed after the
+# mainnet deploy); the keeper refuses to start without it or with keys that do not hold those roles.
+# Secrets (wrangler secret put ... --env mainnet): POSTER_PRIVATE_KEY, VETOER_PRIVATE_KEY, INTERNAL_API_KEY.
+[env.mainnet]
+name = "cloudana-keeper-mainnet"
+
+[env.mainnet.triggers]
+crons = ["*/5 * * * *"]
+
+[env.mainnet.vars]
+API_URL = "https://api.cloudana.io"
+CHAIN_ID = "8453"
+RPC_URL_8453 = "https://mainnet.base.org"
+# mainnet leaves carry a refund leg: 100 leaves ~13M gas (see DEFAULT_CLAIM_CHUNK_MAINNET in src/run.ts)
+CLAIM_CHUNK = "100"
+# KEEPER_ALERT low-balance below this (poster and vetoer)
+POSTER_MIN_BALANCE_ETH = "0.005"
+# passes an in-window posted epoch may stay unverifiable (API down, ...) before the watcher vetoes it
+WATCH_UNVERIFIED_PASSES = "3"

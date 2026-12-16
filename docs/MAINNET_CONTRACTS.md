@@ -162,6 +162,26 @@ Nothing here runs in CI and nobody else deploys. Do these in order:
    the timelock since deployment: the only holders should be the ones listed in the roles table above.
 8. Commit `shared/addresses.base.json`. The keeper and API switch to mainnet in M3.
 
+## Keeper and guardian watcher (M3)
+
+The keeper (`keeper/`, Cloudflare Worker) runs this contract when `CHAIN_ID=8453` and keeps running `CloudanaSettlementV2`
+on every other chain. On mainnet it builds the 5-field leaf above, posts `totalRefund`, skips posting while the
+contract is paused, claims refunds right after finalize and settles an epoch only when lane A, lane B (claimed or
+void) and the refund are done for every leaf. When a `claimFor` batch reverts it simulates each entry alone, skips and
+reports the ones that revert, and claims the rest, so one bad leaf never holds up an epoch.
+
+The H3 watcher runs in the same Worker and cron, first in each pass and independently of the API. For every epoch
+Posted on-chain and inside the veto window it checks the root, the five totals, the leaf sums and each account's
+refunds against `escrowOf` (the checks listed under "Escrow and refunds"), and on any mismatch calls `veto(epoch)` from
+the vetoer key (`VETOER_ROLE`) and tells the API. An epoch it cannot check (API down) is vetoed after 3 passes or when a
+quarter of the window is left (fail closed). It also checks the roles and raises alerts: a late keeper, a low poster or
+vetoer ETH balance, the poster key used from elsewhere, a lost role. The keeper itself does not post an epoch that
+would break the refund bound, and refuses API payloads whose `chainId` is not 8453.
+
+New secret (names only): `VETOER_PRIVATE_KEY`, next to `POSTER_PRIVATE_KEY` and `INTERNAL_API_KEY`. The keeper reads
+the settlement, poster and vetoer addresses from `shared/addresses.base.json` and will not start on mainnet without
+it. Alert names, limits and the switch-over commands: `keeper/README.md`, "Base mainnet".
+
 ## Tests
 
 `contract/test/mainnet/`: settlement unit tests (schedule at years 0, 3, 4, 7, 8, 20; refunds; pause; roles), the

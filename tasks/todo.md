@@ -41,7 +41,7 @@ Contracts in `contract/contracts/mainnet/`, deploy script `contract/scripts/main
 - [ ] API mainnet config: TESTNET_CREDITS off, `/v1/dev/credits` and faucet routes gone, testnet balances not carried over ("founding provider" status only)
 - [ ] Epochs 86400 and lane-B vest 604800 in the API, with a migration for pending `reward_entries`
 - [ ] Cluster gate N_MIN 5 / S_CAP 0.34; heartbeat 30 s; subsidy budget from the on-chain allowance only
-- [ ] H3 guardian watcher (keeper): checks each posted root against the API's leaves and vetoes on a mismatch; alerts on a late keeper, a low poster balance and a poster key used from anywhere else
+- [x] H3 guardian watcher (keeper): checks each posted root against the API's leaves and vetoes on a mismatch; alerts on a late keeper, a low poster balance and a poster key used from anywhere else
 - [ ] Pay in the user's wallet: swap USDC→CLD (1% max slippage, refuse at >10% deviation) then `deposit()`; Coinbase Onramp for cards
 - [ ] Price: launch at a fixed rate, then a 1 h pool TWAP behind a flag once the pool is deep enough; nCLD ledger unit
 - [ ] Free tier with caps (or none at launch: owner decision)
