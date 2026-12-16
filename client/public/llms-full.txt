@@ -529,7 +529,7 @@ No OAuth yet, no SSE streaming, no sessions. Setup for Cursor and Claude Desktop
 Official clients in the repository, not published to npm or PyPI yet:
 
 - TypeScript: `sdk/typescript` (package `@cloudana/sdk`). Zero dependencies, global `fetch`: Node 20+, Bun, Deno, Workers, browsers. Build with `cd sdk/typescript && npm install && npm run build`.
-- Python: `sdk/python` (package `cloudana`). Python 3.9+, standard library only. Install with `pip install ./sdk/python`.
+- Python: `sdk/python` (package `cloudana`). Python 3.10+, standard library only. Install with `pip install ./sdk/python`.
 
 Both read the key from `CLOUDANA_API_KEY`, send an `Idempotency-Key` on every create and start (and return it, so you can retry), loop the server-side wait, retry 429/503 after `Retry-After`, raise one error type with `status`, `code` and `message`, and verify spend webhook signatures.
 

@@ -36,7 +36,7 @@ Official API clients, not published to npm or PyPI yet:
 
 - TypeScript: [`sdk/typescript`](sdk/typescript) (`@cloudana/sdk`), zero dependencies, global `fetch` (Node, Bun,
   Deno, Workers, browsers).
-- Python: [`sdk/python`](sdk/python) (`cloudana`), Python ≥ 3.9, standard library only.
+- Python: [`sdk/python`](sdk/python) (`cloudana`), Python ≥ 3.10, standard library only.
 
 Both cover account, quote, deployments (create with an automatic Idempotency-Key, wait, logs, stop, start, labels,
 endpoint keys) and jobs, retry 429/503 after `Retry-After`, and verify spend webhook signatures.
@@ -100,7 +100,7 @@ cd contract && npx hardhat test
 npm run check && npm run test:client && npm run build # console
 cd cli && npm run type-check && npm test              # command line
 cd sdk/typescript && npm run type-check && npm test   # TypeScript SDK
-cd sdk/python && python -m unittest discover -s tests # Python SDK (CI: 3.9 and 3.12, plus mypy --strict)
+cd sdk/python && python -m unittest discover -s tests # Python SDK (CI: 3.10 and 3.13, plus mypy --strict)
 ```
 
 CI runs all of these (`.github/workflows/ci.yml`, `build-node-agent.yml`).

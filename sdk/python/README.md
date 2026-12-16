@@ -5,7 +5,7 @@ endpoints and machines on the Cloudana network, wait for them, read their logs, 
 Cloudana is infrastructure: it runs your workloads and never runs, picks or brands an AI model. To serve a model,
 deploy your own image.
 
-- Python ≥ 3.9, standard library only (`urllib`, `json`, `hmac`, `hashlib`): no runtime dependencies.
+- Python ≥ 3.10, standard library only (`urllib`, `json`, `hmac`, `hashlib`): no runtime dependencies.
 - Synchronous, typed (`py.typed`, TypedDicts in `cloudana.types`).
 - Not published to PyPI yet: install it from this folder (`pip install ./sdk/python`).
 
@@ -92,7 +92,8 @@ r = cld.deployments.create(body, idempotency_key="web-v1")
 
 Failures raise `CloudanaError` with `status`, `code` (the API's: `validation_failed`, `unauthorized`, `forbidden`,
 `not_found`, `conflict`, `unprocessable`, `rate_limited`, ...), `message`, `details`, `retry_after` (seconds) and
-`request_id`. With no answer, `status` is 0 and `code` is `network_error` or `timeout`.
+`request_id`. With no answer, `status` is 0 and `code` is `network_error` or `timeout`. Redirects are never
+followed (a followed redirect could carry the key to another host): a 3xx raises code `unexpected_redirect`.
 
 The client retries (up to `max_retries`, default 2):
 

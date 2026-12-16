@@ -4,15 +4,18 @@ import json
 import os
 import re
 import socket
+import threading
 import unittest
 import urllib.error
 import uuid
-from typing import List
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Dict, List
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 from _fakes import Call, FakeUrlopen, Reply, failure, success
 
+import cloudana._client
 from cloudana import Cloudana, CloudanaError
 
 DEP_ID = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
@@ -30,11 +33,11 @@ def dep(status: str) -> dict:
 
 
 class Base(unittest.TestCase):
-    """Patches urlopen with a FakeUrlopen and time.sleep with a recorder."""
+    """Patches the client's opener with a FakeUrlopen and time.sleep with a recorder."""
 
     def fake(self, *replies) -> FakeUrlopen:
         f = FakeUrlopen(*replies)
-        p = mock.patch("urllib.request.urlopen", f)
+        p = mock.patch.object(cloudana._client._OPENER, "open", f)
         p.start()
         self.addCleanup(p.stop)
         return f
@@ -303,6 +306,60 @@ class ErrorMapping(Base):
         with self.assertRaises(CloudanaError) as cm:
             Cloudana(api_key(), max_retries=0).account.get()
         self.assertEqual((cm.exception.status, cm.exception.code), (0, "timeout"))
+
+
+class Redirects(Base):
+    def test_3xx_without_location_handling_is_refused(self) -> None:
+        f = self.fake(Reply(304, b""), Reply(300, b"", {"Location": "https://elsewhere.example/"}))
+        c = Cloudana(api_key())
+        for want in (304, 300):
+            with self.assertRaises(CloudanaError) as cm:
+                c.account.get()
+            self.assertEqual((cm.exception.status, cm.exception.code), (want, "unexpected_redirect"))
+        self.assertEqual(len(f.calls), 2)  # never retried
+
+    def test_302_to_another_host_is_not_followed_and_gets_no_key(self) -> None:
+        """Real sockets and the real opener: the API host answers 302 to a second host, which must see nothing."""
+        seen: Dict[str, List[Dict[str, str]]] = {"api": [], "other": []}
+
+        def server(name: str, location: str = "") -> HTTPServer:
+            class Handler(BaseHTTPRequestHandler):
+                def _answer(self) -> None:
+                    seen[name].append({k.lower(): v for k, v in self.headers.items()})
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))  # read the body before answering
+                    if location:
+                        self.send_response(302)
+                        self.send_header("Location", location)
+                    else:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+
+                do_GET = do_POST = _answer
+
+                def log_message(self, *args: object) -> None:
+                    pass
+
+            srv = HTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            return srv
+
+        other = server("other")
+        api = server("api", location=f"http://localhost:{other.server_address[1]}/v1/account")
+        key = api_key()
+        c = Cloudana(key, base_url=f"http://127.0.0.1:{api.server_address[1]}")
+        for call in (lambda: c.account.get(), lambda: c.deployments.create(BODY)):
+            with self.assertRaises(CloudanaError) as cm:
+                call()
+            self.assertEqual((cm.exception.status, cm.exception.code), (302, "unexpected_redirect"))
+        self.assertIsNotNone(cm.exception.idempotency_key)
+        self.assertEqual(len(seen["api"]), 2)
+        self.assertEqual(seen["api"][0]["authorization"], f"Bearer {key}")
+        self.assertEqual(seen["other"], [])
 
 
 class Wait(Base):

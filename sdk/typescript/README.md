@@ -6,7 +6,7 @@ Cloudana is infrastructure: it runs your workloads and never runs, picks or bran
 deploy your own image.
 
 - Zero runtime dependencies. Uses the global `fetch` and Web Crypto: Node ≥ 20, Bun, Deno, Cloudflare Workers and
-  browsers. (Node 18 has `fetch` but needs `--experimental-global-webcrypto`.)
+  browsers.
 - ESM with type definitions.
 - Not published to npm yet: build it from this folder (`npm install && npm run build`).
 
@@ -93,7 +93,8 @@ e.g. `failed`), or `timeoutSec` passes (default 300; `outcome: "timeout"`, not a
 
 Failures throw `CloudanaError` with `status`, `code` (the API's: `validation_failed`, `unauthorized`, `forbidden`,
 `not_found`, `conflict`, `unprocessable`, `rate_limited`, …), `message`, `details`, `retryAfter` (seconds) and
-`requestId`. With no answer, `status` is 0 and `code` is `network_error`, `timeout` or `aborted`.
+`requestId`. With no answer, `status` is 0 and `code` is `network_error`, `timeout` or `aborted`. Redirects are
+never followed (a followed redirect could carry the key to another host): a 3xx throws code `unexpected_redirect`.
 
 The client retries (up to `maxRetries`, default 2):
 

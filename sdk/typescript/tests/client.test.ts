@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cloudana, CloudanaError } from "../src/index.js";
 
 interface Call {
   url: string;
   method: string;
+  redirect: RequestRedirect | undefined;
   headers: Record<string, string>;
   body: string | undefined;
 }
@@ -18,6 +21,7 @@ function mockFetch(...replies: Reply[]) {
     const call: Call = {
       url: String(url),
       method: init?.method ?? "GET",
+      redirect: init?.redirect,
       headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])),
       body: init?.body as string | undefined,
     };
@@ -337,6 +341,55 @@ describe("error mapping", () => {
     ctl.abort();
     await expect(new Cloudana({ apiKey: apiKey(), fetch: m.fetch }).account.get({ signal: ctl.signal })).rejects.toMatchObject({ code: "aborted" });
     expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe("redirects", () => {
+  it("asks fetch not to follow redirects and refuses a 3xx without retrying", async () => {
+    const m = mockFetch(new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/v1/account" } }));
+    const err = await new Cloudana({ apiKey: apiKey(), fetch: m.fetch }).deployments.create(body).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CloudanaError);
+    expect(err).toMatchObject({ status: 302, code: "unexpected_redirect" });
+    expect((err as CloudanaError).idempotencyKey).toBe(m.calls[0]!.headers["idempotency-key"]);
+    expect(m.calls).toHaveLength(1);
+    expect(m.calls[0]!.redirect).toBe("manual");
+  });
+
+  it("refuses a browser's opaque redirect (status 0)", async () => {
+    const opaque = { type: "opaqueredirect", status: 0, ok: false, headers: new Headers(), text: async () => "" } as unknown as Response;
+    const m = mockFetch(opaque);
+    await expect(new Cloudana({ apiKey: apiKey(), fetch: m.fetch }).account.get()).rejects.toMatchObject({ status: 0, code: "unexpected_redirect" });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("with the real fetch, a 302 to another host is not followed and that host never sees the key", async () => {
+    const seen: Record<"api" | "other", IncomingHttpHeaders[]> = { api: [], other: [] };
+    const listen = (name: "api" | "other", location?: () => string) =>
+      new Promise<Server>((resolve) => {
+        const srv = createServer((req, res) => {
+          seen[name].push(req.headers);
+          req.resume();
+          req.on("end", () => {
+            if (location) res.writeHead(302, { Location: location(), "Content-Length": "0" }).end();
+            else res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
+          });
+        });
+        srv.listen(0, "127.0.0.1", () => resolve(srv));
+      });
+    const port = (s: Server) => (s.address() as AddressInfo).port;
+    const other = await listen("other");
+    const api = await listen("api", () => `http://localhost:${port(other)}/v1/account`);
+    try {
+      const key = apiKey();
+      const c = new Cloudana({ apiKey: key, baseUrl: `http://127.0.0.1:${port(api)}` });
+      await expect(c.account.get()).rejects.toMatchObject({ status: 302, code: "unexpected_redirect" });
+      await expect(c.deployments.create(body)).rejects.toMatchObject({ status: 302, code: "unexpected_redirect" });
+      expect(seen.api).toHaveLength(2);
+      expect(seen.api[0]!.authorization).toBe(`Bearer ${key}`);
+      expect(seen.other).toEqual([]);
+    } finally {
+      await Promise.all([api, other].map((s) => new Promise((r) => s.close(r))));
+    }
   });
 });
 

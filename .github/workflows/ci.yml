@@ -77,14 +77,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.12"]
+        python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - name: Type-check (mypy --strict; config in pyproject.toml)
-        if: matrix.python == '3.12'
+        if: matrix.python == '3.13'
         run: pip install mypy && mypy
         working-directory: sdk/python
       - run: python -m unittest discover -s tests -v

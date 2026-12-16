@@ -15,7 +15,7 @@
     "./package.json": "./package.json"
   },
   "files": ["dist", "src", "README.md", "CHANGELOG.md", "LICENSE"],
-  "engines": { "node": ">=18" },
+  "engines": { "node": ">=20" },
   "repository": { "type": "git", "url": "git+https://github.com/AmrDab/Cloudana10.git", "directory": "sdk/typescript" },
   "homepage": "https://github.com/AmrDab/Cloudana10/tree/main/sdk/typescript#readme",
   "bugs": { "url": "https://github.com/AmrDab/Cloudana10/issues" },

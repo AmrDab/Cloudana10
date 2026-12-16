@@ -70,7 +70,7 @@ function envApiKey(): string | undefined {
 /** A random UUID v4 from getRandomValues (crypto.randomUUID needs a secure context in browsers). */
 export function newIdempotencyKey(): string {
   const c = globalThis.crypto;
-  if (!c?.getRandomValues) throw new Error("Web Crypto is not available: use Node ≥ 20 (or Node 18 with --experimental-global-webcrypto)");
+  if (!c?.getRandomValues) throw new Error("Web Crypto is not available: use Node ≥ 20");
   const b = c.getRandomValues(new Uint8Array(16));
   b[6] = (b[6]! & 0x0f) | 0x40;
   b[8] = (b[8]! & 0x3f) | 0x80;
@@ -176,6 +176,20 @@ export class Cloudana {
         throw tag(e);
       }
 
+      // The API never redirects, and a followed redirect could carry the key to another host: fetch runs with
+      // redirect "manual" and any 3xx (or a browser's opaque redirect, status 0) is refused here.
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        const location = res.headers.get("Location");
+        throw tag(
+          new CloudanaError({
+            status: res.status,
+            code: "unexpected_redirect",
+            message: `The API answered ${res.status || "a redirect"}${location ? ` (redirect to ${location})` : ""}; redirects are not followed`,
+            requestId: res.headers.get("X-Request-Id") ?? undefined,
+          }),
+        );
+      }
+
       const text = await res.text();
       let json: unknown;
       try {
@@ -223,7 +237,7 @@ export class Cloudana {
     signal?.addEventListener("abort", onAbort, { once: true });
     const f = this.#fetch ?? globalThis.fetch;
     try {
-      return await f(url, { ...init, signal: controller.signal });
+      return await f(url, { ...init, redirect: "manual", signal: controller.signal });
     } catch (err) {
       if (signal?.aborted) throw abortError(signal);
       if (timedOut) throw new CloudanaError({ status: 0, code: "timeout", message: `No answer within ${this.#timeoutMs} ms`, cause: err });

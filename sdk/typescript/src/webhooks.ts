@@ -1,7 +1,7 @@
 /**
  * Spend webhook signatures (docs/SPEND_CAPS.md "Webhooks"). Each delivery carries
  * `Cloudana-Signature: t=<unix seconds>,v1=<hex>`, where v1 = HMAC-SHA256(secret, "<t>.<raw body>").
- * Web Crypto only, so it runs on Node ≥ 20 (18 with --experimental-global-webcrypto), Bun, Deno, Workers and browsers.
+ * Web Crypto only, so it runs on Node ≥ 20, Bun, Deno, Workers and browsers.
  */
 
 export interface VerifyOptions {
@@ -15,7 +15,7 @@ const encoder = new TextEncoder();
 
 function subtle(): SubtleCrypto {
   const s = globalThis.crypto?.subtle;
-  if (!s) throw new Error("Web Crypto is not available: use Node ≥ 20 (or Node 18 with --experimental-global-webcrypto)");
+  if (!s) throw new Error("Web Crypto is not available: use Node ≥ 20");
   return s;
 }
 

@@ -6,7 +6,7 @@
 export class CloudanaError extends Error {
   /** HTTP status; 0 when no answer arrived. */
   readonly status: number;
-  /** The API's error code, or `network_error` / `timeout` / `invalid_response`. */
+  /** The API's error code, or `network_error` / `timeout` / `aborted` / `invalid_response` / `unexpected_redirect`. */
   readonly code: string;
   /** The API's `error.details`, when it sent any (validation issues, retryAfterSec, …). */
   readonly details?: unknown;

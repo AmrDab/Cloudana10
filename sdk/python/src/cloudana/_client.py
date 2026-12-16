@@ -45,6 +45,23 @@ QueryValue = Union[str, int, float, bool, None, Sequence[Union[str, int, float, 
 _REPEATABLE = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 
 
+def _redirect_error(status: int, location: Optional[str]) -> CloudanaError:
+    return CloudanaError(status, "unexpected_redirect", f"The API answered {status} (redirect to {location or 'nowhere'}); redirects are not followed")
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """The API never redirects. urllib's default handler follows a 3xx and keeps the Authorization header, even to
+    another host: refuse every redirect instead, before any second request is made."""
+
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Optional[urllib.request.Request]:
+        fp.close()
+        raise _redirect_error(code, newurl)
+
+
+# Replaces urllib's default HTTPRedirectHandler (build_opener drops a default handler when given a subclass of it).
+_OPENER = urllib.request.build_opener(_RefuseRedirects())
+
+
 def new_idempotency_key() -> str:
     """A random UUID, for an Idempotency-Key."""
     return str(uuid.uuid4())
@@ -166,10 +183,13 @@ class Cloudana:
         while True:
             req = urllib.request.Request(url, data=payload, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _OPENER.open(req, timeout=self.timeout) as resp:
                     status = resp.status
                     resp_headers = resp.headers
                     raw = resp.read()
+            except CloudanaError as e:  # a refused redirect
+                e.idempotency_key = idempotency_key
+                raise
             except urllib.error.HTTPError as e:
                 try:
                     status, resp_headers, raw = e.code, e.headers, e.read()
@@ -195,6 +215,11 @@ class Cloudana:
             except ValueError:
                 data = None
             request_id = resp_headers.get("X-Request-Id") if resp_headers is not None else None
+
+            if 300 <= status < 400:  # a 3xx the redirect handler does not cover (300, 304, ...): never followed either
+                err = _redirect_error(status, resp_headers.get("Location") if resp_headers is not None else None)
+                err.request_id, err.idempotency_key = request_id, idempotency_key
+                raise err
 
             if 200 <= status < 300:
                 if not isinstance(data, dict):
