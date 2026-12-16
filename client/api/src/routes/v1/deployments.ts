@@ -187,7 +187,7 @@ const createRouteDef = createRoute({
 
 deploymentsRouter.openapi(createRouteDef, async (c) => {
   const body = c.req.valid("json");
-  const r = await createDeployment({ owner: c.get("jwtPayload").sub, ...body });
+  const r = await createDeployment({ owner: c.get("jwtPayload").sub, ...body, createdByKey: c.get("jwtPayload").keyId });
   if (!r.ok) return fail(c, r.code, r.message, r.details);
   return ok(c, { id: r.id, priceUcldPerHour: r.priceUcldPerHour, priceUsdPerHour: r.priceUsdPerHour, usdPerCld: r.usdPerCld, deploymentStatus: "queued" as const }, 201);
 });

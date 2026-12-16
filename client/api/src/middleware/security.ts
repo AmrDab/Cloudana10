@@ -59,8 +59,10 @@ export function applySecurity(app: AnyHono): void {
   // ── v1 work pipeline ──────────────────────────────────────────────────────
   // Users (JWT).
   app.use("/v1/account", requireAuth);
-  // Spend cap (docs/SPEND_CAPS.md): GET with a read key; PUT and DELETE wallet session only (scopeFor).
+  // Spend cap (docs/SPEND_CAPS.md): GET with a read key; PUT and DELETE wallet session only (scopeFor). The spend webhook
+  // is wallet session only; its test send makes an outbound request, so it is limited.
   app.use("/v1/account/*", requireAuth);
+  app.on("POST", "/v1/account/webhook/test", rateLimit({ bucket: "webhook-test", limit: 10, windowSec: 60 }));
   app.use("/v1/jobs", requireAuth);
   app.use("/v1/jobs/*", requireAuth);
   app.use("/v1/dev/credits", requireAuth);

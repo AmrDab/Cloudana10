@@ -21,7 +21,7 @@ import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { getEnv } from "../config/env.js";
 import { capture, hold, release } from "./balance.service.js";
-import { spendCapRefusal } from "./spend-caps.service.js";
+import { keyCapRefusal, spendCapRefusal } from "./spend-caps.service.js";
 import { recordHostingRewards } from "./ledger.service.js";
 import {
   checkSpec,
@@ -106,6 +106,8 @@ export interface DeploymentRow {
   volume_node: string | null;
   /** Stopped with its volume kept: storage billed up to here (null: from stopped_at). */
   volume_billed_at?: number | null;
+  /** The API key that created it (null: a wallet session): its spend counts to that key's cap (docs/SPEND_CAPS.md). */
+  created_by_key?: string | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -516,6 +518,8 @@ export async function createDeployment(input: {
   name: string;
   kind: ApiKind;
   spec: unknown;
+  /** The API key making the request (docs/SPEND_CAPS.md): recorded, and its own cap checked. */
+  createdByKey?: string;
 }): Promise<CreateResult> {
   // The abuse switch (docs/TRUST_TIERS.md §4): a suspended wallet creates nothing.
   const suspension = await accountSuspension(input.owner);
@@ -558,7 +562,7 @@ export async function createDeployment(input: {
   if (pin && !fleet) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
   const owner = normalizeAddress(input.owner);
   const replicas = input.kind === "endpoint" ? (checked.spec as EndpointSpec).replicas : 1;
-  const capped = await spendCapRefusal(owner, price * replicas);
+  const capped = (await spendCapRefusal(owner, price * replicas)) ?? (await keyCapRefusal(input.createdByKey, price * replicas));
   if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(owner, price * replicas))) {
     const what = replicas > 1 ? `${replicas} replicas cost ${price * replicas} µCLD for the first hour` : `the first hour costs ${price} µCLD`;
@@ -567,16 +571,17 @@ export async function createDeployment(input: {
   const id = crypto.randomUUID();
   const now = Date.now();
   const stmt = getD1().prepare(
-    "INSERT INTO deployments (id, owner, template_id, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, workstation, parent_id, replicas, probe_path) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO deployments (id, owner, template_id, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, workstation, parent_id, replicas, probe_path, created_by_key) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
   );
   if (input.kind === "endpoint") {
     // The parent holds nothing itself: each replica is its own relayed container with its own hour held.
     const e = checked.spec as EndpointSpec;
     const child = replicaSpec(e);
-    const rows = [stmt.bind(id, owner, input.templateId ?? null, input.name, "container", JSON.stringify(e), price, 0, now, 0, null, replicas, null)];
+    const key = input.createdByKey ?? null;
+    const rows = [stmt.bind(id, owner, input.templateId ?? null, input.name, "container", JSON.stringify(e), price, 0, now, 0, null, replicas, null, key)];
     for (let i = 1; i <= replicas; i++) {
-      rows.push(stmt.bind(crypto.randomUUID(), owner, null, `${input.name} #${i}`, "container", JSON.stringify(child), price, price, now + i, 0, id, 0, child.health!.path!));
+      rows.push(stmt.bind(crypto.randomUUID(), owner, null, `${input.name} #${i}`, "container", JSON.stringify(child), price, price, now + i, 0, id, 0, child.health!.path!, key));
     }
     await getD1().batch(rows);
     if (pin && (await pinRevokedSince(id, pin, now))) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
@@ -590,7 +595,7 @@ export async function createDeployment(input: {
   await stmt
     .bind(
       id, owner, input.templateId ?? null, input.name, input.kind === "static" ? "static" : "container",
-      JSON.stringify(checked.spec), price, price, now, input.kind === "workstation" ? 1 : 0, null, 0, null,
+      JSON.stringify(checked.spec), price, price, now, input.kind === "workstation" ? 1 : 0, null, 0, null, input.createdByKey ?? null,
     )
     .run();
   if (pin && (await pinRevokedSince(id, pin, now))) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };

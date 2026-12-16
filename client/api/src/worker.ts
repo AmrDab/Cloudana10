@@ -64,7 +64,8 @@ const app = buildApp<Bindings>({
 /**
  * Cron (wrangler.toml [triggers], every minute): node duties (requeue dead nodes, preempt, assign
  * matmul work) moved off the heartbeat; finished jobs' matrices into R2; the price controller (steps at
- * most once per hour); and the v2 Settlement Deposited watcher (inactive until SETTLEMENT_ADDRESS is set). Each binds env/storage
+ * most once per hour); the v2 Settlement Deposited watcher (inactive until SETTLEMENT_ADDRESS is set); and spend webhook
+ * deliveries (webhooks.service). Each binds env/storage
  * itself; one failing job never blocks the others.
  */
 async function scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext): Promise<void> {
@@ -73,12 +74,13 @@ async function scheduled(_event: ScheduledController, env: Bindings, ctx: Execut
   await (await import("./lib/schema.js")).ensureSchema().catch(() => undefined);
   setRelay(env.RELAY ? relayFromBinding(env.RELAY) : null);
   setArtifactStore(env.ARTIFACTS ? r2Artifacts(env.ARTIFACTS) : null);
-  const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { moveJobArtifacts, sweepChallenges }, { runStorageCron }] = await Promise.all([
+  const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { moveJobArtifacts, sweepChallenges }, { runStorageCron }, { deliverWebhooks }] = await Promise.all([
     import("./services/deployment-duties.service.js"),
     import("./services/pricing.service.js"),
     import("./services/deposit-watcher.service.js"),
     import("./services/jobs.service.js"),
     import("./services/storage.service.js"),
+    import("./services/webhooks.service.js"),
   ]);
   const jobs: Array<[string, () => Promise<unknown>]> = [
     ["duties", () => runDutiesCron(env as never)],
@@ -87,6 +89,7 @@ async function scheduled(_event: ScheduledController, env: Bindings, ctx: Execut
     ["storage", () => runStorageCron(env)],
     ["price", () => runPriceControllerCron(env)],
     ["deposits", () => runDepositWatcherCron(env as never)],
+    ["webhooks", () => deliverWebhooks()],
   ];
   ctx.waitUntil(
     Promise.all(

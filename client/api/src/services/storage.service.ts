@@ -51,8 +51,11 @@ const DEV_KEK_SEED = "cloudana-dev-storage-kek-not-secret";
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
 // ── Keys ─────────────────────────────────────────────────────────────────────
-/** The key-encryption key: STORAGE_KEK (base64, 32 bytes), or a fixed development key in DEV_MODE; else null. */
-async function masterKey(): Promise<Uint8Array | null> {
+/**
+ * The key-encryption key: STORAGE_KEK (base64, 32 bytes), or a fixed development key in DEV_MODE; else null. Also
+ * seals spend webhook secrets at rest (webhooks.service, its own HKDF label).
+ */
+export async function masterKey(): Promise<Uint8Array | null> {
   const env = getEnv();
   const raw = env.STORAGE_KEK?.trim();
   if (raw) {

@@ -80,9 +80,23 @@ workstations, GPU endpoints; gateway route; admin stop), `fleets`, `ledger`, `ad
 
 | Caller | Credential | Where checked |
 |---|---|---|
-| User (console, SDK, CI) | A wallet session token (`GET /v1/auth/nonce` → wallet signature → `POST /v1/auth/login`; ended by `POST /v1/auth/logout`) or a scoped API key `cld_sk_…` (`POST /v1/keys`: `read`, `jobs`, `deployments`; never key, session, payment, credit, fleet or node routes); both as `Authorization: Bearer` | `middleware/auth.ts`, `services/api-keys.service.ts`, `middleware/security.ts` |
+| User (console, SDK, CI) | A wallet session token (`GET /v1/auth/nonce` → wallet signature → `POST /v1/auth/login`; ended by `POST /v1/auth/logout`) or a scoped API key `cld_sk_…` (`POST /v1/keys`: `read`, `jobs`, `deployments`; never key, session, payment, credit, fleet, node or webhook routes); both as `Authorization: Bearer` | `middleware/auth.ts`, `services/api-keys.service.ts`, `middleware/security.ts` |
 | Node agent | `X-Node`, `X-Node-Timestamp` (±60 s), `X-Nonce` (single use, 120 s), `X-Node-Signature` over `"<METHOD> <path> <ts> <sha256(body)> <nonce>"` | `middleware/node-auth.ts` |
 | Keeper / gateway / admin | `X-Internal-Key` = `INTERNAL_API_KEY` | `routes/v1/admin-epochs.ts` `requireInternalKey` |
+
+Sign-in takes a plain wallet's signature (checked offline) or a smart wallet's: ERC-1271, or ERC-6492 for one not
+deployed yet, checked on chain through `CHAIN_RPC_URL` (else `RPC_URL`) on `CHAIN_NETWORK`, within 5 s. With neither
+set, only plain wallets sign in. A chain that cannot be read answers 503; the nonce is spent either way.
+
+API keys can be limited further when they are created:
+
+- `monthlyCapUcld` or `monthlyCapUsd`: the key's own monthly hosting cap (docs/SPEND_CAPS.md). The wallet changes
+  it with `PUT` / `DELETE /v1/keys/{id}/cap`; a key never can.
+- `deploymentId`: one of the owner's deployments. The key then works only on `/v1/deployments/{id}` and its
+  sub-routes (read, logs, stop, start, delete and the rest, each within the key's scopes) and gets 403 everywhere
+  else, create and list included. The path must name that id exactly; encoded or `.`/`..` segments are refused.
+
+`GET /v1/keys` shows each key's cap, month-to-date spend and deployment.
 
 Instructions the API sends to nodes (heartbeat `assignment`, `deployments`, `storage`) are signed with
 `INSTRUCTION_SIGNING_KEY`; agents pin the signer (`GET /v1/nodes/instruction-key`) and ignore anything else.
