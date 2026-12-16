@@ -89,7 +89,8 @@ the CLI: `cloudana ssh <id>` (repo `cli/`, Node 22+, reads `CLOUDANA_API_KEY`).
 
 ## 4. Wait for it
 
-Poll `GET /v1/deployments/{id}` every 5 to 10 seconds:
+Call `GET $API/v1/deployments/{id}/wait?for=running&timeout=60` (repeat on `outcome: "timeout"`), or poll
+`GET /v1/deployments/{id}` every 5 to 10 seconds:
 
 - `queued` → `assigned` → `running`: done; give the user `deployment.url`.
 - A `warn` event "waiting for a capable node" or "waiting for a node in a verified fleet": no online node can run it
@@ -105,7 +106,10 @@ Static sites start in seconds; image pulls can take minutes. A start that never 
 - Only `running` time is billed, per full hour; the next hour is held each hour. Stopping pays the elapsed part.
 - 422 `unprocessable` means not enough credits or the owner's monthly spend cap. Do not retry; tell the owner.
   Test credits: the owner claims 10 CLD a day in the console.
-- There is no idempotency key yet: if a create times out, list deployments before retrying.
+- Send `-H "Idempotency-Key: <uuid>"` on every create and start, and reuse it when you retry: a retry returns the
+  first answer and never creates or charges twice.
+- Before a create, `POST $API/v1/quote` with the same body tells you the price, the hold, the balance, and whether
+  the owner's cap and your key's own cap allow it (`spendCap.allowed`, `keyCap.allowed`).
 - Stop what you no longer need: `DELETE /v1/deployments/{id}`.
 
 ## 6. Errors

@@ -1,3 +1,14 @@
+# Agent-native Cloudana (report "Agent native cloud for Cloudana", 2026-12-15; owner: "yes start" on steps 1–3)
+- [x] 1 Agent-readable docs: llms.txt, llms-full.txt (site + api.cloudana.io/llms*.txt), skills/cloudana/SKILL.md (#173). Site copy goes live on the owner's "publish"
+- [x] 2 Idempotency keys, GET /wait, labels, POST /v1/quote (#174; docs/AGENT_API.md). A5's versioned PATCH /config still open
+- [x] 3 Per-key monthly caps, keys limited to one deployment, smart-wallet sign-in (ERC-1271/6492), spend webhooks (#175, #176; docs/SPEND_CAPS.md)
+- [ ] 4 Remote MCP server (mcp.cloudana.io): curated tools + search/execute over the OpenAPI
+- [ ] 5 Published CLI (--json) + TypeScript and Python SDKs
+- [ ] 6 USDC in via x402, credited as CLD inside (legal review: non-withdrawable credits)
+- [ ] 7 Sandbox mode: exec, file put/get, minute holds, TTL
+- [ ] 8 Claimable starter tier replacing the faucet
+- [ ] 9 Directory listings, bring-your-own-model templates
+
 # Hosting foundations: host any workload, anywhere (plan 2026-12-14; owner approved "go with your recommendations, start phase A")
 
 First user: Notcho's per-user desktop computers, moving off Fly Machines. Every item is generic.
