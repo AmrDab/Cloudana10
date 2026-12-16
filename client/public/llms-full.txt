@@ -45,6 +45,10 @@ A key can never:
 
 A key used where it is not allowed gets 403 `forbidden` ("This endpoint needs a wallet session, not an API key" or "This API key lacks the \"<scope>\" scope"). An unknown, expired or revoked key gets 401 `unauthorized`. A revoked key stops working within 30 seconds everywhere.
 
+The owner can also limit a key:
+- `monthlyCapUcld` or `monthlyCapUsd` at creation (or later, `PUT /v1/keys/{id}/cap`, wallet session only): the key's own monthly hosting cap. Spend of deployments it created counts to it; past it, creates and starts answer 422 and running deployments it created stop with reason `API key spend cap reached`. A capped key may start again only deployments it created (others answer 403).
+- `deploymentId` at creation: the key works only on `/v1/deployments/{id}` and its sub-routes, and gets 403 everywhere else (including create and list).
+
 How the owner creates a key (wallet session only):
 
 ```sh
@@ -104,7 +108,7 @@ Answer (201):
 
 The first hour is held from your credits at once (for an endpoint, one hour per replica). The CLD price is fixed for the life of the deployment. Then poll `GET /v1/deployments/{id}` until `deployment.status` is `running` (section 6).
 
-There is no idempotency key yet: if a create times out, list your deployments before retrying, or you may create a second one.
+Send an `Idempotency-Key` header (any unique string up to 255 printable characters, e.g. a UUID) on every create, and reuse it when you retry. A retry with the same key and the same body returns the first answer (header `Idempotent-Replayed: true`) and creates or holds nothing again. Details in section 15.
 
 In the examples, `$K` is your API key:
 
@@ -321,7 +325,7 @@ Returns `{"status":"success","deployment":{…},"events":[…],"nodePubkey"?}`. 
 
 `events` is the newest 50 `{at, level: info|warn|error, message}`. A warn event like "waiting for a capable node" or "waiting for a node in a verified fleet" means no online node can run it yet; it stays queued.
 
-How long to wait: poll every 5 to 10 seconds. A static site normally starts in seconds. A container's image pull can take minutes. A start that never reports is taken back after 10 minutes (static) or 60 minutes (containers, workstations, endpoint replicas) and tried on another node; after 3 such attempts the deployment fails and its hold is released.
+Instead of polling, call `GET /v1/deployments/{id}/wait?for=running&timeout=60` (section 15): it answers as soon as the deployment is running, has ended, or the timeout passes. If you poll, poll every 5 to 10 seconds. A static site normally starts in seconds. A container's image pull can take minutes. A start that never reports is taken back after 10 minutes (static) or 60 minutes (containers, workstations, endpoint replicas) and tried on another node; after 3 such attempts the deployment fails and its hold is released.
 
 List: `GET /v1/deployments` returns your newest 100 deployments (replicas appear inside their endpoint).
 
@@ -409,6 +413,10 @@ An owner can set one ceiling on hosting spend per UTC calendar month (from 00:00
 
 Effects: a create or start that would pass the cap answers 422 `unprocessable` with "Monthly spend cap reached: …"; a running deployment whose next hour would pass it is billed for the hour it served, then stopped with reason `monthly spend cap reached`. Spend equal to the cap is allowed. The cap is soft by at most one hour per deployment when requests race. Compute jobs are not counted (use `maxPriceUcld` per job). An agent cannot change the cap: if it blocks you, tell the owner.
 
+Your key may carry its own monthly cap too (section 3.1). `POST /v1/quote` tells you before a create whether the account cap (`spendCap.allowed`) and your key's cap (`keyCap.allowed`) would let it through.
+
+The owner can register one https webhook (`PUT /v1/account/webhook`, wallet session only) that hears `spend_cap.80`, `spend_cap.100`, `key_cap.80`, `key_cap.100` and `deployment.stopped`, signed with HMAC-SHA256 in the `Cloudana-Signature` header.
+
 ## 11. The CLI
 
 `cloudana` (in `cli/` of the repository; build it with `cd cli && npm install && npm run build`, not on npm yet). It reads the key from `CLOUDANA_API_KEY` or `~/.cloudana/config.json` (`cloudana login --key cld_sk_…`).
@@ -483,6 +491,23 @@ Rate limits (per client IP unless noted; over the limit: 429 `rate_limited` with
 - `GET /v1/doc`: OpenAPI document. `GET /v1/swagger`: Swagger UI.
 - `GET https://api.cloudana.io/llms.txt` and `/llms-full.txt`: this guide.
 
-## 15. Coming soon
+## 15. Retries, waiting, labels and quotes
 
-Idempotency keys for creates, a wait-until-running call, labels on deployments, a price quote endpoint and an MCP server are being built. They do not exist yet; do not call them.
+**Idempotency keys.** `POST /v1/deployments`, `POST /v1/jobs` and `POST /v1/deployments/{id}/start` accept an `Idempotency-Key` header (1 to 255 printable ASCII characters). Kept 24 hours per account.
+- Same key, same request (method, path and body byte for byte): the first answer again, with `Idempotent-Replayed: true`. Nothing is created or held twice.
+- Same key, different request: 422. Use a new key for a new request.
+- Same key while the first request is still running: 409 with `Retry-After: 1`.
+- 5xx answers are not kept, so the same request can be retried.
+
+```sh
+curl -sS -X POST $API/v1/deployments -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" -d @spec.json
+```
+
+**Wait.** `GET /v1/deployments/{id}/wait?for=running|stopped|deleted&timeout=1..60` (seconds, default 30; needs `read`). Answers `{ reached, outcome, deployment }`: `outcome` is `reached`, `terminal` (it ended and will not get there: `failed` or `stopped` while waiting for `running`; `failed` while waiting for `stopped`) or `timeout` (still 200). `deleted` means stopped and confirmed off every node.
+
+**Labels.** Up to 16 per deployment: keys of `a-z 0-9 . _ -` (1 to 63, starting and ending with a letter or digit), values up to 63 of `A-Z a-z 0-9 . _ -`. Set at create with `"labels": {"env": "prod"}`, replace with `PUT /v1/deployments/{id}/labels` `{"labels": {...}}`, filter with `GET /v1/deployments?label=env=prod` (repeat for AND). Every deployment view has `labels`.
+
+**Quote.** `POST /v1/quote` takes exactly the body of `POST /v1/deployments` (needs `read`), checks it the same way and holds nothing. It answers `pricePerHourUcld`, `pricePerHourUsd`, `holdUcld` (the first hour), `balanceUcld`, `capacityNow` (a live node could take it now; false only means it would queue), `spendCap: {allowed, monthlyCapUcld, monthToDateUcld}` and `keyCap` (the same for your key's own cap; null for a wallet session). A create goes through when `holdUcld <= balanceUcld` and both caps allow it.
+
+Coming soon: an MCP server. It does not exist yet.
