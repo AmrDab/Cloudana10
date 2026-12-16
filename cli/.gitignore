@@ -1,2 +1,5 @@
 node_modules/
 dist/
+# copied from the repository root by prepack
+LICENSE
+*.tgz
