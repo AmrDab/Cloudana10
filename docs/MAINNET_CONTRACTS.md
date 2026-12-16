@@ -186,7 +186,10 @@ during the veto window.
 On its first request a mainnet API stamps an empty database `schema_meta.chain_id = 8453`; it refuses a database that
 already holds balances, rewards, epochs, jobs, nodes or deployments, before any migration touches it. A testnet API
 refuses a mainnet-stamped database. On such a mismatch every `/v1` and `/oauth` request gets 503 `not_configured` and
-the cron runs no job at all (no duties, deposit watcher, price step or epoch work), until the binding is fixed. So
+the cron runs no job at all (no duties, deposit watcher, price step or epoch work), until the binding is fixed. The
+check reads the database before any table is created or altered. A mainnet API that cannot run the check at all (D1
+unreachable) also serves nothing until the check has passed once in that isolate; testnet keeps serving through a
+transient schema error, as before. So
 testnet credits can never be spent, refunded or posted on mainnet, and the epoch-length migration (`migrateEpochs`, which voids unsettled entries
 when `EPOCH_SECONDS` changes) only ever stamps 86400 on the empty mainnet database; testnet's pending entries stay
 untouched in the testnet database. The deposit watcher keeps its block cursor under its own KV key on mainnet, and on
@@ -198,7 +201,9 @@ the settlement's deploy block, so no deposit is ever skipped by starting at the 
 min(spendable credits, deposits credited to the user − refunds requested, posted or settled; cancelled ones excluded). Spendable credits already exclude what was spent and
 what is held for running work. The amount leaves the credits at once and is booked into the epoch open a minute from
 now (never one about to close). A user's requests in one epoch add up into one row, so an epoch holds at most one
-refund per depositor and its close is bounded; the close moves exactly that epoch's requested rows to posted. When that
+refund per depositor and its close is bounded. The close first freezes the epoch's rows (no request adds to them, no
+cancel touches them), builds the leaves from exactly those rows and posts them in the batch that writes the epoch; a
+request that still lands in the epoch after that stays out of the leaf and moves to the open epoch. When that
 epoch closes it goes into the user's leaf as `refund` (a refund-only leaf if they earned nothing) and into
 `totalRefund`. A veto puts it back to requested for the re-close; settling marks it settled. The leaf always names
 the credited user (the `user` of `depositFor`). The API does not read `escrowOf`: it checks refunds against the

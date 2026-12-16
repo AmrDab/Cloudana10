@@ -81,8 +81,9 @@ async function scheduled(_event: ScheduledController, env: Bindings, ctx: Execut
   initStorage(env.DB, env.CLOUDANA_KV);
   // New columns land on the first request after a deploy; a cron tick before it must not hit "no such column". A
   // database of the other network runs no job at all (no duties, deposits or price steps against it).
-  if ((await (await import("./lib/schema.js")).schemaGate()) === "mismatch") {
-    console.error("[cron] skipped: this Worker's database belongs to another network (CHAIN_ID vs schema_meta.chain_id)");
+  const gate = await (await import("./lib/schema.js")).schemaGate();
+  if (gate !== "ok") {
+    console.error(`[cron] skipped: this Worker's database ${gate === "mismatch" ? "belongs to another network (CHAIN_ID vs schema_meta.chain_id)" : "is not verified yet (mainnet)"}`);
     return;
   }
   setRelay(env.RELAY ? relayFromBinding(env.RELAY) : null);

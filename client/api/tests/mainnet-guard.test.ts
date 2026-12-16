@@ -23,7 +23,7 @@ afterEach(() => {
   }
 });
 
-async function isolate(env: Record<string, string | undefined>) {
+async function isolate(env: Record<string, string | undefined>, opts: { schemaSql?: boolean; db?: D1Database } = {}) {
   close?.();
   vi.resetModules();
   for (const [k, v] of Object.entries(env)) {
@@ -33,7 +33,7 @@ async function isolate(env: Record<string, string | undefined>) {
   const { createSqliteD1, createSqliteKV } = await import("../src/lib/sqlite-d1.js");
   const storage = await import("../src/lib/storage.js");
   close = (await import("../src/lib/sqlite.js")).closeSqlite;
-  storage.initStorage(createSqliteD1(SCHEMA), createSqliteKV());
+  storage.initStorage(opts.db ?? createSqliteD1(opts.schemaSql === false ? undefined : SCHEMA), createSqliteKV());
   const schema = await import("../src/lib/schema.js");
   return { schema, db: storage.getD1() };
 }
@@ -121,4 +121,50 @@ describe("fresh database guard", () => {
     expect(ran).toHaveBeenCalledTimes(1);
     await ran.mock.results[0].value;
   }, 60_000); // three fresh module graphs (app, worker twice): slow under a full parallel run
+
+  it("checks the network before any DDL, and adds last_request_id to an older escrow_refunds", async () => {
+    process.env.CLOUDANA_DB_PATH = freshFile();
+    let { schema, db } = await isolate(TESTNET);
+    await schema.ensureSchema();
+    // An escrow_refunds of the first M3 commit (no last_request_id), with a stale schema hash.
+    await db.prepare("DROP TABLE escrow_refunds").run();
+    await db
+      .prepare("CREATE TABLE escrow_refunds (id TEXT PRIMARY KEY, address TEXT NOT NULL, amount_ucld INTEGER NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL)")
+      .run();
+    await db.prepare("INSERT INTO balances (address, balance, updated_at, balance_ucld, held_ucld) VALUES ('0xab', 0, 'now', 1, 0)").run();
+    await db.prepare("DROP TABLE oauth_clients").run().catch(() => undefined);
+    await db.prepare("DELETE FROM schema_meta WHERE key = 'schema_hash'").run();
+    const tables = async () => (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>()).results!.map((t) => t.name).sort();
+    const before = await tables();
+
+    // Mainnet over it: refused before a single CREATE ran.
+    ({ schema, db } = await isolate(MAINNET, { schemaSql: false }));
+    await expect(schema.ensureSchema()).rejects.toBeInstanceOf(schema.NetworkMismatch);
+    expect(await tables()).toEqual(before);
+
+    // Testnet migrates it: the column and its index arrive.
+    ({ schema, db } = await isolate(TESTNET, { schemaSql: false }));
+    await schema.ensureSchema();
+    const cols = (await db.prepare("SELECT name FROM pragma_table_info('escrow_refunds')").all<{ name: string }>()).results!.map((c) => c.name);
+    expect(cols).toContain("last_request_id");
+    expect(await db.prepare("SELECT name FROM sqlite_master WHERE name = 'idx_escrow_refunds_request'").first()).toBeTruthy();
+  });
+
+  it("on mainnet a database that cannot be checked serves nothing; testnet keeps going as before", async () => {
+    const down = { prepare: () => { throw new Error("D1 unavailable"); }, batch: async () => { throw new Error("D1 unavailable"); } } as unknown as D1Database;
+    let { schema } = await isolate(MAINNET, { db: down });
+    expect(await schema.schemaGate()).toBe("unverified");
+    const { buildApp } = await import("../src/app.js");
+    const res = await buildApp({ runtime: "node" }).request("/v1/network", { headers: { "cf-connecting-ip": "10.5.0.2" } });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error.code).toBe("not_configured");
+
+    ({ schema } = await isolate(TESTNET, { db: down }));
+    expect(await schema.schemaGate()).toBe("ok"); // transient on testnet: swallowed and retried, as before
+
+    // Once the network passed in this isolate, a later transient failure no longer blocks mainnet.
+    process.env.CLOUDANA_DB_PATH = freshFile();
+    const fresh = await isolate(MAINNET);
+    expect(await fresh.schema.schemaGate()).toBe("ok");
+  }, 60_000);
 });

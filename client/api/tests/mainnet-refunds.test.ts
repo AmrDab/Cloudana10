@@ -13,7 +13,7 @@ import { creditUcld } from "../src/services/balance.service.js";
 import { creditDeposit } from "../src/services/deposit-watcher.service.js";
 import { setAllowanceSource } from "../src/services/chain-allowance.service.js";
 import { setPausedSource } from "../src/services/settlement-state.service.js";
-import { MIN_REFUND_UCLD, requestRefund, withdrawable } from "../src/services/refunds.service.js";
+import { epochRefunds, MIN_REFUND_UCLD, moveLateRefundsStatement, refundStatusStatement, requestRefund, withdrawable } from "../src/services/refunds.service.js";
 import { clawEntry, recordHostingRewards, reverseSampleClaw, type EpochPayload } from "../src/services/ledger.service.js";
 import { epochRootMainnet } from "../src/services/epoch-merkle.js";
 
@@ -286,5 +286,40 @@ describe("refunds at epoch close", () => {
     expect(reclosed.totalRefundUcld).toBe("0");
     expect(reclosed.root).not.toBe(first.root);
     expect(reclosed.leaves).toEqual([{ account: P, laneAUcld: 860, laneBUcld: 0, refundUcld: "0" }]);
+  });
+
+  it("a close freezes the rows it reads: no add, no cancel until posted; a straggler stays out of the leaf", async () => {
+    const E5 = 20_030;
+    const T5 = E5 * DAY + 1000;
+    const db = getD1();
+    const cancel = (id: string) => call(`/v1/admin/refunds/${id}/cancel`, { method: "POST", headers: { "X-Internal-Key": KEY } });
+    const row = (id: string) => db.prepare("SELECT epoch, status, amount_ucld FROM escrow_refunds WHERE id = ?").bind(id).first();
+    const r = await requestRefund(U, 1_000_000, T5);
+    if (!r.ok) throw new Error(r.message);
+
+    // The close's read: the row is frozen ("closing"; users still see requested).
+    expect(await epochRefunds(E5)).toEqual(new Map([[U, 1_000_000]]));
+    expect((await cancel(r.refund.id)).status).toBe(409);
+    // A request that still lands in E5 (clock skew) cannot grow the frozen row: it gets its own, outside the leaf.
+    const late = await requestRefund(U, 2_000_000, T5);
+    if (!late.ok) throw new Error(late.message);
+    expect(late.refund.id).not.toBe(r.refund.id);
+    expect(await row(r.refund.id)).toEqual({ epoch: E5, status: "closing", amount_ucld: 1_000_000 });
+
+    // The close's batch posts exactly the frozen row, with the amount the leaf holds.
+    await refundStatusStatement(E5, "closing", "posted").run();
+    expect(await row(r.refund.id)).toEqual({ epoch: E5, status: "posted", amount_ucld: 1_000_000 });
+    expect(await row(late.refund.id)).toEqual({ epoch: E5, status: "requested", amount_ucld: 2_000_000 });
+
+    // Once the epoch is written, nothing new is booked into it and its straggler cannot be cancelled there ...
+    await db.prepare("INSERT INTO epochs (id, status) VALUES (?, 'closed')").bind(E5).run();
+    expect(await requestRefund(U, MIN_REFUND_UCLD, T5)).toMatchObject({ ok: false, code: "unprocessable" });
+    expect((await cancel(late.refund.id)).status).toBe(409);
+    // ... the next close moves it to the open epoch, where the operator can cancel it.
+    await moveLateRefundsStatement(E5, E5 + 1).run();
+    expect(await row(late.refund.id)).toEqual({ epoch: E5 + 1, status: "requested", amount_ucld: 2_000_000 });
+    const before = (await withdrawable(U)).balanceUcld;
+    expect((await cancel(late.refund.id)).status).toBe(200);
+    expect((await withdrawable(U)).balanceUcld).toBe(before + 2_000_000);
   });
 });

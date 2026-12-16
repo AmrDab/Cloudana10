@@ -19,7 +19,9 @@
  * Bounded work per epoch: a refund is at least MIN_REFUND_UCLD, and a user's requests in one epoch add up in one row
  * (at most one `requested` row per address and epoch), so an epoch has at most one refund row per depositor. A request
  * is booked into the epoch open REFUND_BOOKING_MARGIN_MS from now, so it commits well before that epoch ends and the
- * close (which runs after the end) can take every `requested` row of the epoch without racing a request.
+ * close (which runs after the end) can take every `requested` row of the epoch without racing a request. The close
+ * first marks the epoch's rows `closing` and builds the leaves from exactly those rows, which nothing else changes, then
+ * posts them in the batch that writes the epoch.
  * An operator can cancel a `requested` refund (cancelRefund): the credits come back, and an epoch the guardian vetoed
  * because of that refund closes with a different root.
  */
@@ -27,6 +29,8 @@ import { getD1 } from "../lib/storage.js";
 import { epochOf } from "./ledger.service.js";
 
 export type RefundStatus = "requested" | "posted" | "settled" | "cancelled";
+/** Stored statuses: "closing" marks the rows a close has read (frozen: no request adds to them, no cancel); users see "requested". */
+type StoredStatus = RefundStatus | "closing";
 
 /** The smallest refund: 0.01 CLD. Each refund is a leaf and a claim; dust would only cost gas and close time. */
 export const MIN_REFUND_UCLD = 10_000;
@@ -94,7 +98,10 @@ export async function requestRefund(address: string, amountUcld: number, now = D
   const request = crypto.randomUUID();
   const epoch = epochOf(now + REFUND_BOOKING_MARGIN_MS);
   const iso = new Date(now).toISOString();
-  const fits = `COALESCE((SELECT balance_ucld FROM balances WHERE address = ?2), 0) >= ?3 AND (${DEPOSITED_SQL}) - (${REFUNDED_SQL}) >= ?3`;
+  // Never into an epoch that already has a row in epochs (closed, posted, settled or vetoed).
+  const fits =
+    `COALESCE((SELECT balance_ucld FROM balances WHERE address = ?2), 0) >= ?3 AND (${DEPOSITED_SQL}) - (${REFUNDED_SQL}) >= ?3 ` +
+    "AND NOT EXISTS (SELECT 1 FROM epochs WHERE id = ?4)";
   const open = "SELECT id FROM escrow_refunds WHERE address = ?2 AND epoch = ?4 AND status = 'requested'";
   const taken = "EXISTS (SELECT 1 FROM escrow_refunds WHERE last_request_id = ?)";
   await db.batch([
@@ -139,14 +146,21 @@ export async function cancelRefund(id: string, now = Date.now()): Promise<Cancel
   const row = await db.prepare("SELECT * FROM escrow_refunds WHERE id = ?").bind(id).first<RefundRow>();
   if (!row) return { ok: false, code: "not_found", message: `no refund ${id}` };
   if (row.status === "cancelled") return { ok: true, refund: toRefund(row) };
-  if (row.status !== "requested") return { ok: false, code: "conflict", message: `refund ${id} is ${row.status}; only a requested refund can be cancelled (veto its epoch first)` };
+  if (row.status !== "requested") {
+    return { ok: false, code: "conflict", message: `refund ${id} is ${row.status}; only a requested refund can be cancelled (veto its epoch first)` };
+  }
   const token = `cancel:${crypto.randomUUID()}`;
   const iso = new Date(now).toISOString();
   const taken = "EXISTS (SELECT 1 FROM escrow_refunds WHERE last_request_id = ?)";
   await db.batch([
-    // The amount read above must still be the row's: a request adding to it in between makes this a no-op (retry).
+    // The amount read above must still be the row's (a request adding to it in between makes this a no-op: retry), and
+    // its epoch must not be closed or being closed (a close marks its rows `closing`; a closed, posted or settled epoch
+    // gets its late rows moved to the open epoch by the next close, which can then be cancelled).
     db
-      .prepare("UPDATE escrow_refunds SET status = 'cancelled', last_request_id = ? WHERE id = ? AND status = 'requested' AND amount_ucld = ?")
+      .prepare(
+        "UPDATE escrow_refunds SET status = 'cancelled', last_request_id = ? WHERE id = ? AND status = 'requested' AND amount_ucld = ? " +
+          "AND NOT EXISTS (SELECT 1 FROM epochs WHERE epochs.id = escrow_refunds.epoch AND epochs.status <> 'vetoed')",
+      )
       .bind(token, id, row.amount_ucld),
     db.prepare(`UPDATE balances SET balance_ucld = balance_ucld + ?, updated_at = ? WHERE address = ? AND ${taken}`).bind(row.amount_ucld, iso, row.address, token),
     db
@@ -160,7 +174,9 @@ export async function cancelRefund(id: string, now = Date.now()): Promise<Cancel
       ),
   ]);
   const after = await db.prepare("SELECT * FROM escrow_refunds WHERE id = ?").bind(id).first<RefundRow>();
-  if (after?.last_request_id !== token) return { ok: false, code: "conflict", message: `refund ${id} changed; retry` };
+  if (after?.last_request_id !== token) {
+    return { ok: false, code: "conflict", message: `refund ${id} changed, or its epoch is closed or closing; retry after the next close` };
+  }
   return { ok: true, refund: toRefund(after) };
 }
 
@@ -169,12 +185,18 @@ interface RefundRow {
   address: string;
   amount_ucld: number;
   epoch: number;
-  status: RefundStatus;
+  status: StoredStatus;
   created_at: number;
   last_request_id: string | null;
 }
 
-const toRefund = (r: RefundRow): Refund => ({ id: r.id, amountUcld: r.amount_ucld, epoch: r.epoch, status: r.status, createdAt: r.created_at });
+const toRefund = (r: RefundRow): Refund => ({
+  id: r.id,
+  amountUcld: r.amount_ucld,
+  epoch: r.epoch,
+  status: r.status === "closing" ? "requested" : r.status,
+  createdAt: r.created_at,
+});
 
 /** The user's refunds, newest first (at most 50). */
 export async function listRefunds(address: string): Promise<Refund[]> {
@@ -190,31 +212,38 @@ export async function listRefunds(address: string): Promise<Refund[]> {
 /** Epochs before `current` with requested refunds: closeEpochs closes them even when they have no reward entries. */
 export async function refundEpochs(current: number): Promise<number[]> {
   const rows = await getD1()
-    .prepare("SELECT DISTINCT epoch FROM escrow_refunds WHERE status = 'requested' AND epoch < ? ORDER BY epoch")
+    .prepare("SELECT DISTINCT epoch FROM escrow_refunds WHERE status IN ('requested','closing') AND epoch < ? ORDER BY epoch")
     .bind(current)
     .all<{ epoch: number }>();
   return (rows.results ?? []).map((r) => r.epoch);
 }
 
-/** Requested refunds of `epoch`, summed per address (lowercase), for the epoch's leaves. */
+/**
+ * The refunds of `epoch` for its leaves, summed per address (lowercase): first its `requested` rows become `closing`
+ * (frozen), then exactly the `closing` rows are read; the close's batch posts those (refundStatusStatement closing →
+ * posted). Rows left `closing` by a close that failed before its batch are read again by the next one.
+ */
 export async function epochRefunds(epoch: number): Promise<Map<string, number>> {
-  const rows = await getD1()
-    .prepare("SELECT address, SUM(amount_ucld) AS total FROM escrow_refunds WHERE epoch = ? AND status = 'requested' GROUP BY address")
+  const db = getD1();
+  await db.prepare("UPDATE escrow_refunds SET status = 'closing' WHERE epoch = ? AND status = 'requested'").bind(epoch).run();
+  const rows = await db
+    .prepare("SELECT address, SUM(amount_ucld) AS total FROM escrow_refunds WHERE epoch = ? AND status = 'closing' GROUP BY address")
     .bind(epoch)
     .all<{ address: string; total: number }>();
   return new Map((rows.results ?? []).map((r) => [r.address, r.total]));
 }
 
-/**
- * Refunds move with their epoch: close (requested → posted; no request is booked into an epoch that has ended, see
- * REFUND_BOOKING_MARGIN_MS, so these are exactly the rows epochRefunds read), settle (posted → settled) and veto
- * (posted → requested).
- */
-export function refundStatusStatement(epoch: number, from: RefundStatus, to: RefundStatus): D1PreparedStatement {
+/** Refunds move with their epoch: close (closing → posted, see epochRefunds), settle (posted → settled), veto (posted → requested). */
+export function refundStatusStatement(epoch: number, from: StoredStatus, to: StoredStatus): D1PreparedStatement {
   return getD1().prepare("UPDATE escrow_refunds SET status = ? WHERE epoch = ? AND status = ?").bind(to, epoch, from);
 }
 
-/** A refund booked into an epoch that closed before it committed (boundary race) moves to the open epoch. */
+/**
+ * Refunds of an epoch that is already closed (and not vetoed) are in no leaf: a request that committed after the close,
+ * or a row a losing concurrent close froze. They move to the open epoch as requested.
+ */
 export function moveLateRefundsStatement(epoch: number, current: number): D1PreparedStatement {
-  return getD1().prepare("UPDATE escrow_refunds SET epoch = ? WHERE epoch = ? AND status = 'requested'").bind(current, epoch);
+  return getD1()
+    .prepare("UPDATE escrow_refunds SET epoch = ?, status = 'requested' WHERE epoch = ? AND status IN ('requested','closing')")
+    .bind(current, epoch);
 }

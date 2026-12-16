@@ -573,7 +573,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       db
         .prepare("UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
         .bind(epoch),
-      ...(mainnet ? [refundStatusStatement(epoch, "requested", "posted")] : []),
+      ...(mainnet ? [refundStatusStatement(epoch, "closing", "posted")] : []),
     ]);
     closed.push(out);
   }

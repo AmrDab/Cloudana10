@@ -92,9 +92,11 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   // is logged by ensureSchema and retried on the next request. A database of the other network (mainnet API on a
   // testnet database or the reverse) serves nothing: 503 until the binding is fixed.
   const schema: MiddlewareHandler = async (c, next) => {
-    if ((await schemaGate()) === "mismatch") {
+    const gate = await schemaGate();
+    if (gate === "mismatch") {
       return fail(c, "not_configured", "This API's database belongs to another network; it serves nothing until that is fixed.");
     }
+    if (gate === "unverified") return fail(c, "not_configured", "This API cannot check its database yet; try again shortly.");
     await next();
   };
   app.use("/v1/*", schema);
