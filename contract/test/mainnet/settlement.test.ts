@@ -54,6 +54,25 @@ describe("CloudanaSettlementMainnet", () => {
     });
   });
 
+  describe("token ceiling and finalize", () => {
+    it("finalize never reverts on the token's net ceiling: its own burn makes room for the treasury share", async () => {
+      const s = await setup({ escrow: 100n * CLD });
+      const { settlement, token, poster, admin, stranger, treasury, epoch } = s;
+      const fees = 100n * CLD;
+      const tAmt = 98n * CLD; // the largest treasury share the split allows (lane A 0)
+      await settlement.connect(poster).postEpoch(epoch, ethers.ZeroHash, 0, 0, tAmt, fees, 0);
+      // another minter uses up the whole yearly ceiling before finalize
+      await token.connect(admin).grantRole(await token.MINTER_ROLE(), stranger.address);
+      await token.connect(stranger).mint(stranger.address, await token.mintRemainingThisYear());
+      expect(await token.mintRemainingThisYear()).to.equal(0n);
+      await time.increase(s.vetoDelay);
+      const before = await token.balanceOf(treasury.address);
+      await settlement.finalize(epoch);
+      expect(await token.balanceOf(treasury.address)).to.equal(before + tAmt);
+      expect(await token.mintRemainingThisYear()).to.equal(fees - tAmt);
+    });
+  });
+
   describe("V2 rules kept", () => {
     it("enforces treasury >= 3%, lane A + treasury <= 98%, elapsed epoch, genesis epoch, single post", async () => {
       const { settlement, poster, epoch } = await setup({ escrow: 100n * CLD });
@@ -309,12 +328,48 @@ describe("CloudanaSettlementMainnet", () => {
     it("refuses zero addresses in the constructor", async () => {
       const [a] = await ethers.getSigners();
       const F = await ethers.getContractFactory("CloudanaSettlementMainnet");
-      const args = [a.address, a.address, a.address, a.address, a.address, a.address, DAY, DAY, 7n * DAY, 1n] as const;
+      const now = BigInt(await time.latest());
+      const args = [a.address, a.address, a.address, a.address, a.address, a.address, DAY, DAY, 7n * DAY, now] as const;
       for (let i = 0; i < 6; i++) {
         const bad = [...args] as any[];
         bad[i] = ethers.ZeroAddress;
         await expect(F.deploy(...(bad as typeof args))).to.be.revertedWithCustomError(F, "ZeroAddress");
       }
+    });
+
+    it("refuses a genesis more than 1 day in the past or more than 365 days ahead", async () => {
+      const [a] = await ethers.getSigners();
+      const F = await ethers.getContractFactory("CloudanaSettlementMainnet");
+      const mk = (g: bigint) => F.deploy(a.address, a.address, a.address, a.address, a.address, a.address, DAY, DAY, 7n * DAY, g);
+      const now = BigInt(await time.latest()) + 1n; // the deploy block
+      await expect(mk(now - DAY - 1n)).to.be.revertedWithCustomError(F, "GenesisOutOfRange");
+      await expect(mk(now + 365n * DAY + 100n)).to.be.revertedWithCustomError(F, "GenesisOutOfRange");
+      await expect(mk(now * 1000n)).to.be.revertedWithCustomError(F, "GenesisOutOfRange"); // milliseconds
+      await mk(now - DAY + 100n);
+      await mk(now + 364n * DAY);
+    });
+
+    it("guardian administers the vetoer role: revokes and grants it; the vetoer cannot; the guardian gets no other role", async () => {
+      const { settlement, guardian, vetoer, poster, stranger, admin, epoch } = await setup({ escrow: 0n });
+      const [VETOER, POSTER, GUARDIAN] = [await settlement.VETOER_ROLE(), await settlement.POSTER_ROLE(), await settlement.GUARDIAN_ROLE()];
+      expect(await settlement.getRoleAdmin(VETOER)).to.equal(GUARDIAN);
+      await expect(settlement.connect(vetoer).grantRole(VETOER, stranger.address))
+        .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+      await expect(settlement.connect(vetoer).revokeRole(VETOER, vetoer.address))
+        .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+      await settlement.connect(guardian).revokeRole(VETOER, vetoer.address);
+      await settlement.connect(poster).postEpoch(epoch, ethers.ZeroHash, 0, 0, 0, 0, 0);
+      await expect(settlement.connect(vetoer).veto(epoch)).to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+      await settlement.connect(guardian).grantRole(VETOER, stranger.address);
+      await settlement.connect(stranger).veto(epoch);
+      for (const role of [ethers.ZeroHash, POSTER, GUARDIAN]) {
+        await expect(settlement.connect(guardian).grantRole(role, guardian.address))
+          .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+      }
+      // the admin (timelock) can no longer grant VETOER_ROLE directly; it still rotates the guardian
+      await expect(settlement.connect(admin).grantRole(VETOER, admin.address))
+        .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+      await settlement.connect(admin).grantRole(GUARDIAN, stranger.address);
     });
   });
 });

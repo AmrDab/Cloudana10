@@ -23,7 +23,8 @@ interface ICLDMainnet is IERC20 {
  *              leaf = keccak256(bytes.concat(keccak256(abi.encode(epoch, account, laneA, laneB, refund))))
  *            Reserved at post, released by veto, taken out of escrow at finalize, paid by transfer (never minted)
  *            right after finalize. An account's refunds never exceed what was deposited for it.
- *         5. VETOER_ROLE: may only veto (a hot key for the watcher). GUARDIAN_ROLE may veto, claw lane B and pause.
+ *         5. VETOER_ROLE: may only veto (a hot key for the watcher). GUARDIAN_ROLE may veto, claw lane B and pause,
+ *            and is VETOER_ROLE's admin, so it can revoke or replace the vetoer instantly.
  *         Unchanged from V2: escrowed fees burned at finalize; treasury share minted at finalize to `treasury`;
  *         providers lazily minted from the root (lane A after finalize, lane B after `finalizedAt + vestBSeconds`
  *         unless clawed). Post-time invariants:
@@ -141,6 +142,7 @@ contract CloudanaSettlementMainnet is AccessControl, Pausable, ReentrancyGuard {
     error ZeroAddress();
     error EpochBeforeGenesis(uint256 epoch, uint256 genesisEpoch);
     error EpochNotElapsed(uint256 epoch, uint256 endsAt);
+    error GenesisOutOfRange(uint256 genesisTimestamp, uint256 nowTimestamp);
 
     constructor(
         address _cld,
@@ -159,6 +161,11 @@ contract CloudanaSettlementMainnet is AccessControl, Pausable, ReentrancyGuard {
             _cld == address(0) || _treasury == address(0) || admin == address(0) || poster == address(0)
                 || guardian == address(0) || vetoer == address(0)
         ) revert ZeroAddress();
+        // Genesis is immutable and starts the subsidy years: no more than a day in the past (a past genesis would let
+        // the poster post old epochs at once), no more than a year ahead (catches milliseconds and typos).
+        if (_genesisTimestamp + 1 days < block.timestamp || _genesisTimestamp > block.timestamp + 365 days) {
+            revert GenesisOutOfRange(_genesisTimestamp, block.timestamp);
+        }
         cld = ICLDMainnet(_cld);
         treasury = _treasury;
         epochSeconds = _epochSeconds;
@@ -170,6 +177,8 @@ contract CloudanaSettlementMainnet is AccessControl, Pausable, ReentrancyGuard {
         _grantRole(POSTER_ROLE, poster);
         _grantRole(GUARDIAN_ROLE, guardian);
         _grantRole(VETOER_ROLE, vetoer);
+        // The guardian (Safe) revokes or replaces a leaked vetoer key at once, without the 48 h timelock.
+        _setRoleAdmin(VETOER_ROLE, GUARDIAN_ROLE);
     }
 
     // ---- Pause (M0.3) ----
@@ -289,7 +298,8 @@ contract CloudanaSettlementMainnet is AccessControl, Pausable, ReentrancyGuard {
     }
 
     /// @notice Anyone, after the veto window: burn the epoch's fees, mint the treasury share, set its refunds aside,
-    ///         open lane-A and refund claims.
+    ///         open lane-A and refund claims. The token's net ceiling can never block the treasury mint here: the burn
+    ///         of `fees` just before credits the ceiling by `fees`, and the treasury share is at most 98% of it.
     function finalize(uint256 epoch) external nonReentrant {
         Epoch storage e = epochs[epoch];
         if (e.status != Status.Posted) revert NotPosted(epoch);

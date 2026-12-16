@@ -5,7 +5,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  ALLOCATION, BURNED_WALLETS, MAINNET, MONTH, MainnetParams, VESTING, deployMainnet, verifyMainnet, writeAddresses,
+  ALLOCATION, BURNED_WALLETS, MAINNET, MONTH, MainnetParams, VESTING, checkParams, deployMainnet, utc, verifyMainnet,
+  writeAddresses,
 } from "../../scripts/mainnet/deploy";
 import { CLD, DAY, MINTER_ROLE, YEAR, tree } from "./helpers";
 
@@ -129,11 +130,22 @@ describe("scripts/mainnet/deploy.ts", () => {
     expect(await token.balanceOf(user.address)).to.equal(10n * CLD);
   });
 
-  it("writes the addresses file", async () => {
-    const { d, params } = await deployed();
+  it("writes the addresses file before the on-chain check (verified: false), then verified: true", async () => {
+    const [deployer, safe, poster, vetoer, tBen, teamBen, ecoBen] = await ethers.getSigners();
+    const params: MainnetParams = {
+      safe: safe.address, poster: poster.address, vetoer: vetoer.address, genesisTimestamp: (await time.latest()) + 60,
+      beneficiaries: { treasury: tBen.address, team: teamBen.address, ecosystem: ecoBen.address },
+    };
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cld-mainnet-")), "addresses.base.json");
-    writeAddresses(file, d, params, 8453, "base");
+    let before: any = null;
+    const d = await deployMainnet(deployer, params, () => {}, {
+      beforeVerify: (dep) => { writeAddresses(file, dep, params, 8453, "base", false); before = JSON.parse(fs.readFileSync(file, "utf8")); },
+    });
+    expect(before.verified).to.equal(false);
+    expect(before.contracts.CloudanaSettlementMainnet).to.equal(d.settlement);
+    writeAddresses(file, d, params, 8453, "base", true);
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(j.verified).to.equal(true);
     expect(j.chainId).to.equal(8453);
     expect(j.contracts.CloudanaSettlementMainnet).to.equal(d.settlement);
     expect(j.contracts.TimelockController).to.equal(d.timelock);
@@ -156,6 +168,42 @@ describe("scripts/mainnet/deploy.ts", () => {
     }
     await expect(deployMainnet(deployer, { ...base, beneficiaries: { ...base.beneficiaries, team: burned } })).to.be.rejectedWith(/burned wallet/);
     await expect(deployMainnet(deployer, { ...base, genesisTimestamp: 0 })).to.be.rejectedWith(/genesisTimestamp/);
+    // colliding roles
+    await expect(deployMainnet(deployer, { ...base, poster: a.address })).to.be.rejectedWith(/safe and poster/);
+    await expect(deployMainnet(deployer, { ...base, vetoer: a.address })).to.be.rejectedWith(/safe and vetoer/);
+    await expect(deployMainnet(deployer, { ...base, vetoer: b.address })).to.be.rejectedWith(/poster and vetoer/);
+    await expect(deployMainnet(deployer, { ...base, beneficiaries: { ...base.beneficiaries, team: b.address } })).to.be.rejectedWith(/team and poster/);
+    await expect(deployMainnet(deployer, { ...base, beneficiaries: { ...base.beneficiaries, ecosystem: c.address } })).to.be.rejectedWith(/ecosystem and vetoer/);
+    await expect(deployMainnet(deployer, { ...base, beneficiaries: { ...base.beneficiaries, treasury: deployer.address } })).to.be.rejectedWith(/is the deployer/);
+  });
+
+  it("checks genesisTimestamp: seconds, within 1 day before to 30 days after now; override for local runs", async () => {
+    const [deployer, a, b, c, e, f, h] = await ethers.getSigners();
+    const now = await time.latest();
+    const base: MainnetParams = {
+      safe: a.address, poster: b.address, vetoer: c.address, genesisTimestamp: now,
+      beneficiaries: { treasury: e.address, team: f.address, ecosystem: h.address },
+    };
+    await expect(deployMainnet(deployer, { ...base, genesisTimestamp: now * 1000 })).to.be.rejectedWith(/milliseconds/);
+    await expect(deployMainnet(deployer, { ...base, genesisTimestamp: now * 1000 }, () => {}, { allowAnyGenesis: true })).to.be.rejectedWith(/milliseconds/);
+    await expect(deployMainnet(deployer, { ...base, genesisTimestamp: now - 86_400 - 10 })).to.be.rejectedWith(/1 day before and 30 days after/);
+    await expect(deployMainnet(deployer, { ...base, genesisTimestamp: now + 31 * 86_400 })).to.be.rejectedWith(/1 day before and 30 days after/);
+    expect(() => checkParams(base, deployer.address)).to.throw(/nowSeconds/);
+    expect(checkParams({ ...base, genesisTimestamp: now - 86_000 }, deployer.address, { nowSeconds: now }).genesisTimestamp).to.equal(now - 86_000);
+    expect(utc(1_798_761_600)).to.equal("2027-01-01 00:00:00 UTC");
+    // the override lifts the window (the settlement still refuses more than a year ahead)
+    const d = await deployMainnet(deployer, { ...base, genesisTimestamp: now + 60 * 86_400 }, () => {}, { allowAnyGenesis: true });
+    expect(d.genesisEpoch).to.equal(Math.floor((now + 60 * 86_400) / 86_400));
+  });
+
+  it("the guardian (Safe) replaces the vetoer instantly; the vetoer and the timelock path are not needed", async () => {
+    const { settlement, safe, vetoer, stranger } = await deployed();
+    const VETOER = await settlement.VETOER_ROLE();
+    expect(await settlement.getRoleAdmin(VETOER)).to.equal(await settlement.GUARDIAN_ROLE());
+    await settlement.connect(safe).revokeRole(VETOER, vetoer.address);
+    await settlement.connect(safe).grantRole(VETOER, stranger.address);
+    expect(await settlement.hasRole(VETOER, vetoer.address)).to.equal(false);
+    expect(await settlement.hasRole(VETOER, stranger.address)).to.equal(true);
   });
 
   describe("vesting (start = genesisTimestamp; month = 365 d / 12)", () => {

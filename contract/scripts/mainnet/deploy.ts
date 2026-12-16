@@ -20,7 +20,10 @@
  *                       release to, held until counsel decides how it is distributed
  *   5. Token roles: MINTER -> settlement, DEFAULT_ADMIN -> timelock, then the deployer renounces its admin.
  *   6. Reads the final state back from the chain and throws on any mismatch (deployer holds no role and no CLD).
- * Writes shared/addresses.<network>.json (shared/addresses.base.json on Base) and prints Basescan verify commands.
+ * Writes shared/addresses.<network>.json (shared/addresses.base.json on Base) before the check with verified: false,
+ * then again with verified: true, and prints Basescan verify commands.
+ * genesisTimestamp must be in seconds and within 1 day before to 30 days after now (MAINNET_ALLOW_ANY_GENESIS=1 lifts
+ * the window on localhost only); the UTC date is printed before anything is deployed.
  * The owner runs this; it is never run by the build or CI.
  */
 import { ethers, network } from "hardhat";
@@ -83,8 +86,22 @@ export type MainnetDeployment = {
 /** Wallets whose private key is public; never a deployer, role holder or beneficiary. */
 export const BURNED_WALLETS = ["0xF29283Dc81D7Ff69AE6B592d86682Bfb998Ac61A"].map((a) => a.toLowerCase());
 
-/** Normalised copy of the params; throws on a missing, zero, burned or deployer address. */
-export function checkParams(p: MainnetParams, deployerAddr: string): MainnetParams {
+export type CheckOpts = {
+  /** Unix seconds to check genesisTimestamp against (the chain's latest block). Required unless allowAnyGenesis. */
+  nowSeconds?: number;
+  /** Skip the now-1 d .. now+30 d window (tests, local dry runs, re-checking a live deployment). */
+  allowAnyGenesis?: boolean;
+};
+
+/** genesisTimestamp may be at most this far in the past / future at deploy time. */
+export const GENESIS_WINDOW = { pastSeconds: DAY, futureSeconds: 30 * DAY } as const;
+
+/**
+ * Normalised copy of the params. Throws on a missing, zero, burned or deployer address, on colliding roles (safe,
+ * poster and vetoer must differ; no beneficiary may be the poster or vetoer hot key), and on a genesisTimestamp
+ * that looks like milliseconds or lies outside now-1 d .. now+30 d.
+ */
+export function checkParams(p: MainnetParams, deployerAddr: string, opts: CheckOpts = {}): MainnetParams {
   const addr = (what: string, v: unknown): string => {
     if (typeof v !== "string" || !ethers.isAddress(v)) throw new Error(`${what} must be an address`);
     const a = ethers.getAddress(v);
@@ -94,9 +111,21 @@ export function checkParams(p: MainnetParams, deployerAddr: string): MainnetPara
     return a;
   };
   if (BURNED_WALLETS.includes(deployerAddr.toLowerCase())) throw new Error("the deployer is a burned wallet");
-  if (!Number.isInteger(p.genesisTimestamp) || p.genesisTimestamp <= 0) throw new Error("genesisTimestamp must be a unix timestamp");
+  const g = p.genesisTimestamp;
+  if (!Number.isInteger(g) || g <= 0) throw new Error("genesisTimestamp must be a unix timestamp in seconds");
+  if (g > 1e11) throw new Error(`genesisTimestamp ${g} looks like milliseconds; use seconds`);
+  if (!opts.allowAnyGenesis) {
+    if (opts.nowSeconds === undefined) throw new Error("checkParams needs nowSeconds to check genesisTimestamp");
+    const now = opts.nowSeconds;
+    if (g < now - GENESIS_WINDOW.pastSeconds || g > now + GENESIS_WINDOW.futureSeconds) {
+      throw new Error(
+        `genesisTimestamp ${g} (${utc(g)}) must be between 1 day before and 30 days after now (${utc(now)}); ` +
+        "a past genesis releases vesting early and opens old epochs, a far one locks the genesis",
+      );
+    }
+  }
   if (!p.beneficiaries) throw new Error("beneficiaries missing");
-  return {
+  const out: MainnetParams = {
     safe: addr("safe", p.safe),
     poster: addr("poster", p.poster),
     vetoer: addr("vetoer", p.vetoer),
@@ -107,6 +136,20 @@ export function checkParams(p: MainnetParams, deployerAddr: string): MainnetPara
       ecosystem: addr("beneficiaries.ecosystem", p.beneficiaries.ecosystem),
     },
   };
+  const distinct = (a: string, b: string, what: string) => { if (a === b) throw new Error(`${what} must be different addresses`); };
+  distinct(out.safe, out.poster, "safe and poster");
+  distinct(out.safe, out.vetoer, "safe and vetoer");
+  distinct(out.poster, out.vetoer, "poster and vetoer");
+  for (const [k, b] of Object.entries(out.beneficiaries)) {
+    distinct(b, out.poster, `beneficiaries.${k} and poster`);
+    distinct(b, out.vetoer, `beneficiaries.${k} and vetoer`);
+  }
+  return out;
+}
+
+/** "2027-01-01 00:00:00 UTC" for unix seconds. */
+export function utc(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
 
 async function deploy(name: string, deployer: Signer, args: unknown[]) {
@@ -116,9 +159,19 @@ async function deploy(name: string, deployer: Signer, args: unknown[]) {
 }
 
 /** Deploy everything from `deployer`, distribute the genesis, wire the roles and verify the end state. */
-export async function deployMainnet(deployer: Signer, raw: MainnetParams, log: (s: string) => void = () => {}): Promise<MainnetDeployment> {
+export type DeployOpts = {
+  allowAnyGenesis?: boolean;
+  /** Called with the deployment once everything is wired, before the on-chain check (main writes the addresses file). */
+  beforeVerify?: (d: MainnetDeployment) => void;
+};
+
+export async function deployMainnet(
+  deployer: Signer, raw: MainnetParams, log: (s: string) => void = () => {}, opts: DeployOpts = {},
+): Promise<MainnetDeployment> {
   const me = await deployer.getAddress();
-  const p = checkParams(raw, me);
+  const nowSeconds = (await ethers.provider.getBlock("latest"))!.timestamp;
+  const p = checkParams(raw, me, { nowSeconds, allowAnyGenesis: opts.allowAnyGenesis });
+  log(`genesis ${p.genesisTimestamp} = ${utc(p.genesisTimestamp)} (epochs, subsidy years and all vesting start here)`);
   const g = p.genesisTimestamp;
   const args: MainnetDeployment["args"] = {};
 
@@ -178,6 +231,7 @@ export async function deployMainnet(deployer: Signer, raw: MainnetParams, log: (
 
   const genesisEpoch = Number(await (settlement as any).genesisEpoch());
   const d: MainnetDeployment = { timelock: timelockAddr, token: tokenAddr, settlement: settlementAddr, ...out, genesisEpoch, args };
+  opts.beforeVerify?.(d);
   await verifyMainnet(d, p, me);
   log("verified on-chain: roles, balances, parameters and vesting schedules match");
   return d;
@@ -185,7 +239,7 @@ export async function deployMainnet(deployer: Signer, raw: MainnetParams, log: (
 
 /** Read the deployed state and throw on any mismatch. Safe to re-run against a live deployment. */
 export async function verifyMainnet(d: MainnetDeployment, raw: MainnetParams, deployerAddr: string): Promise<void> {
-  const p = checkParams(raw, deployerAddr);
+  const p = checkParams(raw, deployerAddr, { allowAnyGenesis: true }); // genesis may be long past when re-checking
   const problems: string[] = [];
   const want = (ok: boolean, what: string) => { if (!ok) problems.push(what); };
   const token = await ethers.getContractAt("CLDTokenMainnet", d.token);
@@ -220,6 +274,8 @@ export async function verifyMainnet(d: MainnetDeployment, raw: MainnetParams, de
   want(await s.hasRole(GUARDIAN, p.safe), "Safe is not guardian");
   want(await s.hasRole(POSTER, p.poster), "poster lacks POSTER_ROLE");
   want(await s.hasRole(VETOER, p.vetoer), "vetoer lacks VETOER_ROLE");
+  want((await s.getRoleAdmin(VETOER)) === GUARDIAN, "guardian is not VETOER_ROLE's admin");
+  want((await s.getRoleAdmin(POSTER)) === ADMIN && (await s.getRoleAdmin(GUARDIAN)) === ADMIN, "poster/guardian admin is not the timelock");
   for (const r of [ADMIN, GUARDIAN, POSTER]) want(!(await s.hasRole(r, p.vetoer)), `vetoer has settlement role ${r}`);
   for (const r of [ADMIN, GUARDIAN, VETOER]) want(!(await s.hasRole(r, p.poster)), `poster has settlement role ${r}`);
   want(!(await s.hasRole(ADMIN, p.safe)), "Safe holds settlement admin directly (must go through the timelock)");
@@ -253,9 +309,13 @@ export async function verifyMainnet(d: MainnetDeployment, raw: MainnetParams, de
 }
 
 /** Write the deployment to `file` (shared/addresses.base.json on Base). */
-export function writeAddresses(file: string, d: MainnetDeployment, raw: MainnetParams, chainId: number, networkName: string): void {
+export function writeAddresses(
+  file: string, d: MainnetDeployment, raw: MainnetParams, chainId: number, networkName: string, verified: boolean,
+): void {
   const out = {
     chainId,
+    /** false until verifyMainnet passed; a false file means the deploy stopped at the check: investigate. */
+    verified,
     network: networkName,
     contracts: {
       CLDTokenMainnet: d.token,
@@ -297,18 +357,29 @@ async function main() {
   if (!deployer) throw new Error("no deployer: set PRIVATE_KEY");
   const file = process.env.MAINNET_PARAMS;
   if (!file) throw new Error("set MAINNET_PARAMS to the params JSON (see scripts/mainnet/params.example.json)");
-  const params = checkParams(JSON.parse(fs.readFileSync(file, "utf8")) as MainnetParams, deployer.address);
+  // `hardhat run` takes no script flags, so the local-only override is an env var.
+  const allowAnyGenesis = process.env.MAINNET_ALLOW_ANY_GENESIS === "1";
+  if (allowAnyGenesis && network.name !== "localhost") throw new Error("MAINNET_ALLOW_ANY_GENESIS is for localhost dry runs only");
+  const nowSeconds = (await ethers.provider.getBlock("latest"))!.timestamp;
+  const params = checkParams(JSON.parse(fs.readFileSync(file, "utf8")) as MainnetParams, deployer.address, { nowSeconds, allowAnyGenesis });
   if (network.name === "base" && (await ethers.provider.getCode(params.safe)) === "0x") {
     throw new Error(`safe ${params.safe} has no code on Base; it must be the deployed Safe`);
   }
   console.log(`network=${network.name} chainId=${chainId} deployer=${deployer.address}`);
   console.log(JSON.stringify(params, null, 2));
+  console.log(`genesis: ${utc(params.genesisTimestamp)} (now ${utc(nowSeconds)})`);
 
-  const d = await deployMainnet(deployer, params, console.log);
-
+  // The addresses go to disk before the on-chain check (verified: false), so a late failure still leaves them.
   const out = path.join(SHARED, `addresses.${network.name}.json`);
-  writeAddresses(out, d, params, Number(chainId), network.name);
-  console.log(`wrote ${path.relative(process.cwd(), out)}`);
+  const d = await deployMainnet(deployer, params, console.log, {
+    allowAnyGenesis,
+    beforeVerify: (dep) => {
+      writeAddresses(out, dep, params, Number(chainId), network.name, false);
+      console.log(`wrote ${path.relative(process.cwd(), out)} (verified: false)`);
+    },
+  });
+  writeAddresses(out, d, params, Number(chainId), network.name, true);
+  console.log(`wrote ${path.relative(process.cwd(), out)} (verified: true)`);
 
   const argList = (xs: (string | bigint | number | string[])[]) => xs.map((x) => `"${x.toString()}"`).join(" ");
   console.log("\nVerify on Basescan:");
