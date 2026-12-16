@@ -56,6 +56,9 @@ export function applySecurity(app: AnyHono): void {
   app.use("/v1/deployments/*", deployLimit);
   // Live logs reach the node through the relay: a bucket per deployment on top of the per-IP read bucket.
   app.on("GET", "/v1/deployments/:id/logs", rateLimit({ bucket: "deployments-logs", limit: 20, windowSec: 60, keyBy: (c) => c.req.path }));
+  // A quote (docs/AGENT_API.md) holds nothing but reads the live nodes: a read key may ask (scopeFor), per isolate.
+  app.use("/v1/quote", requireAuth);
+  app.use("/v1/quote", rateLimit({ bucket: "quote", limit: 120, windowSec: 60, store: "memory" }));
   // ── v1 work pipeline ──────────────────────────────────────────────────────
   // Users (JWT).
   app.use("/v1/account", requireAuth);
