@@ -53,6 +53,8 @@ export interface BuildAppOptions<B extends object> {
   pre?: MiddlewareHandler<AppEnv<B>>[];
   /** Extra dependency probes for /health. Return "connected" or an error string. */
   checks?: () => Promise<Record<string, string>>;
+  /** client/public/llms.txt and llms-full.txt, served at /llms.txt and /llms-full.txt (each runtime loads them its own way). */
+  agentDocs?: { llmsTxt: string; llmsFullTxt: string };
 }
 
 export function buildApp<B extends object = Record<string, unknown>>(opts: BuildAppOptions<B>) {
@@ -110,6 +112,14 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
       degraded ? 503 : 200,
     );
   });
+
+  // Docs for AI agents (llmstxt.org): public and outside /v1, like /health — no auth, no rate limit.
+  if (opts.agentDocs) {
+    const { llmsTxt, llmsFullTxt } = opts.agentDocs;
+    const text = { "Content-Type": "text/plain; charset=utf-8" };
+    app.get("/llms.txt", (c) => c.body(llmsTxt, 200, text));
+    app.get("/llms-full.txt", (c) => c.body(llmsFullTxt, 200, text));
+  }
 
   // Routers available on every runtime.
   app.route("/v1", authRouter);
