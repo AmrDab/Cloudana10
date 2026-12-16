@@ -13,9 +13,18 @@
  * The cap is a soft ceiling: two creates racing each other can both pass the check, and a re-queue top-up does not
  * check it. Either overshoot is at most one hour per deployment, and the next hourly re-hold ends it.
  * Compute jobs are not counted: each job already carries its own price ceiling (maxPriceUcld).
+ *
+ * An API key may carry a cap of its own (api_keys.monthly_cap_ucld). Its month-to-date spend is the same sum over the
+ * deployments it created (deployments.created_by_key): their bills this month plus what they hold now. It is checked
+ * at the same points, after the account cap, and the hourly re-hold ends the deployment as "API key spend cap reached".
+ *
+ * Each check that reaches 80 % or 100 % of a cap queues the owner's webhook alert (webhooks.service), at most once per
+ * cap and month. A refused hold counts as 100 %.
  */
 import { getD1 } from "../lib/storage.js";
 import { normalizeAddress } from "../lib/eth.js";
+import { log } from "../lib/logger.js";
+import { queueEvent } from "./webhooks.service.js";
 
 export interface SpendCap {
   monthlyCapUcld: number;
@@ -60,21 +69,49 @@ export async function clearSpendCap(owner: string): Promise<boolean> {
   return (r.meta?.changes ?? 0) > 0;
 }
 
+/**
+ * The one definition of month-to-date spend: the bills since 00:00 UTC on the 1st plus what is held now, over the
+ * deployments `bills` and `holds` select (by owner, or by the API key that created them).
+ */
+async function spentThisMonth(bills: string, holds: string, value: string, now: number): Promise<number> {
+  const db = getD1();
+  const [billed, held] = await Promise.all([
+    db.prepare(`SELECT COALESCE(SUM(fee_ucld), 0) AS s FROM deployment_bills WHERE ${bills} AND billed_at >= ?`).bind(value, monthStart(now)).first<{ s: number }>(),
+    db.prepare(`SELECT COALESCE(SUM(held_ucld), 0) AS s FROM deployments WHERE ${holds} AND held_ucld > 0`).bind(value).first<{ s: number }>(),
+  ]);
+  return Number(billed?.s ?? 0) + Number(held?.s ?? 0);
+}
+
 /** Hosting charged since the start of this UTC month plus what is held now for the owner's deployments. */
 export async function monthToDateUcld(owner: string, now = Date.now()): Promise<number> {
+  return spentThisMonth("owner = ?", "owner = ?", normalizeAddress(owner), now);
+}
+
+/** The same sum over the deployments one API key created. */
+export async function keyMonthToDateUcld(keyId: string, now = Date.now()): Promise<number> {
+  return spentThisMonth("deployment_id IN (SELECT id FROM deployments WHERE created_by_key = ?)", "created_by_key = ?", keyId, now);
+}
+
+/** keyMonthToDateUcld for each of the owner's keys at once (the key list), keyed by key id; a key with no spend is absent. */
+export async function keysMonthToDate(owner: string, now = Date.now()): Promise<Map<string, number>> {
   const who = normalizeAddress(owner);
   const db = getD1();
   const [billed, held] = await Promise.all([
     db
-      .prepare("SELECT COALESCE(SUM(fee_ucld), 0) AS s FROM deployment_bills WHERE owner = ? AND billed_at >= ?")
+      .prepare(
+        "SELECT d.created_by_key AS k, SUM(b.fee_ucld) AS s FROM deployment_bills b JOIN deployments d ON d.id = b.deployment_id " +
+          "WHERE b.owner = ? AND b.billed_at >= ? AND d.created_by_key IS NOT NULL GROUP BY d.created_by_key",
+      )
       .bind(who, monthStart(now))
-      .first<{ s: number }>(),
+      .all<{ k: string; s: number }>(),
     db
-      .prepare("SELECT COALESCE(SUM(held_ucld), 0) AS s FROM deployments WHERE owner = ? AND held_ucld > 0")
+      .prepare("SELECT created_by_key AS k, SUM(held_ucld) AS s FROM deployments WHERE owner = ? AND held_ucld > 0 AND created_by_key IS NOT NULL GROUP BY created_by_key")
       .bind(who)
-      .first<{ s: number }>(),
+      .all<{ k: string; s: number }>(),
   ]);
-  return Number(billed?.s ?? 0) + Number(held?.s ?? 0);
+  const out = new Map<string, number>();
+  for (const r of [...(billed.results ?? []), ...(held.results ?? [])]) out.set(r.k, (out.get(r.k) ?? 0) + Number(r.s));
+  return out;
 }
 
 export async function spendStatus(owner: string, now = Date.now()): Promise<SpendStatus> {
@@ -84,15 +121,78 @@ export async function spendStatus(owner: string, now = Date.now()): Promise<Spen
 
 /**
  * Null when holding `addingUcld` more keeps the owner within their monthly cap (or they have none); otherwise the
- * reason, for the owner.
+ * reason, for the owner. Queues the 80 % / 100 % alert when this check reaches it (not for a quote: `alert` false).
  */
-export async function spendCapRefusal(owner: string, addingUcld: number, now = Date.now()): Promise<string | null> {
+export async function spendCapRefusal(owner: string, addingUcld: number, now = Date.now(), alert = true): Promise<string | null> {
   const cap = await getSpendCap(owner);
   if (!cap) return null;
   const mtd = await monthToDateUcld(owner, now);
-  if (mtd + addingUcld <= cap.monthlyCapUcld) return null;
+  const refused = mtd + addingUcld > cap.monthlyCapUcld;
+  if (alert) await alertCap(normalizeAddress(owner), "spend_cap", null, cap.monthlyCapUcld, mtd, addingUcld, refused, now);
+  if (!refused) return null;
   return (
     `Monthly spend cap reached: ${mtd} µCLD spent or held this month, ${addingUcld} µCLD more would pass your cap of ` +
     `${cap.monthlyCapUcld} µCLD (raise or remove it with PUT or DELETE /v1/account/spend-cap)`
   );
+}
+
+/**
+ * The same check for the cap of the API key that created a deployment (`keyId` null: a wallet created it, nothing to
+ * check). A revoked key's cap still holds for the deployments it created.
+ */
+export async function keyCapRefusal(keyId: string | null | undefined, addingUcld: number, now = Date.now(), alert = true): Promise<string | null> {
+  if (!keyId) return null;
+  const key = await getKeyCap(keyId);
+  if (!key) return null;
+  const cap = key.monthlyCapUcld;
+  const mtd = await keyMonthToDateUcld(keyId, now);
+  const refused = mtd + addingUcld > cap;
+  if (alert) await alertCap(key.owner, "key_cap", keyId, cap, mtd, addingUcld, refused, now);
+  if (!refused) return null;
+  return (
+    `API key spend cap reached: the deployments key ${keyId} created spent or hold ${mtd} µCLD this month, ${addingUcld} µCLD ` +
+    `more would pass its cap of ${cap} µCLD (the owner's wallet raises or removes it with PUT or DELETE /v1/keys/${keyId}/cap)`
+  );
+}
+
+/** A key's monthly cap and its owner; null when the key has no cap (or does not exist). */
+export async function getKeyCap(keyId: string): Promise<{ owner: string; monthlyCapUcld: number } | null> {
+  const key = await getD1().prepare("SELECT owner, monthly_cap_ucld FROM api_keys WHERE id = ?").bind(keyId).first<{ owner: string; monthly_cap_ucld: number | null }>();
+  return key && key.monthly_cap_ucld !== null && key.monthly_cap_ucld !== undefined ? { owner: key.owner, monthlyCapUcld: key.monthly_cap_ucld } : null;
+}
+
+/**
+ * A capped key may start again only deployments it created: the spend of a start counts to the creator, so starting
+ * someone else's would spend outside the calling key's cap. Null when allowed (a wallet, an uncapped key, its own
+ * deployment, or no such deployment: the start answers 404 itself).
+ */
+export async function keyStartRefusal(keyId: string | undefined, deploymentId: string): Promise<string | null> {
+  if (!keyId || !(await getKeyCap(keyId))) return null;
+  const row = await getD1().prepare("SELECT created_by_key FROM deployments WHERE id = ?").bind(deploymentId).first<{ created_by_key: string | null }>();
+  if (!row || row.created_by_key === keyId) return null;
+  return "This API key has a monthly spend cap: it can start again only deployments it created (their spend counts to its cap)";
+}
+
+/**
+ * Queue `<kind>.80` once spend reaches 80 % of the cap and `<kind>.100` once it reaches the cap or the cap refuses a
+ * hold, each at most once per cap and month (webhooks.service once_key). An allowed hold counts as spent already (it is
+ * about to be held); a refused one does not. Never throws: an alert must not fail billing.
+ */
+async function alertCap(owner: string, kind: "spend_cap" | "key_cap", keyId: string | null, cap: number, mtd: number, adding: number, refused: boolean, now: number): Promise<void> {
+  const spent = refused ? mtd : mtd + adding;
+  const levels = [...(spent * 100 >= cap * 80 ? [80 as const] : []), ...(refused || spent >= cap ? [100 as const] : [])];
+  const month = monthStart(now);
+  for (const level of levels) {
+    try {
+      await queueEvent(
+        owner,
+        `${kind}.${level}`,
+        { ...(keyId && { keyId }), monthlyCapUcld: cap, monthToDateUcld: spent, monthStartedAt: month, ...(refused && level === 100 && { refusedUcld: adding }) },
+        `${kind}.${level}:${keyId ?? owner}:${month}`,
+        now,
+      );
+    } catch (err) {
+      log.api.warn(`[spend-caps] ${kind}.${level} alert not queued:`, err);
+    }
+  }
 }

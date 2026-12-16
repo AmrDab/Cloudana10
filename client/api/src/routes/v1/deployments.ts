@@ -56,6 +56,7 @@ import {
 } from "../../services/deployments.service.js";
 import { REPORTS_PER_DAY, quoteDeployment, reportProblem, requeueDeadNodeDeployments, startAgain } from "../../services/deployment-duties.service.js";
 import { IdempotencyHeaders, idempotent } from "../../middleware/idempotency.js";
+import { keyStartRefusal } from "../../services/spend-caps.service.js";
 import { log } from "../../lib/logger.js";
 import { requireInternalKey } from "./admin-epochs.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
@@ -208,7 +209,7 @@ const createRouteDef = createRoute({
 
 deploymentsRouter.openapi(createRouteDef, async (c) => {
   const body = c.req.valid("json");
-  const r = await createDeployment({ owner: c.get("jwtPayload").sub, ...body });
+  const r = await createDeployment({ owner: c.get("jwtPayload").sub, ...body, createdByKey: c.get("jwtPayload").keyId });
   if (!r.ok) return fail(c, r.code, r.message, r.details);
   return ok(c, { id: r.id, priceUcldPerHour: r.priceUcldPerHour, priceUsdPerHour: r.priceUsdPerHour, usdPerCld: r.usdPerCld, deploymentStatus: "queued" as const }, 201);
 });
@@ -399,7 +400,7 @@ const quoteRoute = createRoute({
     "Takes exactly the body of POST /deployments and checks it the same way (same 4xx for a bad body), then answers what that create " +
     "would hold and whether it would go through now. Nothing is held or written. pricePerHour* are for all replicas; holdUcld is the first " +
     "hour the create holds; balanceUcld is your spendable balance; capacityNow is whether a live node could take it right now (placement's own " +
-    "rules; an endpoint: one replica); spendCap.allowed is whether the hold stays within your monthly cap (true without one).",
+    "rules; an endpoint: one replica); spendCap.allowed is whether the hold stays within your monthly cap (true without one); keyCap is the same for the calling API key's own cap (null for a wallet session).",
   security: BEARER_AUTH,
   request: { body: { required: true, content: { "application/json": { schema: CreateSchema } } } },
   responses: responses(
@@ -413,6 +414,7 @@ const quoteRoute = createRoute({
           balanceUcld: z.number().int(),
           capacityNow: z.boolean(),
           spendCap: z.object({ allowed: z.boolean(), monthlyCapUcld: z.number().int().nullable(), monthToDateUcld: z.number().int() }),
+          keyCap: z.object({ allowed: z.boolean(), monthlyCapUcld: z.number().int().nullable(), monthToDateUcld: z.number().int() }).nullable(),
         }),
         "Quote",
       ),
@@ -427,7 +429,7 @@ const quoteRoute = createRoute({
 });
 
 deploymentsRouter.openapi(quoteRoute, async (c) => {
-  const r = await quoteDeployment({ owner: c.get("jwtPayload").sub, ...c.req.valid("json") });
+  const r = await quoteDeployment({ owner: c.get("jwtPayload").sub, ...c.req.valid("json"), createdByKey: c.get("jwtPayload").keyId });
   if (!r.ok) return fail(c, r.code, r.message, r.details);
   const { ok: _ok, ...quote } = r;
   return ok(c, quote);
@@ -672,6 +674,8 @@ deploymentsRouter.openapi(startRoute, async (c) => {
   }
   if (body.node && !body.sealedEnv) return fail(c, "validation_failed", "node: send it with sealedEnv (the node the payload was sealed to)");
   const secrets = body.sealedEnv ? { sealedEnv: body.sealedEnv, node: body.node } : undefined;
+  const keyRefused = await keyStartRefusal(c.get("jwtPayload").keyId, c.req.valid("param").id);
+  if (keyRefused) return fail(c, "forbidden", keyRefused);
   const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id, secrets);
   return r.ok ? ok(c, { deploymentStatus: "assigned" as const }) : fail(c, r.code, r.message);
 });

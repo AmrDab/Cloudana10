@@ -3,9 +3,14 @@
  *
  * GET  /v1/auth/nonce?address=0x…  — issue a single-use sign-in message
  * POST /v1/auth/login              — verify the signature over that message, return a JWT
+ *
+ * A plain wallet's signature (EOA) is checked offline. A smart wallet's (ERC-1271, or ERC-6492 for one not deployed
+ * yet) is checked on chain through CHAIN_RPC_URL (else RPC_URL) on CHAIN_NETWORK, within SIGNIN_RPC_TIMEOUT_MS; with
+ * neither set, only plain wallets sign in.
  */
 import { createRoute, z } from "@hono/zod-openapi";
-import { verifyMessage } from "viem";
+import { createPublicClient, http, verifyMessage, type Hex } from "viem";
+import { base, baseSepolia } from "viem/chains";
 import { consumeNonce, generateToken, issueNonce, revokeToken } from "../../middleware/auth.js";
 import { normalizeAddress } from "../../lib/eth.js";
 import { fail, ok } from "../../lib/http.js";
@@ -37,6 +42,36 @@ authRouter.openapi(nonceRoute, async (c) => {
   return c.json(await issueNonce(address), 200);
 });
 
+const SIGNIN_RPC_TIMEOUT_MS = 5_000;
+
+/** "valid", "invalid", or "unavailable" when a smart-wallet check could not reach the chain in time. */
+async function checkSignInSignature(address: Hex, message: string, signature: Hex): Promise<"valid" | "invalid" | "unavailable"> {
+  try {
+    if (await verifyMessage({ address, message, signature })) return "valid";
+  } catch {
+    /* not an EOA signature: maybe a smart wallet's */
+  }
+  const env = getEnv();
+  const rpc = env.CHAIN_RPC_URL ?? env.RPC_URL;
+  if (!rpc) return "invalid";
+  const client = createPublicClient({
+    chain: env.CHAIN_NETWORK === "base" ? base : baseSepolia,
+    transport: http(rpc, { timeout: SIGNIN_RPC_TIMEOUT_MS, retryCount: 0 }),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"unavailable">((resolve) => {
+    timer = setTimeout(() => resolve("unavailable"), SIGNIN_RPC_TIMEOUT_MS);
+  });
+  try {
+    // viem answers false for a signature the wallet contract rejects; it throws only when the chain cannot be read.
+    return await Promise.race([client.verifyMessage({ address, message, signature }).then((ok): "valid" | "invalid" => (ok ? "valid" : "invalid")), late]);
+  } catch {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const loginSchema = z.object({
   address: addressSchema,
   message: z.string().min(1).max(512),
@@ -57,6 +92,7 @@ const loginRoute = createRoute({
       },
     },
     401: { description: "Invalid signature or nonce" },
+    503: { description: "A smart-wallet signature could not be checked on chain right now: sign a new message and retry" },
   },
 });
 
@@ -69,17 +105,11 @@ authRouter.openapi(loginRoute, async (c) => {
     return fail(c, "unauthorized", "Unknown, expired or already-used sign-in message");
   }
 
-  let valid = false;
-  try {
-    valid = await verifyMessage({
-      address: address as `0x${string}`,
-      message,
-      signature: signature as `0x${string}`,
-    });
-  } catch {
-    valid = false;
+  const checked = await checkSignInSignature(address as Hex, message, signature as Hex);
+  if (checked === "unavailable") {
+    return fail(c, "service_unavailable", "Could not check the smart-wallet signature on chain right now: request a new sign-in message and try again");
   }
-  if (!valid) return fail(c, "unauthorized", "Invalid signature");
+  if (checked !== "valid") return fail(c, "unauthorized", "Invalid signature");
 
   const token = await generateToken(address, "user");
   return c.json({ token, expiresIn: getEnv().JWT_TTL_SECONDS, address: normalizeAddress(address) }, 200);

@@ -7,7 +7,8 @@
  *    Verification accepts JWT_SECRET and, during a rotation, JWT_SECRET_PREVIOUS, so a secret can change without
  *    signing everyone out;
  *  - a developer API key `cld_sk_…` (services/api-keys.service.ts): scoped, revocable, hashed at rest. It never
- *    reaches key management, credits, payments or provider state (`scopeFor`).
+ *    reaches key management, credits, payments or provider state (`scopeFor`). A key limited to one deployment
+ *    reaches only that deployment's routes (`withinDeployment`).
  */
 import type { Context, Next } from "hono";
 import { createMiddleware } from "hono/factory";
@@ -58,6 +59,9 @@ export async function resolveBearer(token: string, method: string, path: string)
       throw err;
     }
     if (!caller) return { error: { code: "unauthorized", message: "Unknown, expired or revoked API key" } };
+    if (caller.deploymentId && !withinDeployment(path, caller.deploymentId)) {
+      return { error: { code: "forbidden", message: `This API key works only on /v1/deployments/${caller.deploymentId} and its sub-routes` } };
+    }
     const need = scopeFor(method, path);
     if (!need) return { error: { code: "forbidden", message: "This endpoint needs a wallet session, not an API key" } };
     if (!caller.scopes.includes(need)) return { error: { code: "forbidden", message: `This API key lacks the "${need}" scope` } };
@@ -75,6 +79,22 @@ export async function resolveBearer(token: string, method: string, path: string)
     throw err;
   }
   return payload ? { payload } : { error: { code: "unauthorized", message: "Invalid, expired or revoked token" } };
+}
+
+/**
+ * True when `path` is /v1/deployments/{id} or one of its sub-routes, for exactly this id. Strict on purpose: the id
+ * segment must equal it byte for byte (no prefix match, no %2F inside it), and nothing after it may be encoded, empty,
+ * "." or "..", so no spelling of a path reaches another deployment or another route.
+ */
+export function withinDeployment(path: string, deploymentId: string): boolean {
+  const p = path.replace(/\/+$/, "");
+  const base = `/v1/deployments/${deploymentId}`;
+  if (p === base) return true;
+  if (!p.startsWith(base + "/")) return false;
+  return p
+    .slice(base.length + 1)
+    .split("/")
+    .every((seg) => seg !== "" && seg !== "." && seg !== ".." && !seg.includes("%"));
 }
 
 /**

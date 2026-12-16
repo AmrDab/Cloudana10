@@ -247,6 +247,7 @@ CREATE TABLE IF NOT EXISTS deployments (
   seal_timeouts INTEGER NOT NULL DEFAULT 0, -- endpoint replica re-queues for secrets never sealed; DEPLOY_START_ATTEMPTS abandon the endpoint
   volume_node TEXT,                        -- workstation started again on the node holding its volume: never re-placed elsewhere
   volume_billed_at INTEGER,                -- stopped with its volume kept: storage billed up to here (null: from stopped_at)
+  created_by_key TEXT,                     -- the API key that created it (null: a wallet session); its spend counts to that key
   labels_json TEXT                         -- the owner's labels, a JSON object of key → value (docs/AGENT_API.md); NULL = none
 );
 CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner, created_at DESC);
@@ -295,7 +296,9 @@ CREATE INDEX IF NOT EXISTS idx_endpoint_keys_dep ON endpoint_keys(deployment_id,
 -- Developer API keys (ENGINEERING_BACKLOG B-7): sha256 of the token, JSON scopes, optional expiry, revocation time.
 CREATE TABLE IF NOT EXISTS api_keys (
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE,
-  scopes TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+  scopes TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER,
+  monthly_cap_ucld INTEGER,  -- the key's own monthly hosting cap (docs/SPEND_CAPS.md); null: none
+  deployment_id TEXT         -- the key works only on this deployment's routes; null: any
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_owner ON api_keys(owner, created_at DESC);
 -- Report a problem (docs/V4_VERIFIED_SERVICES.md §5): one row per report; ≤ 5 per owner per UTC day.
@@ -359,3 +362,12 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key)
 );
 CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at);
+-- API key caps and spend webhooks (docs/SPEND_CAPS.md; src/db/migrations-agent-budgets.ts).
+CREATE INDEX IF NOT EXISTS idx_deployments_created_by_key ON deployments(created_by_key) WHERE created_by_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS account_webhooks (owner TEXT PRIMARY KEY, url TEXT NOT NULL, secret TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- The outbox: once_key makes each cap alert at most once per month; the cron delivers rows with done_at NULL.
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, type TEXT NOT NULL, once_key TEXT UNIQUE, data_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_events_due ON webhook_events(created_at) WHERE done_at IS NULL;

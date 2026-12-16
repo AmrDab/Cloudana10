@@ -8,6 +8,10 @@
  *
  * Lookups are cached per isolate for API_KEY_CACHE_SECONDS (positive results only), so a revocation made in another
  * isolate takes effect within that window; in the isolate that revoked, at once.
+ *
+ * A key may also carry its own monthly hosting cap (spend-caps.service keyCapRefusal) and may be limited to one
+ * deployment (middleware/auth.ts resolveBearer refuses every other path). Both are set by the wallet only: a key
+ * cannot reach /v1/keys, so it can never change its own or another key's cap.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { getD1 } from "../lib/storage.js";
@@ -29,6 +33,10 @@ export interface ApiKey {
   lastUsedAt: number | null;
   expiresAt: number | null;
   revokedAt: number | null;
+  /** The key's own monthly hosting cap in µCLD (docs/SPEND_CAPS.md); null: none, only the account cap applies. */
+  monthlyCapUcld: number | null;
+  /** The key works only on this deployment's routes; null: on any. */
+  deploymentId: string | null;
 }
 
 interface Row {
@@ -42,6 +50,8 @@ interface Row {
   last_used_at: number | null;
   expires_at: number | null;
   revoked_at: number | null;
+  monthly_cap_ucld: number | null;
+  deployment_id: string | null;
 }
 
 const hashKey = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -54,11 +64,13 @@ const view = (r: Row): ApiKey => ({
   lastUsedAt: r.last_used_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
+  monthlyCapUcld: r.monthly_cap_ucld ?? null,
+  deploymentId: r.deployment_id ?? null,
 });
 
 export type CreateKeyResult =
   | { ok: true; key: ApiKey & { token: string } }
-  | { ok: false; code: "conflict" | "validation_failed"; message: string };
+  | { ok: false; code: "conflict" | "validation_failed" | "not_found"; message: string };
 
 /** Mint a key for `owner`. The token is returned once; only its hash is stored. */
 export async function createApiKey(
@@ -67,11 +79,18 @@ export async function createApiKey(
   scopes: readonly Scope[],
   expiresInDays?: number,
   now = Date.now(),
+  limits: { monthlyCapUcld?: number; deploymentId?: string } = {},
 ): Promise<CreateKeyResult> {
   const who = normalizeAddress(owner);
   const unique = [...new Set(scopes)].filter((s): s is Scope => (SCOPES as readonly string[]).includes(s));
   if (unique.length === 0) return { ok: false, code: "validation_failed", message: `scopes must include at least one of ${SCOPES.join(", ")}` };
   const db = getD1();
+  if (limits.deploymentId !== undefined) {
+    // A key limited to one deployment creates nothing, so nothing would ever count to a cap of its own.
+    if (limits.monthlyCapUcld !== undefined) return { ok: false, code: "validation_failed", message: DEPLOYMENT_KEY_CAP };
+    const mine = await db.prepare("SELECT 1 AS x FROM deployments WHERE id = ? AND owner = ? AND parent_id IS NULL").bind(limits.deploymentId, who).first();
+    if (!mine) return { ok: false, code: "not_found", message: "deploymentId: no such deployment of yours" };
+  }
   const live = await db
     .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
     .bind(who, now)
@@ -89,10 +108,14 @@ export async function createApiKey(
     lastUsedAt: null,
     expiresAt: expiresInDays ? now + expiresInDays * 86_400_000 : null,
     revokedAt: null,
+    monthlyCapUcld: limits.monthlyCapUcld ?? null,
+    deploymentId: limits.deploymentId ?? null,
   };
   await db
-    .prepare("INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt)
+    .prepare(
+      "INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at, monthly_cap_ucld, deployment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId)
     .run();
   return { ok: true, key: { ...key, token } };
 }
@@ -104,6 +127,21 @@ export async function listApiKeys(owner: string): Promise<ApiKey[]> {
     .bind(normalizeAddress(owner))
     .all<Row>();
   return (res.results ?? []).map(view);
+}
+
+const DEPLOYMENT_KEY_CAP = "monthlyCap: a key limited to one deployment creates none, so no spend counts to it; cap the account or the key that created the deployment";
+
+export type KeyCapResult = { ok: true; key: ApiKey } | { ok: false; code: "not_found" | "validation_failed"; message: string };
+
+/** Set (a number) or remove (null) the monthly cap of one of the owner's keys. Wallet session only (routes/v1/keys.ts). */
+export async function setKeyCap(owner: string, id: string, monthlyCapUcld: number | null): Promise<KeyCapResult> {
+  const who = normalizeAddress(owner);
+  const db = getD1();
+  const row = await db.prepare("SELECT * FROM api_keys WHERE id = ? AND owner = ?").bind(id, who).first<Row>();
+  if (!row) return { ok: false, code: "not_found", message: "key not found" };
+  if (monthlyCapUcld !== null && row.deployment_id) return { ok: false, code: "validation_failed", message: DEPLOYMENT_KEY_CAP };
+  await db.prepare("UPDATE api_keys SET monthly_cap_ucld = ? WHERE id = ? AND owner = ?").bind(monthlyCapUcld, id, who).run();
+  return { ok: true, key: view({ ...row, monthly_cap_ucld: monthlyCapUcld }) };
 }
 
 /** Revoke one of the owner's live keys. False when it is not theirs or already revoked. */
@@ -121,6 +159,8 @@ export interface KeyCaller {
   owner: string;
   keyId: string;
   scopes: Scope[];
+  /** Set: the key works only on this deployment's routes. */
+  deploymentId: string | null;
 }
 
 const cache = new Map<string, { caller: KeyCaller; until: number; touched: number }>();
@@ -159,7 +199,7 @@ export async function authenticateApiKey(token: string, now = Date.now()): Promi
   }
   if (!row || row.revoked_at !== null || (row.expires_at !== null && row.expires_at <= now)) return null;
   const entry = {
-    caller: { owner: row.owner, keyId: row.id, scopes: JSON.parse(row.scopes) as Scope[] },
+    caller: { owner: row.owner, keyId: row.id, scopes: JSON.parse(row.scopes) as Scope[], deploymentId: row.deployment_id ?? null },
     // The cache never outlives the key: an expiry inside the window ends the entry there.
     until: Math.min(now + getEnv().API_KEY_CACHE_SECONDS * 1000, row.expires_at ?? Number.POSITIVE_INFINITY),
     touched: 0,
@@ -184,12 +224,15 @@ export function forgetApiKeyCache(): void {
 
 /**
  * The scope a request needs when made with an API key; null = never with a key (wallet session only): key
- * management, credits and payments, provider and fleet state, session endpoints.
+ * management, credits and payments, provider and fleet state, session endpoints, the account's spend webhook.
  */
 export function scopeFor(method: string, path: string): Scope | null {
   const p = path.replace(/\/+$/, "");
   const under = (base: string) => p === base || p.startsWith(base + "/");
-  if (under("/v1/keys") || under("/v1/auth") || under("/v1/payments") || under("/v1/dev") || under("/v1/providers") || under("/v1/fleets") || under("/v1/nodes")) {
+  if (
+    under("/v1/keys") || under("/v1/auth") || under("/v1/payments") || under("/v1/dev") || under("/v1/providers") || under("/v1/fleets") ||
+    under("/v1/nodes") || under("/v1/account/webhook")
+  ) {
     return null;
   }
   if (method === "GET" || method === "HEAD") return "read";

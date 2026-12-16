@@ -24,7 +24,8 @@ import { getEnv } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { getBalanceUcld, hold, release } from "./balance.service.js";
-import { getSpendCap, monthToDateUcld, spendCapRefusal } from "./spend-caps.service.js";
+import { getKeyCap, getSpendCap, keyCapRefusal, keyMonthToDateUcld, monthToDateUcld, spendCapRefusal } from "./spend-caps.service.js";
+import { queueEvent } from "./webhooks.service.js";
 import {
   HOUR_MS,
   SEALED_V2_MIN_AGENT,
@@ -205,16 +206,28 @@ async function settleElapsed(row: DeploymentRow, now: number): Promise<void> {
     await endFresh(row.id, "out of credits", now);
     return;
   }
-  if (!(await endDeployment({ ...row, status: "queued", node: null, last_billed_at: null, held_ucld: remaining }, "stopped", "out of credits", { acked: true, level: "warn", now }))) {
+  if (await endDeployment({ ...row, status: "queued", node: null, last_billed_at: null, held_ucld: remaining }, "stopped", "out of credits", { acked: true, level: "warn", now })) {
+    await queueStopped(row, "out of credits", now);
+  } else {
     await endFresh(row.id, "out of credits", now);
   }
 }
 
-/** The row moved (another node claimed it) between a claim and the end: end whatever it is now, never leave it running on nothing. */
+/**
+ * The row moved (another node claimed it) between a claim and the end: end whatever it is now, never leave it running
+ * on nothing. Every caller is billing (out of credits, a spend cap): the owner's webhook hears of it.
+ */
 async function endFresh(id: string, reason: string, now: number): Promise<void> {
   const fresh = await getDeploymentRow(id);
   if (!fresh || fresh.status === "stopped" || fresh.status === "failed") return;
-  await endDeployment(fresh, "stopped", reason, { acked: false, level: "warn", now });
+  if (await endDeployment(fresh, "stopped", reason, { acked: false, level: "warn", now })) await queueStopped(fresh, reason, now);
+}
+
+/** `deployment.stopped` for the owner's webhook (webhooks.service); never fails the billing that stopped it. */
+async function queueStopped(row: DeploymentRow, reason: string, now: number): Promise<void> {
+  await queueEvent(row.owner, "deployment.stopped", { deploymentId: row.parent_id ?? row.id, ...(row.parent_id && { replicaId: row.id }), name: row.name, reason }, null, now).catch((err) =>
+    log.api.warn("[deployments] deployment.stopped event not queued:", err),
+  );
 }
 
 /**
@@ -658,7 +671,7 @@ async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node
     return { ok: false, code: "conflict", message: `its fleet ${pin} was revoked or removed; a pinned deployment runs on no other fleet — deploy it anew` };
   }
   const price = row.price_ucld_per_hour;
-  const capped = await spendCapRefusal(row.owner, price, now);
+  const capped = (await spendCapRefusal(row.owner, price, now)) ?? (await keyCapRefusal(row.created_by_key, price, now));
   if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
   const reseal = row.sealed_env !== null;
@@ -734,7 +747,7 @@ export async function startAgain(owner: string, id: string, secrets?: { sealedEn
   const refused = await resumeRefusal(row);
   if (refused) return { ok: false, code: "conflict", message: refused };
   const price = row.price_ucld_per_hour;
-  const capped = await spendCapRefusal(row.owner, price, now);
+  const capped = (await spendCapRefusal(row.owner, price, now)) ?? (await keyCapRefusal(row.created_by_key, price, now));
   if (capped) return { ok: false, code: "unprocessable", message: capped };
   if (!(await hold(row.owner, price))) return { ok: false, code: "unprocessable", message: `Insufficient credits: the first hour costs ${price} µCLD` };
   const [takes, binds] = nodeTakes(row.node, row, resumeCapabilities(row));
@@ -1015,23 +1028,34 @@ export type QuoteResult =
       balanceUcld: number;
       capacityNow: boolean;
       spendCap: { allowed: boolean; monthlyCapUcld: number | null; monthToDateUcld: number };
+      /** The calling API key's own cap (docs/SPEND_CAPS.md); null for a wallet session. */
+      keyCap: { allowed: boolean; monthlyCapUcld: number | null; monthToDateUcld: number } | null;
     }
   | Exclude<Awaited<ReturnType<typeof prepareDeployment>>, { ok: true }>;
 
 /**
  * POST /v1/quote: what POST /v1/deployments with the same body would hold, and whether it would go through now —
  * the same checks and price (prepareDeployment), the caller's spendable balance, the monthly cap's verdict on the
- * hold (spendCapRefusal) and live capacity. Nothing is held or written.
+ * hold (spendCapRefusal), the calling key's cap (keyCapRefusal) and live capacity. Nothing is held or written, and no
+ * spend alert is raised.
  */
 export async function quoteDeployment(input: CreateInput, now = Date.now()): Promise<QuoteResult> {
   const p = await prepareDeployment(input);
   if (!p.ok) return p;
-  const [balance, cap, mtd, refusal, capacity] = await Promise.all([
+  const key = input.createdByKey;
+  const [balance, cap, mtd, refusal, capacity, keyCap] = await Promise.all([
     getBalanceUcld(p.owner),
     getSpendCap(p.owner),
     monthToDateUcld(p.owner, now),
-    spendCapRefusal(p.owner, p.holdUcld, now),
+    spendCapRefusal(p.owner, p.holdUcld, now, false),
     capacityNow(input.kind, p.spec, now),
+    key
+      ? Promise.all([getKeyCap(key), keyMonthToDateUcld(key, now), keyCapRefusal(key, p.holdUcld, now, false)]).then(([k, spent, no]) => ({
+          allowed: no === null,
+          monthlyCapUcld: k?.monthlyCapUcld ?? null,
+          monthToDateUcld: spent,
+        }))
+      : null,
   ]);
   return {
     ok: true,
@@ -1041,6 +1065,7 @@ export async function quoteDeployment(input: CreateInput, now = Date.now()): Pro
     balanceUcld: balance.balanceUcld,
     capacityNow: capacity,
     spendCap: { allowed: refusal === null, monthlyCapUcld: cap?.monthlyCapUcld ?? null, monthToDateUcld: mtd },
+    keyCap,
   };
 }
 
@@ -1471,11 +1496,14 @@ async function bill(node: string, now: number): Promise<void> {
       }
       const paid = await chargeHour(row, fee, now);
       await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
-      // The owner's monthly cap (docs/SPEND_CAPS.md): the hour just served is billed; the next is not held, and the
-      // row ends from a fresh read exactly as when credits run out.
-      const capped = await spendCapRefusal(row.owner, fee, now);
-      if (capped) {
+      // The owner's monthly cap, then the creating key's (docs/SPEND_CAPS.md): the hour just served is billed; the next
+      // is not held, and the row ends from a fresh read exactly as when credits run out.
+      if (await spendCapRefusal(row.owner, fee, now)) {
         await endFresh(row.id, "monthly spend cap reached", now);
+        break;
+      }
+      if (await keyCapRefusal(row.created_by_key, fee, now)) {
+        await endFresh(row.id, "API key spend cap reached", now);
         break;
       }
       if (await hold(row.owner, fee)) {
@@ -1538,11 +1566,12 @@ async function billKeptVolumes(node: string, now: number): Promise<void> {
       if ((claimed.meta?.changes ?? 0) === 0) break; // started again, purged or billed by a concurrent beat
       from = next;
       if (fee <= 0) continue;
-      // The owner's monthly cap (docs/SPEND_CAPS.md) holds for storage too: a capped hour is not charged, like one without credits.
-      const capped = await spendCapRefusal(row.owner, fee, now);
+      // The owner's monthly cap and the creating key's (docs/SPEND_CAPS.md) hold for storage too: a capped hour is not
+      // charged, like one without credits.
+      const capped = (await spendCapRefusal(row.owner, fee, now)) ? "monthly spend cap reached" : (await keyCapRefusal(row.created_by_key, fee, now)) ? "API key spend cap reached" : null;
       const paid = !capped && (await hold(row.owner, fee)) && (await chargeHour(row, fee, now));
       if (!paid) {
-        const why = capped ? "monthly spend cap reached" : "out of credits";
+        const why = capped ?? "out of credits";
         await addEvent(row.id, "warn", `kept volume: ${fee} µCLD for an hour of storage not charged (${why}); it stays until ${new Date(until).toISOString()}`, now);
         break;
       }

@@ -1,9 +1,13 @@
-/** GET /v1/account — the signed-in wallet's credits in µCLD; GET/PUT/DELETE /v1/account/spend-cap — its monthly hosting cap. */
+/**
+ * GET /v1/account — the signed-in wallet's credits in µCLD; GET/PUT/DELETE /v1/account/spend-cap — its monthly hosting
+ * cap; GET/PUT/DELETE /v1/account/webhook and POST /v1/account/webhook/test — its spend webhook (wallet session only).
+ */
 import { createRoute, z } from "@hono/zod-openapi";
-import { ok } from "../../lib/http.js";
+import { fail, ok } from "../../lib/http.js";
 import { getBalanceUcld } from "../../services/balance.service.js";
 import { clearSpendCap, monthStart, monthToDateUcld, setSpendCap, spendStatus } from "../../services/spend-caps.service.js";
 import { usdToUcld } from "../../services/deployment-spec.js";
+import { deleteWebhook, getWebhook, sendTestEvent, setWebhook, WEBHOOK_URL_MAX, webhookUrlProblem } from "../../services/webhooks.service.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 
 export const accountRouter = createRouter();
@@ -111,3 +115,99 @@ const deleteSpendCapRoute = createRoute({
 });
 
 accountRouter.openapi(deleteSpendCapRoute, async (c) => ok(c, { removed: await clearSpendCap(c.get("jwtPayload").sub) }));
+
+// ── Spend webhook (docs/SPEND_CAPS.md "Webhooks") ─────────────────────────────────────────────────────────────────
+// Wallet session only, reads included (scopeFor gives a key no scope under /v1/account/webhook): a leaked key can
+// neither silence the alerts nor point them elsewhere.
+
+const WebhookSchema = z.object({
+  status: z.literal("success"),
+  url: z.string().nullable().openapi({ description: "Null when no webhook is set" }),
+  createdAt: z.number().int().nullable(),
+  updatedAt: z.number().int().nullable(),
+});
+
+const getWebhookRoute = createRoute({
+  method: "get",
+  path: "/account/webhook",
+  tags: ["Account"],
+  description: "Your spend webhook, if any (never its secret). Wallet session only.",
+  security: BEARER_AUTH,
+  responses: responses({ 200: json(WebhookSchema, "The webhook") }, 401, 403),
+});
+
+accountRouter.openapi(getWebhookRoute, async (c) => {
+  const w = await getWebhook(c.get("jwtPayload").sub);
+  return ok(c, { url: w?.url ?? null, createdAt: w?.createdAt ?? null, updatedAt: w?.updatedAt ?? null });
+});
+
+const putWebhookRoute = createRoute({
+  method: "put",
+  path: "/account/webhook",
+  tags: ["Account"],
+  description:
+    "Register your spend webhook, or change its URL (https, a public host name, no IP address). Events: spend_cap.80, " +
+    "spend_cap.100, key_cap.80, key_cap.100, deployment.stopped. A new webhook answers with its signing secret, once; " +
+    "changing the URL keeps the secret (delete and register again for a new one). Wallet session only.",
+  security: BEARER_AUTH,
+  request: { body: { required: true, content: { "application/json": { schema: z.object({ url: z.string().min(1).max(WEBHOOK_URL_MAX) }) } } } },
+  responses: responses(
+    { 200: json(WebhookSchema.extend({ secret: z.string().nullable().openapi({ description: "Shown once, when the webhook is created; null after" }) }), "The webhook now in force") },
+    400,
+    401,
+    403,
+    503,
+  ),
+});
+
+accountRouter.openapi(putWebhookRoute, async (c) => {
+  const { url } = c.req.valid("json");
+  const problem = webhookUrlProblem(url);
+  if (problem) return fail(c, "validation_failed", problem);
+  const r = await setWebhook(c.get("jwtPayload").sub, url);
+  if (!r) return fail(c, "not_configured", "Webhooks are not configured on this server (no key to seal their secrets)");
+  return ok(c, { ...r.webhook, secret: r.secret });
+});
+
+const deleteWebhookRoute = createRoute({
+  method: "delete",
+  path: "/account/webhook",
+  tags: ["Account"],
+  description: "Remove your spend webhook; events not yet delivered are dropped. Wallet session only.",
+  security: BEARER_AUTH,
+  responses: responses({ 200: json(z.object({ status: z.literal("success"), removed: z.boolean() }), "Removed (false when none was set)") }, 401, 403),
+});
+
+accountRouter.openapi(deleteWebhookRoute, async (c) => ok(c, { removed: await deleteWebhook(c.get("jwtPayload").sub) }));
+
+const testWebhookRoute = createRoute({
+  method: "post",
+  path: "/account/webhook/test",
+  tags: ["Account"],
+  description: "Send one webhook.test event to your webhook now, signed like every event, and say how it went. Wallet session only.",
+  security: BEARER_AUTH,
+  responses: responses(
+    {
+      200: json(
+        z.object({
+          status: z.literal("success"),
+          delivered: z.boolean().openapi({ description: "True when your endpoint answered 2xx within 5 s" }),
+          responseStatus: z.number().int().nullable().openapi({ description: "Your endpoint's HTTP status; null when it did not answer" }),
+        }),
+        "The delivery attempt",
+      ),
+    },
+    401,
+    403,
+    404,
+    429,
+  ),
+});
+
+accountRouter.openapi(testWebhookRoute, async (c) => {
+  const r = await sendTestEvent(c.get("jwtPayload").sub);
+  if (!r) return fail(c, "not_found", "no webhook is set: PUT /v1/account/webhook first");
+  // Only the outcome and the status: never an error text or the receiver's body, so the test send reveals nothing more
+  // about what the URL points at.
+  return ok(c, { delivered: r.ok, responseStatus: r.status ?? null });
+});

@@ -54,7 +54,7 @@ app.get("/metrics", (c) =>
 
 /**
  * The Worker's cron (worker.ts scheduled(), every minute) on a timer: node duties (dead-node requeue, start
- * timeouts, preemption, matmul assignment), the price controller and the deposit watcher. One failing duty never
+ * timeouts, preemption, matmul assignment), the price controller, the deposit watcher and spend webhook deliveries. One failing duty never
  * blocks the others; overlapping runs are skipped.
  */
 let cronRunning = false;
@@ -62,17 +62,19 @@ async function cronTick(): Promise<void> {
   if (cronRunning) return;
   cronRunning = true;
   try {
-    const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { sweepChallenges }] = await Promise.all([
+    const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { sweepChallenges }, { deliverWebhooks }] = await Promise.all([
       import("./services/deployment-duties.service.js"),
       import("./services/pricing.service.js"),
       import("./services/deposit-watcher.service.js"),
       import("./services/jobs.service.js"),
+      import("./services/webhooks.service.js"),
     ]);
     const jobs: Array<[string, () => Promise<unknown>]> = [
       ["duties", () => runDutiesCron()],
       ["challenges", () => sweepChallenges()],
       ["price", () => runPriceControllerCron()],
       ["deposits", () => runDepositWatcherCron()],
+      ["webhooks", () => deliverWebhooks()],
     ];
     for (const [name, run] of jobs) {
       try {
