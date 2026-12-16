@@ -15,7 +15,47 @@ import { sectionFor } from "./anchors";
 import { WorldMap } from "./WorldMap";
 import "./paper.css";
 
-const PAPER = "#F3F1EC";
+/** The page colour behind the sheet, per theme (paper.css --paper). */
+const PAPER = { light: "#F3F1EC", dark: "#141412" } as const;
+type Theme = keyof typeof PAPER;
+
+/** Light or dark: index.html sets html[data-theme] before first paint; the toggle flips it and remembers the choice. */
+function useTheme(): [Theme, () => void] {
+  const [theme, setTheme] = useState<Theme>(() =>
+    typeof document !== "undefined" && document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+  );
+  const toggle = useCallback(() => {
+    setTheme((t) => {
+      const next: Theme = t === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try {
+        localStorage.setItem("cld.theme", next);
+      } catch {
+        /* storage off: the choice lasts for this page only */
+      }
+      return next;
+    });
+  }, []);
+  return [theme, toggle];
+}
+
+function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
+  const dark = theme === "dark";
+  return (
+    <button type="button" className="pp-theme" onClick={onToggle} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}>
+      {dark ? (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2v2.2M12 19.8V22M2 12h2.2M19.8 12H22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" />
+        </svg>
+      )}
+    </button>
+  );
+}
 
 const NAV = [
   { label: "Run", href: "#run" },
@@ -56,8 +96,8 @@ function Mark() {
         <path d="M19 14.5H10a4.75 4.75 0 0 0 0 9.5h7" />
         <path d="M13.5 19.5H22a4.5 4.5 0 0 0 .6-8.96A6.5 6.5 0 0 0 10.2 12" />
       </g>
-      <circle cx="19" cy="14.5" r="2" fill={PAPER} stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="13.5" cy="19.5" r="2" fill={PAPER} stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="19" cy="14.5" r="2" style={{ fill: "var(--paper)" }} stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="13.5" cy="19.5" r="2" style={{ fill: "var(--paper)" }} stroke="currentColor" strokeWidth="1.6" />
     </svg>
   );
 }
@@ -98,16 +138,17 @@ export function Paper() {
   const [menu, setMenu] = useState(false);
   const hidden = useHideOnScroll() && !menu;
   const { data, offline } = useNetwork();
+  const [theme, toggleTheme] = useTheme();
 
   // Paper behind the page too (overscroll, the strip under the sheet on phones); restored on leave.
   useEffect(() => {
     const html = document.documentElement;
     const prev = html.style.backgroundColor;
-    html.style.backgroundColor = PAPER;
+    html.style.backgroundColor = PAPER[theme];
     return () => {
       html.style.backgroundColor = prev;
     };
-  }, []);
+  }, [theme]);
 
   // Deep links (/#cld, and the old /#services /#pays /#status the lab still uses) land on their section.
   useEffect(() => {
@@ -140,6 +181,7 @@ export function Paper() {
         <nav aria-label="Primary" className="pp-nav">
           {NAV.map(link)}
         </nav>
+        <ThemeToggle theme={theme} onToggle={toggleTheme} />
         <div className="pp-cta">
           <a href="/control" className="pp-btn ghost">Open console</a>
           <button type="button" onClick={() => openWaitlist()} className="pp-btn solid">Join the waitlist</button>
@@ -160,13 +202,14 @@ export function Paper() {
       <main>
         <section className="pp-hero">
           <div className="pp-copy">
-            <p className="pp-eyebrow">Decentralized datacenter · Base Sepolia testnet</p>
+            <p className="pp-eyebrow">The open cloud · Base Sepolia testnet</p>
             <h1>
               The proof
               <br />
               <em>is the work.</em>
             </h1>
             <p className="pp-lede">
+              A workload orchestration layer for distributed data infrastructures: open code, open supply, open pricing.
               Send a job; the network picks the hardware and returns the result with its proof. Only checked work mints CLD.
             </p>
             <div className="pp-btns">

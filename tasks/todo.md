@@ -9,6 +9,53 @@
 - [ ] 8 Claimable starter tier replacing the faucet
 - [ ] 9 Directory listings, bring-your-own-model templates
 
+# Mainnet (plan 2026-12-15; owner: "i want to go mainnet")
+
+Base mainnet, real value, CLD settled in the user's own wallet (Stripe stays off). Each "before mainnet" item was
+checked against the code on 2026-12-15. The audit, the lawyer and the liquidity money take longest, so contract work
+comes first and freezes for the audit. Everything else runs alongside the audit.
+
+## M0 Owner decisions (needed before contract work freezes)
+1. Subsidy schedule. The contract has 8%/yr ×0.85 down to 1.5%; the agreed schedule is 4% of genesis/yr, halving every 4 yr, 1% floor. Recommended: the agreed one.
+2. ρ. Code caps it at 0.04, so paying yourself never returns more than you paid; the old table says 0.25. Recommended: keep 0.04.
+3. Emergency pause. Recommended: yes. The guardian can pause deposits and epoch posting; claims and refunds stay open.
+4. Getting unspent escrow back. Today the escrow is one pool and users can't withdraw. Recommended: refunds go out as leaves in the epoch root, through the same claim path, with no new trust.
+5. Guardian. A mainnet Safe with at least one signer who isn't you, plus a veto-only hot key for the watcher (worst case it delays payouts).
+
+## M1 Contracts (Claude; frozen for the audit)
+- [ ] OpenZeppelin TimelockController (48 h) holds the admin roles; the Safe proposes and executes; the guardian keeps instant veto
+- [ ] 100M genesis through OZ VestingWallets: Treasury 40 (6-month cliff, 48-month vest), Team 20 (12-month cliff + 36 months), Ecosystem 25 (≤10%/yr), Liquidity 10 to the Safe, Testnet retro 5 held until counsel decides
+- [ ] Subsidy schedule per M0.1; pause per M0.3; refund leaves per M0.4; veto-only role per M0.5
+- [ ] Mainnet parameters: epoch 86400, veto 86400, lane-B vest 604800
+- [ ] Base mainnet (8453) in hardhat, `shared/addresses.base.json`, keeper chain selection
+- [ ] Fuzz/invariant tests (supply ceiling, fee-split bounds, no double claim, refunds never exceed deposits); internal review by a separate agent; freeze tag
+
+## M2 Audit (owner picks firm and budget; Claude prepares the package)
+- [ ] Scope, threat model, design doc, test and coverage report, deployment script walkthrough
+- [ ] Fix the findings, re-review, publish the report
+
+## M3 Off-chain (Claude; alongside the audit)
+- [ ] API mainnet config: TESTNET_CREDITS off, `/v1/dev/credits` and faucet routes gone, testnet balances not carried over ("founding provider" status only)
+- [ ] Epochs 86400 and lane-B vest 604800 in the API, with a migration for pending `reward_entries`
+- [ ] Cluster gate N_MIN 5 / S_CAP 0.34; heartbeat 30 s; subsidy budget from the on-chain allowance only
+- [ ] H3 guardian watcher (keeper): checks each posted root against the API's leaves and vetoes on a mismatch; alerts on a late keeper, a low poster balance and a poster key used from anywhere else
+- [ ] Pay in the user's wallet: swap USDC→CLD (1% max slippage, refuse at >10% deviation) then `deposit()`; Coinbase Onramp for cards
+- [ ] Price: launch at a fixed rate, then a 1 h pool TWAP behind a flag once the pool is deep enough; nCLD ledger unit
+- [ ] Free tier with caps (or none at launch: owner decision)
+- [ ] Docs match the code (86/12/2, ρ 0.04, subsidy schedule, the old CLD_USD_RATE text)
+
+## M4 Owner
+- [ ] Counsel: token classification, payment facilitation, provider income at mint, retro allocation, free tier
+- [ ] Audit firm and budget
+- [ ] Liquidity for the CLD/USDC pool (panel estimate ≥$250k, ≥30× daily fees) and the launch price
+- [ ] Mainnet Safe (2-of-3, one signer not the owner); fresh deployer and poster keys that never touch the repo
+- [ ] Coinbase Developer Platform account (Onramp); abuse@/privacy@ mailboxes, DMCA agent
+
+## M5 Launch day
+Owner deploys with the fresh key → verify on Basescan → Safe and timelock take the roles, deployer has none (checked
+on-chain) → seed the pool → switch the API and keeper to mainnet → one canary epoch with Cloudana's own jobs →
+open deposits.
+
 # Hosting foundations: host any workload, anywhere (plan 2026-12-14; owner approved "go with your recommendations, start phase A")
 
 First user: Notcho's per-user desktop computers, moving off Fly Machines. Every item is generic.
