@@ -5,7 +5,7 @@ export type OAuthScope = "read" | "jobs" | "deployments";
 export const SCOPE_WORDS: Record<OAuthScope, string> = {
   read: "See your account, balance, deployments and jobs",
   deployments: "Create, change and stop deployments, which spends your credits",
-  jobs: "Queue and cancel compute jobs, which spends your credits",
+  jobs: "Queue compute jobs, which spends your credits",
 };
 
 /** The scopes in a fixed order (read first), unknown ones dropped. */

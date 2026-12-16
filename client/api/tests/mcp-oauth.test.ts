@@ -2,13 +2,32 @@
  * OAuth sign-in for MCP clients (docs/MCP.md "Sign in with OAuth"): discovery, dynamic client registration, authorize,
  * console consent (wallet session), token (authorization_code + refresh_token), revoke. The access token is an API key.
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { setupV1Db } from "./helpers/v1-db.js";
 import { buildApp } from "../src/app.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { usdToUcld } from "../src/services/deployment-spec.js";
 import { resetEnv } from "../src/config/env.js";
+import { getD1 } from "../src/lib/storage.js";
+import { creditUcld } from "../src/services/balance.service.js";
+import { keyCapRefusal, keyMonthToDateUcld } from "../src/services/spend-caps.service.js";
+
+// Races: `afterMint` runs right after createApiKey stored a key, before the caller (a refresh) goes on.
+const race = vi.hoisted(() => ({ afterMint: null as null | (() => Promise<void>) }));
+vi.mock("../src/services/api-keys.service.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/services/api-keys.service.js")>();
+  return {
+    ...real,
+    createApiKey: async (...args: Parameters<typeof real.createApiKey>) => {
+      const r = await real.createApiKey(...args);
+      const hook = race.afterMint;
+      race.afterMint = null;
+      if (hook) await hook();
+      return r;
+    },
+  };
+});
 
 let app: ReturnType<typeof buildApp>;
 let seq = 0;
@@ -410,6 +429,84 @@ describe("full flow", () => {
     expect((await http(`/v1/keys/${k.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${jwt}` } })).status).toBe(200);
     expect((await refresh(clientId, t.body.refresh_token as string)).body.error).toBe("invalid_grant");
     expect((await keys(jwt)).filter((x) => !x.revokedAt)).toHaveLength(0);
+  });
+
+  it("a refresh keeps the spend identity: key 1's spend still counts to key 2's cap", async () => {
+    const { addr, jwt } = await wallet();
+    await creditUcld(addr, 100_000_000);
+    const { clientId, verifier, code } = await consentedCode(jwt, { cap: 10 });
+    const t = await exchange(clientId, code, verifier);
+    const [k1] = await keys(jwt);
+    // Key 1 created a deployment that was billed this month and holds the running hour.
+    const dep = crypto.randomUUID();
+    await getD1()
+      .prepare("INSERT INTO deployments (id, owner, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, created_by_key) VALUES (?, ?, 'x', 'container', '{}', 50, 'stopped', 700, ?, ?)")
+      .bind(dep, addr, Date.now(), k1.id)
+      .run();
+    await getD1()
+      .prepare("INSERT INTO deployment_bills (id, deployment_id, owner, fee_ucld, billed_at) VALUES (?, ?, ?, 300, ?)")
+      .bind(crypto.randomUUID(), dep, addr, Date.now())
+      .run();
+    expect(await keyMonthToDateUcld(k1.id)).toBe(1000);
+
+    const r = await refresh(clientId, t.body.refresh_token as string);
+    expect(r.res.status).toBe(200);
+    const k2 = (await keys(jwt)).find((k) => !k.revokedAt)!;
+    expect(k2.id).not.toBe(k1.id);
+    expect(await keyMonthToDateUcld(k2.id)).toBe(1000);
+    const listed = await (await http("/v1/keys", { headers: { Authorization: `Bearer ${jwt}` } })).json();
+    expect(listed.keys.find((k: { id: string }) => k.id === k2.id).monthToDateUcld).toBe(1000);
+
+    // Cap the connection at exactly what key 1 spent: key 2 can add nothing, through the API as through the check.
+    expect((await jsonReq("PUT", `/v1/keys/${k2.id}/cap`, { monthlyCapUcld: 1000 }, jwt)).status).toBe(200);
+    expect(await keyCapRefusal(k2.id, 1, Date.now(), false)).toMatch(/API key spend cap reached/);
+    const create = await jsonReq("POST", "/v1/deployments", { name: "web", kind: "container", spec: { image: "nginx:alpine", ports: [{ container: 80 }], cpu: 500, memMb: 512, storageMb: 1024 } }, r.body.access_token as string);
+    expect(create.status).toBe(422);
+    expect((await create.json()).error.message).toMatch(/API key spend cap reached/);
+    // And the deployment key 1 created counts as key 2's own: the cap, not "created by another key", decides a start.
+    const start = await jsonReq("POST", `/v1/deployments/${dep}/start`, {}, r.body.access_token as string);
+    expect((await start.json()).error?.message ?? "").not.toMatch(/only deployments it created/);
+  });
+
+  it("a cap changed on the Keys page survives the next refresh", async () => {
+    const { jwt } = await wallet();
+    const { clientId, verifier, code } = await consentedCode(jwt, { cap: 10 });
+    const t = await exchange(clientId, code, verifier);
+    const [k1] = await keys(jwt);
+    expect((await jsonReq("PUT", `/v1/keys/${k1.id}/cap`, { monthlyCapUsd: 3 }, jwt)).status).toBe(200);
+    const r = await refresh(clientId, t.body.refresh_token as string);
+    const k2 = (await keys(jwt)).find((k) => !k.revokedAt)!;
+    expect(k2.monthlyCapUcld).toBe(usdToUcld(3));
+    // Removing it on the new key carries over too.
+    expect((await http(`/v1/keys/${k2.id}/cap`, { method: "DELETE", headers: { Authorization: `Bearer ${jwt}` } })).status).toBe(200);
+    await refresh(clientId, r.body.refresh_token as string);
+    expect((await keys(jwt)).find((k) => !k.revokedAt)!.monthlyCapUcld).toBeNull();
+  });
+
+  it("a revoke landing while a refresh runs leaves no live key", async () => {
+    const { jwt } = await wallet();
+    const { clientId, verifier, code } = await consentedCode(jwt);
+    const t = await exchange(clientId, code, verifier);
+    race.afterMint = async () => {
+      expect((await form("/oauth/revoke", { token: t.body.access_token as string })).status).toBe(200);
+    };
+    const r = await refresh(clientId, t.body.refresh_token as string);
+    expect(r.body.error).toBe("invalid_grant");
+    expect((await keys(jwt)).filter((k) => !k.revokedAt)).toHaveLength(0);
+  });
+
+  it("the owner revoking the old key while a refresh runs ends the connection, new key included", async () => {
+    const { jwt } = await wallet();
+    const { clientId, verifier, code } = await consentedCode(jwt);
+    const t = await exchange(clientId, code, verifier);
+    const [k1] = await keys(jwt);
+    race.afterMint = async () => {
+      expect((await http(`/v1/keys/${k1.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${jwt}` } })).status).toBe(200);
+    };
+    const r = await refresh(clientId, t.body.refresh_token as string);
+    expect(r.body.error).toBe("invalid_grant");
+    expect((await keys(jwt)).filter((k) => !k.revokedAt)).toHaveLength(0);
+    expect((await refresh(clientId, t.body.refresh_token as string)).body.error).toBe("invalid_grant");
   });
 
   it("the token endpoint wants a form body and a known grant type", async () => {

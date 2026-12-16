@@ -331,7 +331,6 @@ interface GrantRow {
   client_id: string;
   owner: string;
   scopes: string;
-  monthly_cap_ucld: number | null;
   key_id: string | null;
   refresh_hash: string;
   refresh_expires_at: number;
@@ -348,15 +347,23 @@ async function clientName(clientId: string): Promise<string> {
   return (await getClient(clientId))?.name ?? "app";
 }
 
-/** End a grant: its refresh token stops working and its current key is revoked. */
-async function revokeGrant(grant: Pick<GrantRow, "id" | "owner" | "key_id">, now = Date.now()): Promise<void> {
-  await getD1().prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(now, grant.id).run();
-  if (grant.key_id) await revokeApiKey(grant.owner, grant.key_id, now);
+/**
+ * End a grant: its refresh token stops working and its current key is revoked. The key is read in the same statement
+ * that ends the grant, so a refresh that swapped the key a moment earlier cannot leave its new key live.
+ */
+async function revokeGrant(grant: Pick<GrantRow, "id" | "owner">, now = Date.now()): Promise<void> {
+  const ended = await getD1()
+    .prepare("UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING key_id")
+    .bind(now, grant.id)
+    .first<{ key_id: string | null }>();
+  if (ended?.key_id) await revokeApiKey(grant.owner, ended.key_id, now);
 }
 
-async function mintKey(grant: { owner: string; scopes: Scope[]; cap: number | null; clientId: string }, now: number, replacesKeyId?: string) {
+/** An API key for the grant (grantId: every key of a grant is one spend identity, spend-caps.service). */
+async function mintKey(grant: { id: string; owner: string; scopes: Scope[]; cap: number | null; clientId: string }, now: number, replacesKeyId?: string) {
   const name = `OAuth: ${await clientName(grant.clientId)}`.slice(0, 60);
   return createApiKey(grant.owner, name, grant.scopes, ACCESS_TOKEN_DAYS, now, {
+    grantId: grant.id,
     ...(grant.cap !== null && { monthlyCapUcld: grant.cap }),
     ...(replacesKeyId && { replacesKeyId }),
   });
@@ -396,23 +403,25 @@ export async function redeemCode(f: Record<string, string | undefined>, origin: 
   if (!(await pkceMatches(verifier, row.code_challenge))) return invalidGrant("code_verifier does not match the code_challenge");
 
   const scopes = JSON.parse(row.scopes) as Scope[];
-  const minted = await mintKey({ owner: row.owner, scopes, cap: row.monthly_cap_ucld, clientId }, now);
+  const grantId = crypto.randomUUID();
+  const minted = await mintKey({ id: grantId, owner: row.owner, scopes, cap: row.monthly_cap_ucld, clientId }, now);
   if (!minted.ok) return invalidGrant(minted.message);
   const refresh = REFRESH_PREFIX + randomToken();
-  const grantId = crypto.randomUUID();
   await db.batch([
     db
-      .prepare(
-        "INSERT INTO oauth_grants (id, client_id, owner, scopes, monthly_cap_ucld, key_id, refresh_hash, refresh_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(grantId, clientId, row.owner, row.scopes, row.monthly_cap_ucld, minted.key.id, sha256(refresh), now + REFRESH_TTL_MS, now),
+      .prepare("INSERT INTO oauth_grants (id, client_id, owner, scopes, key_id, refresh_hash, refresh_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(grantId, clientId, row.owner, row.scopes, minted.key.id, sha256(refresh), now + REFRESH_TTL_MS, now),
     db.prepare("UPDATE oauth_codes SET grant_id = ? WHERE hash = ?").bind(grantId, hash),
     db.prepare("UPDATE oauth_clients SET last_used_at = ? WHERE id = ?").bind(now, clientId),
   ]);
   return { ok: true, body: tokenBody(minted.key.token, refresh, scopes) };
 }
 
-/** grant_type=refresh_token: a new key (the previous one is revoked) and a new refresh token. */
+/**
+ * grant_type=refresh_token: a new key (the previous one is revoked) and a new refresh token. The new key takes the
+ * current key's cap (the owner may have changed it on the Keys page) and the grant's spend identity, so its cap keeps
+ * counting what the earlier keys spent this month.
+ */
 export async function refreshGrant(f: Record<string, string | undefined>, origin: string, now = Date.now()): Promise<TokenResult> {
   const { refresh_token: token, client_id: clientId, resource, scope } = f;
   if (!token || !clientId) return { ok: false, error: "invalid_request", description: "refresh_token and client_id are required" };
@@ -435,12 +444,13 @@ export async function refreshGrant(f: Record<string, string | undefined>, origin
     if (!asked || !asked.every((s) => scopes.includes(s))) return { ok: false, error: "invalid_scope", description: "scope may not exceed what was granted" };
   }
   // The owner revoked the current key on the Keys page: that ends the connection.
-  if (grant.key_id) {
-    const key = await db.prepare("SELECT revoked_at FROM api_keys WHERE id = ?").bind(grant.key_id).first<{ revoked_at: number | null }>();
-    if (!key || key.revoked_at !== null) {
-      await revokeGrant(grant, now);
-      return invalidGrant("the key of this connection was revoked; connect again");
-    }
+  const oldKeyId = grant.key_id;
+  const current = oldKeyId
+    ? await db.prepare("SELECT revoked_at, monthly_cap_ucld FROM api_keys WHERE id = ?").bind(oldKeyId).first<{ revoked_at: number | null; monthly_cap_ucld: number | null }>()
+    : null;
+  if (!oldKeyId || !current || current.revoked_at !== null) {
+    await revokeGrant(grant, now);
+    return invalidGrant("the key of this connection was revoked; connect again");
   }
   const refresh = REFRESH_PREFIX + randomToken();
   const claimed = await db
@@ -450,14 +460,26 @@ export async function refreshGrant(f: Record<string, string | undefined>, origin
     .bind(sha256(refresh), hash, now + REFRESH_TTL_MS, now, grant.id, hash)
     .run();
   if ((claimed.meta?.changes ?? 0) === 0) return invalidGrant("this refresh token was just used");
-  const minted = await mintKey({ owner: grant.owner, scopes, cap: grant.monthly_cap_ucld, clientId }, now, grant.key_id ?? undefined);
+  const minted = await mintKey({ id: grant.id, owner: grant.owner, scopes, cap: current.monthly_cap_ucld ?? null, clientId }, now, oldKeyId);
   if (!minted.ok) {
     // The client never sees the new refresh token: end the grant rather than leave it half rotated.
     await revokeGrant(grant, now);
     return invalidGrant(minted.message);
   }
-  await db.prepare("UPDATE oauth_grants SET key_id = ? WHERE id = ?").bind(minted.key.id, grant.id).run();
-  if (grant.key_id) await revokeApiKey(grant.owner, grant.key_id, now);
+  // Hand the new key to the grant only if nothing ended it meanwhile (a revoke, a replayed code or refresh token).
+  const swapped = await db
+    .prepare("UPDATE oauth_grants SET key_id = ? WHERE id = ? AND revoked_at IS NULL AND refresh_hash = ? AND key_id = ?")
+    .bind(minted.key.id, grant.id, sha256(refresh), oldKeyId)
+    .run();
+  if ((swapped.meta?.changes ?? 0) === 0) {
+    await revokeApiKey(grant.owner, minted.key.id, now);
+    return invalidGrant("the connection was revoked");
+  }
+  // False: the owner revoked the old key on the Keys page while this ran. That ends the connection, new key included.
+  if (!(await revokeApiKey(grant.owner, oldKeyId, now))) {
+    await revokeGrant(grant, now);
+    return invalidGrant("the key of this connection was revoked; connect again");
+  }
   return { ok: true, body: tokenBody(minted.key.token, refresh, scopes) };
 }
 
@@ -470,8 +492,9 @@ export async function revokeToken(token: string, clientId: string | undefined, n
   const db = getD1();
   let grant: GrantRow | null = null;
   if (token.startsWith(API_KEY_PREFIX)) {
+    // Through the key's grant_id, not oauth_grants.key_id: a key a refresh just replaced still finds its grant.
     const keyId = await apiKeyIdByToken(token);
-    if (keyId) grant = await db.prepare("SELECT * FROM oauth_grants WHERE key_id = ?").bind(keyId).first<GrantRow>();
+    if (keyId) grant = await db.prepare("SELECT g.* FROM oauth_grants g JOIN api_keys k ON k.grant_id = g.id WHERE k.id = ?").bind(keyId).first<GrantRow>();
   } else {
     grant = await db.prepare("SELECT * FROM oauth_grants WHERE refresh_hash = ?").bind(sha256(token)).first<GrantRow>();
   }

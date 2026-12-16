@@ -52,6 +52,7 @@ interface Row {
   revoked_at: number | null;
   monthly_cap_ucld: number | null;
   deployment_id: string | null;
+  grant_id: string | null;
 }
 
 const hashKey = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -79,7 +80,7 @@ export async function createApiKey(
   scopes: readonly Scope[],
   expiresInDays?: number,
   now = Date.now(),
-  limits: { monthlyCapUcld?: number; deploymentId?: string; replacesKeyId?: string } = {},
+  limits: { monthlyCapUcld?: number; deploymentId?: string; replacesKeyId?: string; grantId?: string } = {},
 ): Promise<CreateKeyResult> {
   const who = normalizeAddress(owner);
   const unique = [...new Set(scopes)].filter((s): s is Scope => (SCOPES as readonly string[]).includes(s));
@@ -114,9 +115,9 @@ export async function createApiKey(
   };
   await db
     .prepare(
-      "INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at, monthly_cap_ucld, deployment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at, monthly_cap_ucld, deployment_id, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId)
+    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId, limits.grantId ?? null)
     .run();
   return { ok: true, key: { ...key, token } };
 }
@@ -141,14 +142,21 @@ const DEPLOYMENT_KEY_CAP = "monthlyCap: a key limited to one deployment creates 
 
 export type KeyCapResult = { ok: true; key: ApiKey } | { ok: false; code: "not_found" | "validation_failed"; message: string };
 
-/** Set (a number) or remove (null) the monthly cap of one of the owner's keys. Wallet session only (routes/v1/keys.ts). */
+/**
+ * Set (a number) or remove (null) the monthly cap of one of the owner's keys. Wallet session only (routes/v1/keys.ts).
+ * An OAuth key shares its cap with every key of its grant (one spend identity), so all of them change together and the
+ * next refresh carries the new cap over.
+ */
 export async function setKeyCap(owner: string, id: string, monthlyCapUcld: number | null): Promise<KeyCapResult> {
   const who = normalizeAddress(owner);
   const db = getD1();
   const row = await db.prepare("SELECT * FROM api_keys WHERE id = ? AND owner = ?").bind(id, who).first<Row>();
   if (!row) return { ok: false, code: "not_found", message: "key not found" };
   if (monthlyCapUcld !== null && row.deployment_id) return { ok: false, code: "validation_failed", message: DEPLOYMENT_KEY_CAP };
-  await db.prepare("UPDATE api_keys SET monthly_cap_ucld = ? WHERE id = ? AND owner = ?").bind(monthlyCapUcld, id, who).run();
+  await db
+    .prepare("UPDATE api_keys SET monthly_cap_ucld = ? WHERE owner = ? AND (id = ? OR (grant_id IS NOT NULL AND grant_id = ?))")
+    .bind(monthlyCapUcld, who, id, row.grant_id ?? null)
+    .run();
   return { ok: true, key: view({ ...row, monthly_cap_ucld: monthlyCapUcld }) };
 }
 

@@ -57,13 +57,14 @@ A connector added on claude.ai also appears in Claude Desktop (same account). Cl
 - **Where the answer goes.** The host the code is sent to, in large type (for claude.ai: `claude.ai`; for desktop
   clients: `localhost` or `127.0.0.1`). If you don't recognise it, Deny.
 - **What it may do,** in plain words: see your account, balance, deployments and jobs (`read`); create, change and stop
-  deployments (`deployments`); queue and cancel jobs (`jobs`). The last two spend your credits.
+  deployments (`deployments`); queue compute jobs (`jobs`). The last two spend your credits.
 - **A monthly spend cap,** $10 unless you change it. Clear the field for no cap of its own (your account cap still
   applies, [SPEND_CAPS.md](SPEND_CAPS.md)).
 
 **Allow** gives the app an API key of your wallet named `OAuth: <app name>`, with those scopes and that cap. It lasts a
 day; the client renews it with its refresh token, and each renewal revokes the previous key, so one connection holds
-one live key. The key counts toward the 20 live keys an account may hold: when the account is full, the consent screen
+one live key. The keys of one connection share one cap: a renewal keeps counting what the connection spent this month,
+and a cap you change on the Keys page carries over to the next key. The key counts toward the 20 live keys an account may hold: when the account is full, the consent screen
 says so; revoke a key and allow again. A key can never manage keys, buy credits, touch payments or provider state,
 whether it came through OAuth or not.
 

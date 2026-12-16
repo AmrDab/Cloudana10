@@ -17,6 +17,8 @@
  * An API key may carry a cap of its own (api_keys.monthly_cap_ucld). Its month-to-date spend is the same sum over the
  * deployments it created (deployments.created_by_key): their bills this month plus what they hold now. It is checked
  * at the same points, after the account cap, and the hourly re-hold ends the deployment as "API key spend cap reached".
+ * The keys one OAuth grant mints (api_keys.grant_id: a refresh replaces the key) are one spend identity: each counts
+ * the deployments any of them created, and they share one cap and one set of alerts.
  *
  * Each check that reaches 80 % or 100 % of a cap queues the owner's webhook alert (webhooks.service), at most once per
  * cap and month. A refused hold counts as 100 %.
@@ -87,9 +89,13 @@ export async function monthToDateUcld(owner: string, now = Date.now()): Promise<
   return spentThisMonth("owner = ?", "owner = ?", normalizeAddress(owner), now);
 }
 
-/** The same sum over the deployments one API key created. */
+/** The keys that share one spend identity with key `?`: itself, and the other keys of its OAuth grant if it has one. */
+const SAME_SPENDER = "SELECT m.id FROM api_keys k JOIN api_keys m ON m.id = k.id OR (k.grant_id IS NOT NULL AND m.grant_id = k.grant_id) WHERE k.id = ?";
+
+/** The same sum over the deployments one API key created (with an OAuth key: any key of its grant). */
 export async function keyMonthToDateUcld(keyId: string, now = Date.now()): Promise<number> {
-  return spentThisMonth("deployment_id IN (SELECT id FROM deployments WHERE created_by_key = ?)", "created_by_key = ?", keyId, now);
+  const mine = `created_by_key IN (${SAME_SPENDER})`;
+  return spentThisMonth(`deployment_id IN (SELECT id FROM deployments WHERE ${mine})`, mine, keyId, now);
 }
 
 /** keyMonthToDateUcld for each of the owner's keys at once (the key list), keyed by key id; a key with no spend is absent. */
@@ -109,8 +115,18 @@ export async function keysMonthToDate(owner: string, now = Date.now()): Promise<
       .bind(who)
       .all<{ k: string; s: number }>(),
   ]);
-  const out = new Map<string, number>();
-  for (const r of [...(billed.results ?? []), ...(held.results ?? [])]) out.set(r.k, (out.get(r.k) ?? 0) + Number(r.s));
+  const byKey = new Map<string, number>();
+  for (const r of [...(billed.results ?? []), ...(held.results ?? [])]) byKey.set(r.k, (byKey.get(r.k) ?? 0) + Number(r.s));
+  // The keys of one OAuth grant are one spender: each shows the grant's total.
+  const grants = await db.prepare("SELECT id, grant_id FROM api_keys WHERE owner = ? AND grant_id IS NOT NULL").bind(who).all<{ id: string; grant_id: string }>();
+  const byGrant = new Map<string, number>();
+  for (const k of grants.results ?? []) byGrant.set(k.grant_id, (byGrant.get(k.grant_id) ?? 0) + (byKey.get(k.id) ?? 0));
+  const out = new Map(byKey);
+  for (const k of grants.results ?? []) {
+    const total = byGrant.get(k.grant_id) ?? 0;
+    if (total) out.set(k.id, total);
+    else out.delete(k.id);
+  }
   return out;
 }
 
@@ -147,7 +163,7 @@ export async function keyCapRefusal(keyId: string | null | undefined, addingUcld
   const cap = key.monthlyCapUcld;
   const mtd = await keyMonthToDateUcld(keyId, now);
   const refused = mtd + addingUcld > cap;
-  if (alert) await alertCap(key.owner, "key_cap", keyId, cap, mtd, addingUcld, refused, now);
+  if (alert) await alertCap(key.owner, "key_cap", keyId, cap, mtd, addingUcld, refused, now, key.spender);
   if (!refused) return null;
   return (
     `API key spend cap reached: the deployments key ${keyId} created spent or hold ${mtd} µCLD this month, ${addingUcld} µCLD ` +
@@ -155,10 +171,13 @@ export async function keyCapRefusal(keyId: string | null | undefined, addingUcld
   );
 }
 
-/** A key's monthly cap and its owner; null when the key has no cap (or does not exist). */
-export async function getKeyCap(keyId: string): Promise<{ owner: string; monthlyCapUcld: number } | null> {
-  const key = await getD1().prepare("SELECT owner, monthly_cap_ucld FROM api_keys WHERE id = ?").bind(keyId).first<{ owner: string; monthly_cap_ucld: number | null }>();
-  return key && key.monthly_cap_ucld !== null && key.monthly_cap_ucld !== undefined ? { owner: key.owner, monthlyCapUcld: key.monthly_cap_ucld } : null;
+/** A key's monthly cap, its owner and its spend identity (its OAuth grant, else itself); null when the key has no cap. */
+export async function getKeyCap(keyId: string): Promise<{ owner: string; monthlyCapUcld: number; spender: string } | null> {
+  const key = await getD1()
+    .prepare("SELECT owner, monthly_cap_ucld, COALESCE(grant_id, id) AS spender FROM api_keys WHERE id = ?")
+    .bind(keyId)
+    .first<{ owner: string; monthly_cap_ucld: number | null; spender: string }>();
+  return key && key.monthly_cap_ucld !== null && key.monthly_cap_ucld !== undefined ? { owner: key.owner, monthlyCapUcld: key.monthly_cap_ucld, spender: key.spender } : null;
 }
 
 /**
@@ -170,10 +189,10 @@ export async function keyStartRefusal(keyId: string | undefined, owner: string, 
   if (!keyId || !(await getKeyCap(keyId))) return null;
   // Scoped to the caller's own deployments: another owner's id answers like a missing one (startAgain's 404).
   const row = await getD1()
-    .prepare("SELECT created_by_key FROM deployments WHERE id = ? AND owner = ?")
-    .bind(deploymentId, normalizeAddress(owner))
-    .first<{ created_by_key: string | null }>();
-  if (!row || row.created_by_key === keyId) return null;
+    .prepare(`SELECT created_by_key, created_by_key IN (${SAME_SPENDER}) AS mine FROM deployments WHERE id = ? AND owner = ?`)
+    .bind(keyId, deploymentId, normalizeAddress(owner))
+    .first<{ created_by_key: string | null; mine: number | null }>();
+  if (!row || row.created_by_key === keyId || row.mine) return null;
   return "This API key has a monthly spend cap: it can start again only deployments it created (their spend counts to its cap)";
 }
 
@@ -182,7 +201,17 @@ export async function keyStartRefusal(keyId: string | undefined, owner: string, 
  * hold, each at most once per cap and month (webhooks.service once_key). An allowed hold counts as spent already (it is
  * about to be held); a refused one does not. Never throws: an alert must not fail billing.
  */
-async function alertCap(owner: string, kind: "spend_cap" | "key_cap", keyId: string | null, cap: number, mtd: number, adding: number, refused: boolean, now: number): Promise<void> {
+async function alertCap(
+  owner: string,
+  kind: "spend_cap" | "key_cap",
+  keyId: string | null,
+  cap: number,
+  mtd: number,
+  adding: number,
+  refused: boolean,
+  now: number,
+  spender: string | null = keyId,
+): Promise<void> {
   const spent = refused ? mtd : mtd + adding;
   const levels = [...(spent * 100 >= cap * 80 ? [80 as const] : []), ...(refused || spent >= cap ? [100 as const] : [])];
   const month = monthStart(now);
@@ -192,7 +221,7 @@ async function alertCap(owner: string, kind: "spend_cap" | "key_cap", keyId: str
         owner,
         `${kind}.${level}`,
         { ...(keyId && { keyId }), monthlyCapUcld: cap, monthToDateUcld: spent, monthStartedAt: month, ...(refused && level === 100 && { refusedUcld: adding }) },
-        `${kind}.${level}:${keyId ?? owner}:${month}`,
+        `${kind}.${level}:${spender ?? owner}:${month}`,
         now,
       );
     } catch (err) {
