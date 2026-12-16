@@ -20,7 +20,7 @@
  */
 import { createHash } from "node:crypto";
 import { getD1 } from "../lib/storage.js";
-import { getEnv } from "../config/env.js";
+import { getEnv, isMainnet, MAINNET_HEARTBEAT_SECONDS } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { getBalanceUcld, hold, release } from "./balance.service.js";
@@ -804,6 +804,10 @@ const refusedBy = (q: Pick<DeploymentRow, "status_reason">, node: string) =>
  * claims it on its next heartbeat. After the grace any node that fits takes it, as before.
  */
 export const BEST_FIT_GRACE_MS = 30_000;
+/** Two heartbeats: 30 s on testnet, 60 s on mainnet (30 s beats). */
+export function bestFitGraceMs(): number {
+  return isMainnet() ? 2 * MAINNET_HEARTBEAT_SECONDS * 1000 : BEST_FIT_GRACE_MS;
+}
 
 /**
  * How well a node fits a deployment needing `cpu` millicores and `memMb`: [in a verified fleet, on the recommended agent
@@ -923,7 +927,7 @@ async function assign(
   const db = getD1();
   // Best fit (BEST_FIT_GRACE_MS): the other live nodes, read once, only when a fresh queued deployment fits this one.
   let rivals: Rival[] | null = null;
-  const fresh = (q: Pick<DeploymentRow, "created_at">) => now - q.created_at < BEST_FIT_GRACE_MS;
+  const fresh = (q: Pick<DeploymentRow, "created_at">) => now - q.created_at < bestFitGraceMs();
   if (capabilities.includes("hosting") && reachableFor({ workstation: 0 }, relayed)) {
     const live = await db
       .prepare(`SELECT COUNT(*) AS n FROM deployments WHERE node = ? AND kind = 'static' AND status IN ${LIVE}`)

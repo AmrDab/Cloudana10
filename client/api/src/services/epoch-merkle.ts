@@ -44,7 +44,7 @@ export function epochRoot(epoch: number, leaves: { account: string; laneAUcld: n
 /**
  * Mainnet (CloudanaSettlementMainnet) leaf: a third amount, the user's refund of unspent escrow:
  *   leaf = keccak256(bytes.concat(keccak256(abi.encode(epoch, account, laneA, laneB, refund))))
- * Not used at runtime yet: testnet (v2) keeps the 4-field leaf above. M3 selects this builder for chain 8453.
+ * Used in mainnet mode (CHAIN_ID 8453, ledger.service closeEpochs); testnet (v2) keeps the 4-field leaf above.
  */
 export function leafHashMainnet(epoch: number, account: string, laneAWei: bigint, laneBWei: bigint, refundWei: bigint): Hex {
   const inner = keccak256(

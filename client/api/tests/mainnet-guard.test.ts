@@ -1,0 +1,91 @@
+/**
+ * Testnet balances are not carried over (tasks/todo.md M3): a mainnet API runs only on a fresh database, which it stamps
+ * chain 8453 on its first request; it refuses a database holding testnet data before any migration touches it, and a
+ * testnet API refuses a mainnet database. Each "isolate" is a fresh module graph (as a new Worker isolate) over one
+ * SQLite file, so ensureSchema really runs again.
+ */
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const SCHEMA = new URL("../schema.sql", import.meta.url);
+process.env.JWT_SECRET ??= "x".repeat(40);
+const saved = { CHAIN_ID: process.env.CHAIN_ID, CHAIN_NETWORK: process.env.CHAIN_NETWORK, EPOCH_SECONDS: process.env.EPOCH_SECONDS, DB: process.env.CLOUDANA_DB_PATH };
+let close: (() => void) | null = null;
+
+afterEach(() => {
+  close?.();
+  close = null;
+  for (const [k, v] of Object.entries({ CHAIN_ID: saved.CHAIN_ID, CHAIN_NETWORK: saved.CHAIN_NETWORK, EPOCH_SECONDS: saved.EPOCH_SECONDS, CLOUDANA_DB_PATH: saved.DB })) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+async function isolate(env: Record<string, string | undefined>) {
+  close?.();
+  vi.resetModules();
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  const { createSqliteD1, createSqliteKV } = await import("../src/lib/sqlite-d1.js");
+  const storage = await import("../src/lib/storage.js");
+  close = (await import("../src/lib/sqlite.js")).closeSqlite;
+  storage.initStorage(createSqliteD1(SCHEMA), createSqliteKV());
+  const schema = await import("../src/lib/schema.js");
+  return { schema, db: storage.getD1() };
+}
+
+const freshFile = () => path.join(mkdtempSync(path.join(tmpdir(), "cld-guard-")), "db.sqlite");
+const MAINNET = { CHAIN_ID: "8453", CHAIN_NETWORK: undefined };
+const TESTNET = { CHAIN_ID: undefined, CHAIN_NETWORK: undefined, EPOCH_SECONDS: "3600" };
+const meta = (db: D1Database, key: string) => db.prepare("SELECT value FROM schema_meta WHERE key = ?").bind(key).first<{ value: string }>();
+
+describe("fresh database guard", () => {
+  it("stamps an empty database on mainnet's first request; later isolates pass; a testnet API refuses it", async () => {
+    process.env.CLOUDANA_DB_PATH = freshFile();
+    let { schema, db } = await isolate(MAINNET);
+    await schema.ensureSchema();
+    expect(await meta(db, "chain_id")).toEqual({ value: "8453" });
+    expect(await meta(db, "epoch_seconds")).toEqual({ value: "86400" });
+    await db.prepare("INSERT INTO balances (address, balance, updated_at, balance_ucld, held_ucld) VALUES ('0xab', 0, 'now', 5, 0)").run();
+
+    ({ schema, db } = await isolate(MAINNET));
+    await schema.ensureSchema(); // stamped: data is fine now
+    expect(await meta(db, "chain_id")).toEqual({ value: "8453" });
+
+    ({ schema } = await isolate(TESTNET));
+    await expect(schema.ensureSchema()).rejects.toThrow(/belongs to Base mainnet/);
+  });
+
+  it("refuses a testnet database on mainnet, before any migration touches its rows", async () => {
+    process.env.CLOUDANA_DB_PATH = freshFile();
+    let { schema, db } = await isolate(TESTNET);
+    await schema.ensureSchema();
+    expect(await meta(db, "chain_id")).toBeNull(); // testnet writes no stamp
+    await db
+      .prepare(
+        "INSERT INTO reward_entries (id, job_id, epoch, address, lane, work_type, amount_ucld, vests_at, status, created_at) " +
+          "VALUES ('e1', 'j', 5, '0xa', 'A', 'matmul', 9, 0, 'pending', 0)",
+      )
+      .run();
+    await db.prepare("INSERT INTO balances (address, balance, updated_at, balance_ucld, held_ucld) VALUES ('0xab', 0, 'now', 10000000, 0)").run();
+
+    for (const hash of ["current", "stale"]) {
+      ({ schema, db } = await isolate(MAINNET));
+      if (hash === "stale") await db.prepare("UPDATE schema_meta SET value = 'stale' WHERE key = 'schema_hash'").run(); // the full migration path too
+      await expect(schema.ensureSchema()).rejects.toThrow(/fresh D1/);
+      expect(await db.prepare("SELECT status, epoch FROM reward_entries WHERE id = 'e1'").first()).toEqual({ status: "pending", epoch: 5 });
+      expect(await meta(db, "epoch_seconds")).toEqual({ value: "3600" });
+      expect(await meta(db, "chain_id")).toBeNull();
+      expect(await db.prepare("SELECT balance_ucld FROM balances WHERE address = '0xab'").first()).toEqual({ balance_ucld: 10_000_000 });
+    }
+
+    // Back on testnet the database works exactly as before.
+    ({ schema, db } = await isolate(TESTNET));
+    await schema.ensureSchema();
+    expect(await db.prepare("SELECT status FROM reward_entries WHERE id = 'e1'").first()).toEqual({ status: "pending" });
+  });
+});

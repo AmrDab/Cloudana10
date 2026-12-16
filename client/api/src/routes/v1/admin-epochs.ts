@@ -34,12 +34,24 @@ const Done = json(z.object({ status: z.literal("success") }), "Updated");
 
 const EpochPayloadSchema = z.object({
   epoch: z.number().int(),
-  root: Hex32.openapi({ description: "OZ double-hash leaves keccak256(abi.encode(epoch, account, laneAWei, laneBWei)); amounts µCLD × 1e12" }),
+  root: Hex32.openapi({
+    description:
+      "OZ double-hash leaves keccak256(abi.encode(epoch, account, laneAWei, laneBWei)) — on mainnet keccak256(abi.encode(epoch, " +
+      "account, laneAWei, laneBWei, refundWei)); amounts µCLD × 1e12",
+  }),
   feesBurnedUcld: z.number().int(),
   totalLaneAUcld: z.number().int(),
   totalLaneBUcld: z.number().int(),
   treasuryUcld: z.number().int(),
-  leaves: z.array(z.object({ account: z.string(), laneAUcld: z.number().int(), laneBUcld: z.number().int() })),
+  totalRefundUcld: z.string().optional().openapi({ description: "Mainnet only: postEpoch's totalRefund in µCLD (decimal string); absent on testnet" }),
+  leaves: z.array(
+    z.object({
+      account: z.string(),
+      laneAUcld: z.number().int(),
+      laneBUcld: z.number().int(),
+      refundUcld: z.string().optional().openapi({ description: "Mainnet only: the leaf's refund in µCLD (decimal string); absent on testnet" }),
+    }),
+  ),
   status: z.string(),
 });
 const EpochsResponse = json(z.object({ status: z.literal("success"), epochs: z.array(EpochPayloadSchema) }), "Epoch payloads");

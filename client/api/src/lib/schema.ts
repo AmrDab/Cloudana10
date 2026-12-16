@@ -9,7 +9,7 @@
  * statements (the cold start stalled requests 5–20 s, 2026-12-08).
  */
 import { getD1 } from "./storage.js";
-import { getEnv } from "../config/env.js";
+import { getEnv, isMainnet, MAINNET_CHAIN_ID } from "../config/env.js";
 import { log } from "./logger.js";
 import { HOSTING_MIGRATIONS } from "../db/migrations-hosting.js";
 import { NODE_SECURITY_MIGRATIONS } from "../db/migrations-node-security.js";
@@ -163,6 +163,13 @@ export const V1_TABLES = [
     owner TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER, body TEXT,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key))`,
   `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at)`,
+  // Mainnet refunds of unspent escrow (owner decision M0.4, refunds.service.ts): requested (credits already debited) →
+  // posted (in a closed epoch's leaf) → settled; a vetoed epoch's go back to requested. Testnet never writes here.
+  `CREATE TABLE IF NOT EXISTS escrow_refunds (
+    id TEXT PRIMARY KEY, address TEXT NOT NULL, amount_ucld INTEGER NOT NULL, epoch INTEGER NOT NULL,
+    status TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_address ON escrow_refunds(address, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_epoch ON escrow_refunds(epoch, status)`,
 ];
 
 const BALANCE_COLUMNS = [
@@ -295,11 +302,14 @@ async function run(): Promise<void> {
   // Up to date: only the two env-dependent migrations (one SELECT each when nothing changed).
   const current = await db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_hash'").first<{ value: string }>().catch(() => null);
   if (current?.value === SCHEMA_HASH) {
+    await guardNetwork(db);
     await migrateEpochs(db);
     await migratePriceUnit(db);
     return;
   }
   for (const sql of V1_TABLES) await db.prepare(sql).run();
+  // Before any data migration: a mainnet API must never rewrite (or settle) a testnet database's rows.
+  await guardNetwork(db);
   for (const sql of [...BALANCE_COLUMNS, ...NODE_SECURITY_MIGRATIONS, ...HOSTING_MIGRATIONS, ...EGRESS_MIGRATIONS, ...AGENT_BUDGET_MIGRATIONS, ...OAUTH_MIGRATIONS]) {
     try {
       await db.prepare(sql).run();
@@ -314,6 +324,35 @@ async function run(): Promise<void> {
     .prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(SCHEMA_HASH)
     .run();
+}
+
+/**
+ * Testnet balances are not carried over to mainnet (tasks/todo.md M3): mainnet runs on a fresh D1 database. A mainnet
+ * API stamps an empty database schema_meta('chain_id') = 8453 on its first request and refuses (every request fails,
+ * nothing is written) one that already holds balances, rewards, epochs, jobs, nodes or deployments without that stamp,
+ * so testnet credits can never be spent, refunded or posted on mainnet. A testnet API refuses a mainnet-stamped
+ * database. On testnet this is one SELECT and writes nothing. Exported for its test; ensureSchema() is the caller.
+ */
+export async function guardNetwork(db = getD1()): Promise<void> {
+  const stamp = (await db.prepare("SELECT value FROM schema_meta WHERE key = 'chain_id'").first<{ value: string }>())?.value;
+  const mainnet = isMainnet();
+  if (!mainnet) {
+    if (stamp === String(MAINNET_CHAIN_ID)) throw new Error("this database belongs to Base mainnet (chain 8453); the API is configured for testnet");
+    return;
+  }
+  if (stamp === String(MAINNET_CHAIN_ID)) return;
+  if (stamp !== undefined) throw new Error(`this database is stamped for chain ${stamp}; mainnet needs a fresh D1 database`);
+  const used = await db
+    .prepare(
+      "SELECT EXISTS (SELECT 1 FROM balances) OR EXISTS (SELECT 1 FROM reward_entries) OR EXISTS (SELECT 1 FROM epochs) OR " +
+        "EXISTS (SELECT 1 FROM work_jobs) OR EXISTS (SELECT 1 FROM nodes) OR EXISTS (SELECT 1 FROM deployments) AS used",
+    )
+    .first<{ used: number }>();
+  if (used?.used) {
+    throw new Error("mainnet needs a fresh D1 database: this one holds testnet data (balances, rewards, epochs, jobs, nodes or deployments)");
+  }
+  await db.prepare("INSERT INTO schema_meta (key, value) VALUES ('chain_id', ?)").bind(String(MAINNET_CHAIN_ID)).run();
+  log.api.info("[schema] fresh database stamped for Base mainnet (chain 8453)");
 }
 
 /**

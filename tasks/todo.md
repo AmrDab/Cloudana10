@@ -38,14 +38,16 @@ Contracts in `contract/contracts/mainnet/`, deploy script `contract/scripts/main
 - [ ] Fix the findings, re-review, publish the report
 
 ## M3 Off-chain (Claude; alongside the audit)
-- [ ] API mainnet config: TESTNET_CREDITS off, `/v1/dev/credits` and faucet routes gone, testnet balances not carried over ("founding provider" status only)
-- [ ] Epochs 86400 and lane-B vest 604800 in the API, with a migration for pending `reward_entries`
-- [ ] Cluster gate N_MIN 5 / S_CAP 0.34; heartbeat 30 s; subsidy budget from the on-chain allowance only
+- [x] API mainnet config (`CHAIN_ID=8453`; docs/MAINNET_CONTRACTS.md "The API in mainnet mode"): TESTNET_CREDITS, DEV_MODE and Stripe forced off, `/v1/dev/credits` 404 (the API has no faucet route); testnet balances not carried over: mainnet needs a fresh D1, the API refuses a database with testnet data. Later: "founding provider" status (export testnet providers into the mainnet database; no place for it in the code yet)
+- [x] Epochs 86400 and lane-B vest 604800 in the API; pending `reward_entries` stay in the testnet database (migrateEpochs only stamps 86400 on the fresh one)
+- [x] Cluster gate N_MIN 5 / S_CAP 0.34; heartbeat 30 s (API side: `heartbeatSeconds: 30`, online window 90 s; the agent following it needs an agent release, later); subsidy budget from the on-chain allowance only (schedule from GENESIS_TIMESTAMP as fallback)
+- [x] Refunds of unspent escrow in the API (M0.4): `POST /v1/payments/refunds`, refund leaves + `totalRefundUcld` at close; paused contract → 503 `contract_paused`, epochs keep closing
 - [ ] H3 guardian watcher (keeper): checks each posted root against the API's leaves and vetoes on a mismatch; alerts on a late keeper, a low poster balance and a poster key used from anywhere else
 - [ ] Pay in the user's wallet: swap USDC→CLD (1% max slippage, refuse at >10% deviation) then `deposit()`; Coinbase Onramp for cards
 - [ ] Price: launch at a fixed rate, then a 1 h pool TWAP behind a flag once the pool is deep enough; nCLD ledger unit
 - [ ] Free tier with caps (or none at launch: owner decision)
-- [ ] Docs match the code (86/12/2, ρ 0.04, subsidy schedule, the old CLD_USD_RATE text)
+- [x] Docs match the code (86/12/2, ρ 0.04, subsidy schedule, the old CLD_USD_RATE text)
+- Next: payments (USDC→CLD swap + Onramp, TWAP price, nCLD) and the free tier decision; keeper reads the 5-field payload
 
 ## M4 Owner
 - [ ] Counsel: token classification, payment facilitation, provider income at mint, retro allocation, free tier

@@ -14,11 +14,12 @@
  * Browser verifiers earn lane "verify" credits (points) — never minted.
  */
 import { getD1 } from "../lib/storage.js";
-import { getEnv } from "../config/env.js";
+import { getEnv, isMainnet } from "../config/env.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
-import { epochRoot } from "./epoch-merkle.js";
+import { epochRoot, epochRootMainnet } from "./epoch-merkle.js";
 import { laneBBudget } from "./chain-allowance.service.js";
+import { epochRefunds, moveLateRefundsStatement, postRefundsStatement, refundEpochs, refundStatusStatement } from "./refunds.service.js";
 
 /** 86 / 12 / 2 (owner, 2026-12-01; was 95 / 3 / 2). The contract only bounds it: treasury ≥ 3 %, A + treasury ≤ 98 %. */
 export const LANE_A_PER_MILLE = 860;
@@ -391,9 +392,15 @@ export interface EpochLeaf {
   account: string;
   laneAUcld: number;
   laneBUcld: number;
+  /** Mainnet only (5-field leaf): unspent escrow refunded to this account, µCLD as a decimal string ("0" if none). */
+  refundUcld?: string;
 }
 
-/** What the keeper posts (docs/IMPL_SPEC_2026-10.md "Admin epochs API"). Amounts µCLD; the keeper converts ×1e12. */
+/**
+ * What the keeper posts (docs/IMPL_SPEC_2026-10.md "Admin epochs API"). Amounts µCLD; the keeper converts ×1e12.
+ * Mainnet adds totalRefundUcld and each leaf's refundUcld (decimal strings) and roots the 5-field leaf
+ * (epochRootMainnet); on testnet both are absent and the leaf has 4 fields.
+ */
 export interface EpochPayload {
   epoch: number;
   root: string;
@@ -401,8 +408,16 @@ export interface EpochPayload {
   totalLaneAUcld: number;
   totalLaneBUcld: number;
   treasuryUcld: number;
+  totalRefundUcld?: string;
   leaves: EpochLeaf[];
   status: string;
+}
+
+/** The epoch's root: the 5-field mainnet leaf (refund included) or the 4-field testnet leaf. */
+function rootOf(epoch: number, leaves: EpochLeaf[], mainnet: boolean): string {
+  return mainnet
+    ? epochRootMainnet(epoch, leaves.map((l) => ({ ...l, refundUcld: Number(l.refundUcld ?? 0) })))
+    : epochRoot(epoch, leaves);
 }
 
 interface EpochRow {
@@ -419,14 +434,18 @@ interface EpochRow {
 function toPayload(r: EpochRow): EpochPayload {
   // Rows closed before settlement v2 stored { address, amountUcld } leaves (all lanes summed).
   const raw = JSON.parse(r.leaves_json ?? "[]") as (EpochLeaf | { address: string; amountUcld: number })[];
-  const leaves = raw.map((l) => ("account" in l ? l : { account: l.address, laneAUcld: l.amountUcld, laneBUcld: 0 }));
+  const mainnet = isMainnet();
+  const leaves: EpochLeaf[] = raw
+    .map((l) => ("account" in l ? l : { account: l.address, laneAUcld: l.amountUcld, laneBUcld: 0 }))
+    .map((l) => (mainnet ? { ...l, refundUcld: l.refundUcld ?? "0" } : l));
   return {
     epoch: r.id,
-    root: r.root ?? epochRoot(r.id, leaves),
+    root: r.root ?? rootOf(r.id, leaves, mainnet),
     feesBurnedUcld: r.fees_burned_ucld ?? 0,
     totalLaneAUcld: r.mint_a_ucld ?? 0,
     totalLaneBUcld: r.mint_b_ucld ?? 0,
     treasuryUcld: r.treasury_ucld ?? 0,
+    ...(mainnet && { totalRefundUcld: String(leaves.reduce((s, l) => s + Number(l.refundUcld), 0)) }),
     leaves,
     status: r.status,
   };
@@ -438,9 +457,12 @@ function toPayload(r: EpochRow): EpochPayload {
  * the treasury lane is an epoch amount, and the root is computed here (the keeper re-verifies it).
  * The entries move to "posted". A vetoed epoch (markEpochVetoed) is closed again under the same id
  * from its remaining pending entries, so the keeper can re-post it; any other closed epoch is skipped.
+ * Mainnet: the epoch's requested refunds (refunds.service.ts) join their accounts' leaves as `refund` (a refund-only
+ * leaf is fine), an epoch with only refunds closes too, and the refunds move to "posted" with the entries.
  */
 export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
   const db = getD1();
+  const mainnet = isMainnet();
   const current = epochOf(now);
   const candidates = await db
     .prepare(
@@ -448,9 +470,14 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
     )
     .bind(current)
     .all<{ epoch: number }>();
+  const epochIds = (candidates.results ?? []).map((r) => r.epoch);
+  if (mainnet) {
+    for (const e of await refundEpochs(current)) if (!epochIds.includes(e)) epochIds.push(e);
+    epochIds.sort((a, b) => a - b);
+  }
 
   const closed: EpochPayload[] = [];
-  for (const { epoch } of candidates.results ?? []) {
+  for (const epoch of epochIds) {
     const exists = await db.prepare("SELECT status, vetoed_root FROM epochs WHERE id = ?").bind(epoch).first<{ status: string; vetoed_root: string | null }>();
     if (exists && exists.status !== "vetoed") {
       // An epoch is posted once, unless vetoed. Entries that committed after it closed (boundary
@@ -459,6 +486,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
         .prepare("UPDATE reward_entries SET epoch = ? WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
         .bind(current, epoch)
         .run();
+      if (mainnet) await moveLateRefundsStatement(epoch, current).run();
       continue;
     }
 
@@ -487,13 +515,32 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       .first<{ fees: number; treasury: number }>();
 
     const leaves: EpochLeaf[] = (leafRows.results ?? []).map((r) => ({ account: r.address, laneAUcld: r.a, laneBUcld: r.b }));
+    let totalRefund = 0;
+    let refundIds: string[] = [];
+    if (mainnet) {
+      // Each account's refunds of the epoch go into its leaf; an account with no reward entries gets a refund-only leaf.
+      const { byAccount: refunds, ids } = await epochRefunds(epoch);
+      refundIds = ids;
+      for (const leaf of leaves) {
+        const refund = refunds.get(leaf.account.toLowerCase()) ?? 0;
+        refunds.delete(leaf.account.toLowerCase());
+        leaf.refundUcld = String(refund);
+        totalRefund += refund;
+      }
+      for (const [account, refund] of refunds) {
+        leaves.push({ account, laneAUcld: 0, laneBUcld: 0, refundUcld: String(refund) });
+        totalRefund += refund;
+      }
+      leaves.sort((a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0));
+    }
     const out: EpochPayload = {
       epoch,
-      root: epochRoot(epoch, leaves),
+      root: rootOf(epoch, leaves, mainnet),
       feesBurnedUcld: totals?.fees ?? 0,
       totalLaneAUcld: leaves.reduce((s, l) => s + l.laneAUcld, 0),
       totalLaneBUcld: leaves.reduce((s, l) => s + l.laneBUcld, 0),
       treasuryUcld: totals?.treasury ?? 0,
+      ...(mainnet && { totalRefundUcld: String(totalRefund) }),
       leaves,
       status: "closed",
     };
@@ -521,6 +568,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       db
         .prepare("UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
         .bind(epoch),
+      ...(refundIds.length ? [postRefundsStatement(refundIds)] : []),
     ]);
     closed.push(out);
   }
@@ -626,6 +674,7 @@ export async function markEpochSettled(id: number, txHash: string, now = Date.no
     db
       .prepare("UPDATE reward_entries SET status = 'settled' WHERE epoch = ? AND status = 'posted' AND lane IN ('A','B','treasury')")
       .bind(id),
+    ...(isMainnet() ? [refundStatusStatement(id, "posted", "settled")] : []),
   ]);
   return { ok: true };
 }
@@ -652,6 +701,8 @@ export async function markEpochVetoed(
     db
       .prepare("UPDATE reward_entries SET status = 'pending' WHERE epoch = ? AND status = 'posted' AND lane IN ('A','B','treasury')")
       .bind(id),
+    // Mainnet: its refunds are requested again and rejoin the re-close (the credits stay debited meanwhile).
+    ...(isMainnet() ? [refundStatusStatement(id, "posted", "requested")] : []),
   ]);
   const entriesReopened = reopened?.meta?.changes ?? 0;
   log.api.warn(

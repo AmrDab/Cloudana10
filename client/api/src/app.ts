@@ -17,6 +17,7 @@ import { authRouter } from "./routes/v1/auth.js";
 import { templatesRouter } from "./routes/v1/templates.js";
 import { pouwRouter } from "./routes/v1/pouw.js";
 import { paymentsRouter } from "./routes/v1/payments.js";
+import { refundsRouter } from "./routes/v1/refunds.js";
 import { ipfsRouter } from "./routes/v1/ipfs.js";
 import { devRouter } from "./routes/v1/dev.js";
 import { accountRouter } from "./routes/v1/account.js";
@@ -139,6 +140,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   app.route("/v1", templatesRouter);
   app.route("/v1", pouwRouter);
   app.route("/v1", paymentsRouter);
+  app.route("/v1", refundsRouter);
   app.route("/v1", ipfsRouter);
   // v1 work pipeline (docs/BUILD_SPEC_V1.md §5)
   app.route("/v1", devRouter);

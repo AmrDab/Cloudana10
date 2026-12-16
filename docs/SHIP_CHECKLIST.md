@@ -9,7 +9,7 @@ Decided 2026-10 in [DECISIONS_CONSENSUS.md](DECISIONS_CONSENSUS.md) (owner: "do 
 - [ ] **Origin**: one React build on `cloudana.io` (homepage `/`, console `/control`) and `app.cloudana.io/*` → 301
       `cloudana.io/control/*` (recommended), or keep two origins and rewrite links.
 - [x] **Token economics** — decided: price `PRICE_NCLD_PER_TMAC=14000` + `BASE_FEE_UCLD=1000`, utilization controller;
-      fee split 86 / 12 / 2 (2026-12-01; was 95 / 3 / 2); testnet genesis fresh 1M, mainnet 100M with vesting; ρ 0.25, budget 80 % of chain allowance
+      fee split 86 / 12 / 2 (2026-12-01; was 95 / 3 / 2); testnet genesis fresh 1M, mainnet 100M with vesting; ρ 0.04 (was 0.25), budget 80 % of chain allowance
       on testnet, min(chain, 4 % of genesis)/yr halving every 4 yr at mainnet; `CLUSTER_N_MIN=3` per operator; lane A
       closes when the epoch ends; 1 h epochs. The Economics page stays labelled "simulation" until the sim is re-run on
       these parameters (`scripts/sim/tokenomics-20y.ts` still uses 0.975 / 0.005 / 250M).

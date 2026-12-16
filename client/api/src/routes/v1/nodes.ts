@@ -27,7 +27,7 @@ import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructi
 import { EGRESS_CAPABILITY, egressInstructions } from "../../services/egress-log.service.js";
 import { EgressQueryOpSchema } from "./egress-log.js";
 import { requestRegion } from "../../services/regions.js";
-import { getEnv } from "../../config/env.js";
+import { getEnv, isMainnet, MAINNET_HEARTBEAT_SECONDS } from "../../config/env.js";
 import { issueTicket } from "../../../../../shared/relay-ticket.js";
 import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
 import { pubkeyMatchesAddress } from "../../lib/eth.js";
@@ -279,6 +279,8 @@ const HeartbeatResponseSchema = z.object({
   upgradeRequired: z.boolean(),
   /** Whether a wallet is bound; an agent that thought it was bound re-announces when this is false. */
   bound: z.boolean().optional(),
+  /** Mainnet only (unsigned, informational): the heartbeat period agents should keep, 30 s; testnet agents beat every 15 s. */
+  heartbeatSeconds: z.number().int().optional(),
 });
 
 /** Heartbeat `usage` (agents ≥ 1.13.0, at most once a minute): every part optional; deployments are this node's only. */
@@ -385,7 +387,14 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   const envelope = await signInstruction(node, instructions);
   if (!envelope) log.api.warn("[nodes] INSTRUCTION_SIGNING_KEY is not set — heartbeat instructions go out unsigned (agents ignore them)");
   // `bound` (unsigned, informational): an agent unbound from the console re-announces and prints a fresh bind link.
-  return ok(c, { ...instructions, ...(envelope ?? {}), minAgentVersion: minAgentVersion(), upgradeRequired: !allowed, bound: !!row?.payout });
+  return ok(c, {
+    ...instructions,
+    ...(envelope ?? {}),
+    minAgentVersion: minAgentVersion(),
+    upgradeRequired: !allowed,
+    bound: !!row?.payout,
+    ...(isMainnet() && { heartbeatSeconds: MAINNET_HEARTBEAT_SECONDS }),
+  });
 });
 
 const ticketRoute = createRoute({

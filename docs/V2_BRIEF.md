@@ -83,9 +83,9 @@ Visual: Magic UI `BentoGrid` with three equal `BentoCard`s; each card's backgrou
 ### 4. How it pays
 Purpose: the orchestrator + per-job minting, in one diagram and 40 words.
 Copy (kicker `How it pays` · H2 **No bidding. No idle emission.**):
-- Line: You pay a fee. The orchestrator assigns the job, the provider computes and proves it, and CLD is minted for that job alone — the fee is burned, the provider is minted 95 % of it and the treasury 3 %, plus a capped, declining subsidy when the orchestrator's random draw chose them. Settlement posts to Base in batches.
+- Line: You pay a fee. The orchestrator assigns the job, the provider computes and proves it, and CLD is minted for that job alone — the fee is burned, the provider is minted 86 % of it and the treasury 12 %, plus a capped, declining subsidy when the orchestrator's random draw chose them. Settlement posts to Base in batches.
 - Micro-caption under diagram: `Minted per verified job. Settled on-chain in batches.`
-Visual: Magic UI `AnimatedBeam` across five nodes laid horizontally: `User` → `Orchestrator` → `Provider` → `Proof ✓` → `Base`. Beam colours: user→orchestrator `--muted`; orchestrator→provider `--work`; provider→proof `--work`→`--ok` gradient; proof→Base `--chain`. A sixth small node below Orchestrator labelled `fee burned` with a `--burn` beam that ends in nothing (the burn). Under the diagram, two mono `param` tiles: `95 %` fee → provider · `2 %` net burn (3 % treasury in the label). Data: `priceNcldPerTmac` + `baseFeeUcld` shown as `Current price · N nCLD per TMAC + B µCLD per job` in the caption.
+Visual: Magic UI `AnimatedBeam` across five nodes laid horizontally: `User` → `Orchestrator` → `Provider` → `Proof ✓` → `Base`. Beam colours: user→orchestrator `--muted`; orchestrator→provider `--work`; provider→proof `--work`→`--ok` gradient; proof→Base `--chain`. A sixth small node below Orchestrator labelled `fee burned` with a `--burn` beam that ends in nothing (the burn). Under the diagram, two mono `param` tiles: `86 %` fee → provider · `2 %` net burn (12 % treasury in the label). Data: `priceNcldPerTmac` + `baseFeeUcld` shown as `Current price · N nCLD per TMAC + B µCLD per job` in the caption.
 
 ### 5. Services
 Purpose: the full surface with honest status. This is the section the v1 pages lacked.

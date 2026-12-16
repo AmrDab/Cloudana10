@@ -16,13 +16,17 @@
 import { createPublicClient, http, parseAbiItem, type Address } from "viem";
 import { log } from "../lib/logger.js";
 import { getD1, getKV } from "../lib/storage.js";
-import { getEnv, resetEnv } from "../config/env.js";
+import { getEnv, isMainnet, MAINNET_CHAIN_ID, resetEnv } from "../config/env.js";
 import { creditBalanceStatements, UCLD_PER_CLD } from "./balance.service.js";
 
 const L = log.api;
 
 export const DEPOSITED_EVENT = parseAbiItem("event Deposited(address indexed from, address indexed user, uint256 amount)");
 export const DEPOSIT_CURSOR_KEY = "deposit-watcher:cursor";
+/** The cursor's KV key: mainnet keeps its own, so a KV namespace shared with testnet never feeds it Sepolia block numbers. */
+export function depositCursorKey(): string {
+  return isMainnet() ? `${DEPOSIT_CURSOR_KEY}:${MAINNET_CHAIN_ID}` : DEPOSIT_CURSOR_KEY;
+}
 /** Public RPCs cap eth_getLogs ranges; stay well under and catch up over several runs. */
 // Public Base RPCs refuse eth_getLogs over more than 200 blocks (-32614); a larger window made every run after a stall
 // throw and the cursor never moved again. ~30 blocks/min, so 200 per one-minute run still catches up.
@@ -122,7 +126,8 @@ export async function runDepositWatcher(source: DepositSource, startBlock?: bigi
   const head = await source.latestBlock();
   const confirmations = BigInt(getEnv().DEPOSIT_CONFIRMATIONS);
   const latest = head > confirmations ? head - confirmations : 0n;
-  const stored = await kv.get(DEPOSIT_CURSOR_KEY);
+  const cursorKey = depositCursorKey();
+  const stored = await kv.get(cursorKey);
 
   let cursor: bigint;
   if (stored) {
@@ -130,7 +135,7 @@ export async function runDepositWatcher(source: DepositSource, startBlock?: bigi
   } else {
     // First run: no backfill unless a start block was configured.
     cursor = startBlock !== undefined ? startBlock - 1n : latest;
-    await kv.put(DEPOSIT_CURSOR_KEY, cursor.toString());
+    await kv.put(cursorKey, cursor.toString());
   }
 
   const from = cursor + 1n;
@@ -141,7 +146,7 @@ export async function runDepositWatcher(source: DepositSource, startBlock?: bigi
   let credited = 0;
   for (const d of logs) if (await creditDeposit(d)) credited++;
 
-  await kv.put(DEPOSIT_CURSOR_KEY, to.toString());
+  await kv.put(cursorKey, to.toString());
   if (logs.length) L.info(`[Deposits] blocks ${from}-${to}: ${logs.length} log(s), ${credited} credited`);
   return { active: true, credited, cursor: to.toString() };
 }
