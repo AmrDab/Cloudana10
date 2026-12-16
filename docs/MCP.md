@@ -89,7 +89,7 @@ spec 2025-06-18).
 | `POST /oauth/revoke` | RFC 7009, with the access or the refresh token |
 
 A reused code or refresh token revokes the connection it issued. Codes and refresh tokens are stored as SHA-256 hashes
-only. An unknown client or redirect URI gets an error page, never a redirect. The consent itself is
+only. Any problem with the request (unknown client or redirect URI, missing PKCE, bad scope) gets an error page, never a redirect: only Allow or Deny sends the browser back to the app. The consent itself is
 `POST /v1/oauth/consent`, wallet session only: an API key cannot approve a connection. Registration is limited to 30 a
 minute per IP; clients unused for 30 days with no live connection are deleted.
 

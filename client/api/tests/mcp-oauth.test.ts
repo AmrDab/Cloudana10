@@ -223,7 +223,7 @@ describe("authorize refusals", () => {
     }
   });
 
-  it("missing or plain PKCE, a wrong resource, a bad scope or response_type go back to the client as errors", async () => {
+  it("missing or plain PKCE, a wrong resource, a bad scope or response_type show the error page, never a redirect (no open redirect)", async () => {
     const clientId = await client();
     const { challenge } = pkce();
     const cases: Array<[Record<string, string>, string]> = [
@@ -238,12 +238,9 @@ describe("authorize refusals", () => {
     ];
     for (const [extra, error] of cases) {
       const res = await http(validAuthorize(clientId, challenge, { ...extra, state: "keep-me" }));
-      expect(res.status, JSON.stringify(extra)).toBe(302);
-      const loc = new URL(res.headers.get("location")!);
-      expect(loc.origin + loc.pathname).toBe(REDIRECT);
-      expect(loc.searchParams.get("error"), JSON.stringify(extra)).toBe(error);
-      expect(loc.searchParams.get("state")).toBe("keep-me");
-      expect(loc.searchParams.get("iss")).toBe(ORIGIN);
+      expect(res.status, JSON.stringify(extra)).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text(), JSON.stringify(extra)).toContain(error);
     }
   });
 
