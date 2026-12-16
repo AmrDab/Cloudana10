@@ -530,4 +530,4 @@ Claude Code:
 claude mcp add --transport http cloudana https://api.cloudana.io/mcp --header "Authorization: Bearer cld_sk_…"
 ```
 
-No OAuth yet, no SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md
+OAuth-capable clients (claude.ai and Claude Desktop "Add custom connector", Claude Code) need no key: give them the URL, and the owner approves the connection in the console with their wallet, choosing a monthly spend cap ($10 by default). The client then holds an API key named `OAuth: <app>` that the owner can revoke on the Keys page. No SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md

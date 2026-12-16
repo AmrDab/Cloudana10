@@ -52,6 +52,7 @@ interface Row {
   revoked_at: number | null;
   monthly_cap_ucld: number | null;
   deployment_id: string | null;
+  grant_id: string | null;
 }
 
 const hashKey = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -79,7 +80,7 @@ export async function createApiKey(
   scopes: readonly Scope[],
   expiresInDays?: number,
   now = Date.now(),
-  limits: { monthlyCapUcld?: number; deploymentId?: string } = {},
+  limits: { monthlyCapUcld?: number; deploymentId?: string; replacesKeyId?: string; grantId?: string } = {},
 ): Promise<CreateKeyResult> {
   const who = normalizeAddress(owner);
   const unique = [...new Set(scopes)].filter((s): s is Scope => (SCOPES as readonly string[]).includes(s));
@@ -91,9 +92,10 @@ export async function createApiKey(
     const mine = await db.prepare("SELECT 1 AS x FROM deployments WHERE id = ? AND owner = ? AND parent_id IS NULL").bind(limits.deploymentId, who).first();
     if (!mine) return { ok: false, code: "not_found", message: "deploymentId: no such deployment of yours" };
   }
+  // replacesKeyId: the caller revokes that key right after (an OAuth refresh), so it does not count against the limit.
   const live = await db
-    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
-    .bind(who, now)
+    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND id <> ?")
+    .bind(who, now, limits.replacesKeyId ?? "")
     .first<{ n: number }>();
   if ((live?.n ?? 0) >= MAX_KEYS_PER_ACCOUNT) {
     return { ok: false, code: "conflict", message: `an account has at most ${MAX_KEYS_PER_ACCOUNT} live API keys; revoke one first` };
@@ -113,11 +115,18 @@ export async function createApiKey(
   };
   await db
     .prepare(
-      "INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at, monthly_cap_ucld, deployment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO api_keys (id, owner, name, prefix, hash, scopes, created_at, expires_at, monthly_cap_ucld, deployment_id, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId)
+    .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId, limits.grantId ?? null)
     .run();
   return { ok: true, key: { ...key, token } };
+}
+
+/** The id of the key behind a `cld_sk_` token (live or not), or null. */
+export async function apiKeyIdByToken(token: string): Promise<string | null> {
+  if (!token.startsWith(API_KEY_PREFIX) || token.length > 128) return null;
+  const row = await getD1().prepare("SELECT id FROM api_keys WHERE hash = ?").bind(hashKey(token)).first<{ id: string }>();
+  return row?.id ?? null;
 }
 
 /** The owner's keys, newest first, revoked ones included (they say when). */
@@ -133,14 +142,21 @@ const DEPLOYMENT_KEY_CAP = "monthlyCap: a key limited to one deployment creates 
 
 export type KeyCapResult = { ok: true; key: ApiKey } | { ok: false; code: "not_found" | "validation_failed"; message: string };
 
-/** Set (a number) or remove (null) the monthly cap of one of the owner's keys. Wallet session only (routes/v1/keys.ts). */
+/**
+ * Set (a number) or remove (null) the monthly cap of one of the owner's keys. Wallet session only (routes/v1/keys.ts).
+ * An OAuth key shares its cap with every key of its grant (one spend identity), so all of them change together and the
+ * next refresh carries the new cap over.
+ */
 export async function setKeyCap(owner: string, id: string, monthlyCapUcld: number | null): Promise<KeyCapResult> {
   const who = normalizeAddress(owner);
   const db = getD1();
   const row = await db.prepare("SELECT * FROM api_keys WHERE id = ? AND owner = ?").bind(id, who).first<Row>();
   if (!row) return { ok: false, code: "not_found", message: "key not found" };
   if (monthlyCapUcld !== null && row.deployment_id) return { ok: false, code: "validation_failed", message: DEPLOYMENT_KEY_CAP };
-  await db.prepare("UPDATE api_keys SET monthly_cap_ucld = ? WHERE id = ? AND owner = ?").bind(monthlyCapUcld, id, who).run();
+  await db
+    .prepare("UPDATE api_keys SET monthly_cap_ucld = ? WHERE owner = ? AND (id = ? OR (grant_id IS NOT NULL AND grant_id = ?))")
+    .bind(monthlyCapUcld, who, id, row.grant_id ?? null)
+    .run();
   return { ok: true, key: view({ ...row, monthly_cap_ucld: monthlyCapUcld }) };
 }
 
@@ -224,14 +240,15 @@ export function forgetApiKeyCache(): void {
 
 /**
  * The scope a request needs when made with an API key; null = never with a key (wallet session only): key
- * management, credits and payments, provider and fleet state, session endpoints, the account's spend webhook.
+ * management, credits and payments, provider and fleet state, session endpoints, the account's spend webhook, OAuth
+ * consent (a key must never approve a connection, which would mint another key).
  */
 export function scopeFor(method: string, path: string): Scope | null {
   const p = path.replace(/\/+$/, "");
   const under = (base: string) => p === base || p.startsWith(base + "/");
   if (
     under("/v1/keys") || under("/v1/auth") || under("/v1/payments") || under("/v1/dev") || under("/v1/providers") || under("/v1/fleets") ||
-    under("/v1/nodes") || under("/v1/account/webhook")
+    under("/v1/nodes") || under("/v1/account/webhook") || under("/v1/oauth")
   ) {
     return null;
   }

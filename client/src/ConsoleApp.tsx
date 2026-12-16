@@ -14,6 +14,7 @@ import ServicesPage from "@/pages/console/services";
 import EarningsPage from "@/pages/console/earnings";
 import EconomicsPage from "@/pages/console/economics";
 import DocsPage from "@/pages/console/docs";
+import OAuthConsentPage from "@/pages/console/oauth-consent";
 import { useHashScroll } from "@/hooks/use-hash-scroll";
 
 /**
@@ -60,6 +61,7 @@ function AppRouter() {
         <Route path="/earnings" component={EarningsPage} />
         <Route path="/economics" component={EconomicsPage} />
         <Route path="/docs" component={DocsPage} />
+        <Route path="/oauth/consent" component={OAuthConsentPage} />
         <Route path="/litepaper" component={ToStaticLitepaper} />
         {/* The on-chain faucet is gone; test credits live in the console. */}
         <Route path="/faucet">{() => <Redirect to="/run" replace />}</Route>

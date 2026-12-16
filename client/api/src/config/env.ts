@@ -28,6 +28,13 @@ export const envSchema = z.object({
   PORT: int(7002),
   APP_URL: z.string().url().default("http://localhost:3000"),
   CLOUDANA_DB_PATH: z.string().default("./data/cloudana.sqlite"),
+  /**
+   * OAuth for MCP clients (docs/MCP.md): the API's public origin, the issuer and the base of the MCP resource. Unset: the
+   * origin of the request (api.cloudana.io, a preview URL, localhost). Set it when a proxy changes the scheme or host.
+   */
+  PUBLIC_API_URL: z.string().url().optional(),
+  /** The console's base URL (its /control root): /oauth/authorize sends the owner to {CONSOLE_URL}/oauth/consent. */
+  CONSOLE_URL: z.string().url().default("https://app.cloudana.io/control"),
 
   // ── Auth / internal ──────────────────────────────────────────────────────
   JWT_SECRET: z.string().min(1, "JWT_SECRET is required"),

@@ -4,7 +4,8 @@
  * Streamable HTTP, stateless: each POST carries one JSON-RPC message and gets one application/json answer. No SSE, no
  * sessions (no Mcp-Session-Id); notifications and responses get 202 without a body; GET and DELETE are 405.
  *
- * Every request needs `Authorization: Bearer <API key or wallet session>`. Tools call this same app with that header
+ * Every request needs `Authorization: Bearer <API key or wallet session>`; an OAuth client gets its API key through
+ * routes/oauth.ts, which the 401's `resource_metadata` points it to. Tools call this same app with that header
  * (`apiCaller`), so the API's own checks decide what a caller may do; this module checks nothing beyond "is the
  * credential valid at all". The internal request carries only the caller's credential, its client-IP headers (the
  * rate limiter keys on them, so each client keeps its own buckets) and the Cloudflare `cf` object: never an internal
@@ -15,6 +16,7 @@
 import type { Context, Handler } from "hono";
 import { API_KEY_PREFIX, KeyStoreUnavailable, authenticateApiKey } from "../services/api-keys.service.js";
 import { RevocationUnavailable, verifyBearer } from "../middleware/auth.js";
+import { apiOrigin, resourceMetadataUrl } from "../services/oauth.service.js";
 import { callTool, listTools, toolByName, type ApiCaller } from "./tools.js";
 
 /** Newest first: an unknown client version is answered with the first. */
@@ -61,11 +63,13 @@ export function originAllowed(origin: string | undefined): boolean {
 }
 
 /** The credential is valid (any scope), or the answer to send instead. Scopes are checked by each internal call. */
-async function authenticate(authorization: string | undefined): Promise<Response | null> {
+async function authenticate(authorization: string | undefined, origin: string): Promise<Response | null> {
+  // RFC 9728 §5.1: resource_metadata points OAuth clients at the authorization server (docs/MCP.md "Sign in with OAuth").
+  const challenge = `Bearer realm="cloudana", resource_metadata="${resourceMetadataUrl(origin)}"`;
   const unauthorized = (message: string, invalid: boolean) =>
-    rpcError(null, -32001, message, 401, { "WWW-Authenticate": invalid ? 'Bearer realm="cloudana", error="invalid_token"' : 'Bearer realm="cloudana"' });
+    rpcError(null, -32001, message, 401, { "WWW-Authenticate": invalid ? `${challenge}, error="invalid_token"` : challenge });
   if (!authorization?.startsWith("Bearer ") || !authorization.slice(7).trim()) {
-    return unauthorized("Authorization: Bearer <Cloudana API key cld_sk_…> is required (docs/MCP.md)", false);
+    return unauthorized("Authorization: Bearer <Cloudana API key cld_sk_…> is required, or sign in with OAuth (docs/MCP.md)", false);
   }
   const token = authorization.slice(7).trim();
   try {
@@ -144,7 +148,7 @@ export function mcpHandler(app: AppLike, version: string): Handler {
       return rpcError(null, -32600, `Unsupported MCP-Protocol-Version ${protocol.slice(0, 40)}; supported: ${MCP_PROTOCOL_VERSIONS.join(", ")}`, 400);
     }
     const authorization = c.req.header("Authorization");
-    const refused = await authenticate(authorization);
+    const refused = await authenticate(authorization, apiOrigin(c.req.url));
     if (refused) return refused;
 
     let msg: unknown;
