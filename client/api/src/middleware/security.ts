@@ -26,6 +26,18 @@ export function applySecurity(app: AnyHono): void {
     }),
   );
 
+  // OAuth for MCP clients (docs/MCP.md, routes/oauth.ts): public endpoints, small bodies. Registration writes a row, so
+  // it is limited tightly; the token endpoint is called by clients' backends (many users behind one IP), per isolate.
+  const smallBody = bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: "invalid_request", error_description: "the body is at most 16 KB" }, 413) });
+  app.use("/oauth/*", smallBody);
+  app.on("POST", "/oauth/register", rateLimit({ bucket: "oauth-register", limit: 30, windowSec: 60 }));
+  app.on("GET", "/oauth/authorize", rateLimit({ bucket: "oauth-authorize", limit: 60, windowSec: 60, store: "memory" }));
+  app.on("POST", "/oauth/token", rateLimit({ bucket: "oauth-token", limit: 240, windowSec: 60, store: "memory" }));
+  app.on("POST", "/oauth/revoke", rateLimit({ bucket: "oauth-revoke", limit: 60, windowSec: 60, store: "memory" }));
+  // Consent: wallet session only (a key is refused by scopeFor).
+  app.use("/v1/oauth/*", requireAuth);
+  app.on("POST", "/v1/oauth/consent", rateLimit({ bucket: "oauth-consent", limit: 30, windowSec: 60 }));
+
   // Sign-in: cheap to call, so cap tightly per IP.
   app.use("/v1/auth/*", rateLimit({ bucket: "auth", limit: 20, windowSec: 60 }));
   app.use("/v1/auth/logout", requireAuth);

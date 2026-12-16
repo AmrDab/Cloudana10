@@ -16,7 +16,7 @@ Agents: use a developer API key (`cld_sk_…`) that the account owner creates fo
 - [Swagger UI](https://api.cloudana.io/v1/swagger): the same document, browsable
 - [Network and price table](https://api.cloudana.io/v1/network): public; live node counts, regions and the hourly US dollar prices
 - [Templates](https://api.cloudana.io/v1/templates): public; curated images and starters you can deploy from
-- [MCP server](https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md): `https://api.cloudana.io/mcp` (Streamable HTTP, `Authorization: Bearer <key>`); deploy, check and stop workloads as MCP tools
+- [MCP server](https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md): `https://api.cloudana.io/mcp` (Streamable HTTP; OAuth sign-in or `Authorization: Bearer <key>`); deploy, check and stop workloads as MCP tools
 
 ## Agent skill
 
@@ -25,4 +25,4 @@ Agents: use a developer API key (`cld_sk_…`) that the account owner creates fo
 ## Optional
 
 - [Source code](https://github.com/AmrDab/Cloudana10): API, node agent, gateway, CLI and contracts (Apache-2.0)
-- [CLI README](https://github.com/AmrDab/Cloudana10/blob/main/cli/README.md): `cloudana` command line (deploy a folder as a site, list, stop, start, ssh); build from source, not on npm yet
+- [CLI README](https://github.com/AmrDab/Cloudana10/blob/main/cli/README.md): `cloudana` command line (deploy a folder or a spec, quote, list, wait, logs, labels, stop, start, ssh; `--json` and exit codes for agents); build from source, not on npm yet

@@ -422,16 +422,24 @@ The owner can register one https webhook (`PUT /v1/account/webhook`, wallet sess
 `cloudana` (in `cli/` of the repository; build it with `cd cli && npm install && npm run build`, not on npm yet). It reads the key from `CLOUDANA_API_KEY` or `~/.cloudana/config.json` (`cloudana login --key cld_sk_…`).
 
 ```sh
-cloudana deploy ./dist --name my-site   # static site from a folder; waits and prints the URL (--no-wait to skip)
-cloudana list
+cloudana deploy ./dist --name my-site   # static site from a folder; waits for running and prints the URL
+cloudana deploy --spec body.json --label env=prod   # any kind: the body of POST /v1/deployments (or --spec - for stdin)
+cloudana quote body.json                # POST /v1/quote: price, hold, balance, capacityNow, caps
+cloudana list --label env=prod
 cloudana get <id>
+cloudana wait <id> --for running --timeout 600   # loops the 60 s server wait; exit 7 on timeout
+cloudana logs <id> --tail 200
+cloudana labels <id> env=prod team=ml   # replaces them all (--clear removes them)
+cloudana account                        # balance, held, monthly spend cap
 cloudana stop <id>
 cloudana start <id>
 cloudana secrets set <id> --secret-env NAME
 cloudana ssh <id>                       # machines and relayed SSH workstations; Node 22+
 ```
 
-Exit codes: 0 ok, 1 the API or the folder refused (the message is the API's), 2 usage.
+For agents and scripts: `--json` (or `CLOUDANA_JSON=1`) prints exactly one JSON document on stdout, the API's data without the envelope's `status`; progress goes to stderr; a failure prints `{"error":{"code","message","status"?,"details"?,"idempotencyKey"?}}` with a non-zero exit code. `--quiet` drops progress. The CLI never waits on the terminal with `--json` or `--yes` (reading `--spec -` from a terminal is then a usage error). `deploy` sends an `Idempotency-Key` (a fresh UUID unless `--idempotency-key` is given) and prints it as `idempotencyKey`, also in errors: retry with the same key and nothing is created twice. `deploy` waits for running (`--timeout`, default 120 s; `--no-wait` returns at once). 429 and 503 are retried after `Retry-After` (at most 60 s, 3 tries in all); a request that got no answer is retried only when it is a read or a create with an Idempotency-Key.
+
+Exit codes: 0 ok, 1 error (the API or the input refused; the message is the API's), 2 usage, 3 auth (401/403 or no key), 4 not found, 5 insufficient credits or spend cap (422), 6 rate limited (429 after retries), 7 timed out (`wait`, or `deploy` still not running).
 
 ## 12. Limits
 
@@ -522,7 +530,7 @@ Claude Code:
 claude mcp add --transport http cloudana https://api.cloudana.io/mcp --header "Authorization: Bearer cld_sk_…"
 ```
 
-No OAuth yet, no SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md
+OAuth-capable clients (claude.ai and Claude Desktop "Add custom connector", Claude Code) need no key: give them the URL, and the owner approves the connection in the console with their wallet, choosing a monthly spend cap ($10 by default). The client then holds an API key named `OAuth: <app>` that the owner can revoke on the Keys page. No SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md
 
 ## 17. SDKs
 

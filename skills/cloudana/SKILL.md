@@ -16,6 +16,12 @@ If the Cloudana MCP server is connected (tools such as `create_deployment`, `get
 its tools instead of curl: they take the same bodies and apply the same rules. See
 https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md.
 
+If the `cloudana` CLI is available (repo `cli/`, not on npm yet), it does the same from a shell: add `--json` to any
+command for one JSON document on stdout (`{"error":{…}}` on failure) and branch on its exit code (0 ok, 2 usage,
+3 auth, 4 not found, 5 credits or spend cap, 6 rate limited, 7 timed out). `cloudana deploy --spec body.json` sends an
+Idempotency-Key and prints it (`--idempotency-key` to retry with it); `cloudana wait <id> --timeout 600`,
+`cloudana quote body.json`, `cloudana logs <id>`, `cloudana list --label env=prod`, `cloudana account`.
+
 ## 1. Get a key from the owner
 
 - Ask the account owner for a developer API key (`cld_sk_…`) with scopes `read` and `deployments`

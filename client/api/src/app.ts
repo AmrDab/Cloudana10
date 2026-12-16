@@ -37,6 +37,8 @@ import { adminTemplatesRouter } from "./routes/v1/admin-templates.js";
 import { adminNodesRouter } from "./routes/v1/admin-nodes.js";
 import { adminTrustRouter } from "./routes/v1/admin-trust.js";
 import { egressLogRouter } from "./routes/v1/egress-log.js";
+import { oauthRouter } from "./routes/v1/oauth.js";
+import { mountOAuth } from "./routes/oauth.js";
 import { ensureSchema } from "./lib/schema.js";
 import { mcpHandler } from "./mcp/server.js";
 
@@ -86,10 +88,12 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
 
   // v1 work-pipeline tables + µCLD balance columns, once per isolate. A failure
   // is logged by ensureSchema and retried on the next request.
-  app.use("/v1/*", async (_c, next) => {
+  const schema: MiddlewareHandler = async (_c, next) => {
     await ensureSchema().catch(() => undefined);
     await next();
-  });
+  };
+  app.use("/v1/*", schema);
+  app.use("/oauth/*", schema);
 
   app.openAPIRegistry.registerComponent("securitySchemes", "BearerAuth", {
     type: "http",
@@ -127,6 +131,8 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   // Remote MCP server (docs/MCP.md): outside /v1 like the docs above. It needs a bearer credential and calls back into
   // this app for every tool, so the /v1 routes' own auth, scopes, caps and rate limits apply (security.ts limits /mcp).
   app.all("/mcp", mcpHandler(app, API_VERSION));
+  // OAuth sign-in for MCP clients (docs/MCP.md): discovery, registration, authorize, token, revoke. Consent is /v1/oauth.
+  mountOAuth(app);
 
   // Routers available on every runtime.
   app.route("/v1", authRouter);
@@ -156,6 +162,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   app.route("/v1", adminNodesRouter);
   app.route("/v1", adminTrustRouter);
   app.route("/v1", egressLogRouter);
+  app.route("/v1", oauthRouter);
 
   app.get("/v1/doc", (c) =>
     c.json(
