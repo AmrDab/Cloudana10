@@ -13,6 +13,7 @@ import { resetEnv } from "./config/env.js";
 import { relayFromBinding, setRelay } from "./lib/relay.js";
 import { r2Artifacts, setArtifactStore } from "./lib/artifacts.js";
 import { setRateLimiters, setStrictCounter } from "./middleware/rate-limit.js";
+import { agentDocs } from "./agent-docs.js";
 
 /** RPC surface of relay/src/rate-limiter.ts RateLimiterDO. */
 type StrictStub = { hit(limit: number, windowSec: number): Promise<{ success: boolean; remaining: number }> };
@@ -51,6 +52,7 @@ const bindBindings: MiddlewareHandler<AppEnv<Bindings>> = async (c, next) => {
 const app = buildApp<Bindings>({
   runtime: "cloudflare-workers",
   pre: [bindBindings],
+  agentDocs,
   checks: async () => {
     try {
       await getD1().prepare("SELECT 1").first();

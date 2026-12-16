@@ -1,0 +1,27 @@
+# Cloudana
+
+> Cloudana is an open network of compute nodes (home PCs and data-center racks) run by independent providers and coordinated by one orchestrator. You bring a workload (a static site, a container image, an endpoint, a Linux machine or a compute job) and the orchestrator places it on a node and bills it by the hour in CLD credits. Cloudana does not run, choose or brand any AI model: what runs is whatever image or code you send. Status: Base Sepolia testnet; test credits have no monetary value.
+
+Agents: use a developer API key (`cld_sk_…`) that the account owner creates for you. Never ask a person for a wallet private key or seed phrase.
+
+## Docs
+
+- [llms-full.txt](https://cloudana.io/llms-full.txt): the complete guide for agents in one file: auth, every deployment kind with curl examples, status, logs, prices, billing, spend cap, limits and error codes
+- [Litepaper](https://cloudana.io/litepaper): what the network is, how work is assigned, checked and paid
+
+## API
+
+- [API base](https://api.cloudana.io): REST API, JSON in and out, `Authorization: Bearer <key>`
+- [OpenAPI document](https://api.cloudana.io/v1/doc): machine-readable schema of every route (OpenAPI 3.0)
+- [Swagger UI](https://api.cloudana.io/v1/swagger): the same document, browsable
+- [Network and price table](https://api.cloudana.io/v1/network): public; live node counts, regions and the hourly US dollar prices
+- [Templates](https://api.cloudana.io/v1/templates): public; curated images and starters you can deploy from
+
+## Agent skill
+
+- [skills/cloudana/SKILL.md](https://github.com/AmrDab/Cloudana10/blob/main/skills/cloudana/SKILL.md): an Agent Skill with the shortest path to deploy, check and stop workloads
+
+## Optional
+
+- [Source code](https://github.com/AmrDab/Cloudana10): API, node agent, gateway, CLI and contracts (Apache-2.0)
+- [CLI README](https://github.com/AmrDab/Cloudana10/blob/main/cli/README.md): `cloudana` command line (deploy a folder as a site, list, stop, start, ssh); build from source, not on npm yet

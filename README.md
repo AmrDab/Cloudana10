@@ -25,6 +25,10 @@ re-executed, and settlement is not yet on-chain: the v2 contract awaits the owne
 OpenAPI: `GET /v1/doc` on the API; Swagger UI at `/v1/swagger`. Every response uses one envelope
 (`{ status: "success", … }` / `{ status: "error", error: { code, message } }`).
 
+For AI agents: [`llms.txt`](https://cloudana.io/llms.txt) and the full guide
+[`llms-full.txt`](https://cloudana.io/llms-full.txt) (sources in `client/public/`; the API serves both too, at
+`https://api.cloudana.io/llms.txt` and `/llms-full.txt`), and the Agent Skill [`skills/cloudana/SKILL.md`](skills/cloudana/SKILL.md).
+
 ## Repository
 
 ```
