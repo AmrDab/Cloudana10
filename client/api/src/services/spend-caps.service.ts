@@ -166,9 +166,13 @@ export async function getKeyCap(keyId: string): Promise<{ owner: string; monthly
  * someone else's would spend outside the calling key's cap. Null when allowed (a wallet, an uncapped key, its own
  * deployment, or no such deployment: the start answers 404 itself).
  */
-export async function keyStartRefusal(keyId: string | undefined, deploymentId: string): Promise<string | null> {
+export async function keyStartRefusal(keyId: string | undefined, owner: string, deploymentId: string): Promise<string | null> {
   if (!keyId || !(await getKeyCap(keyId))) return null;
-  const row = await getD1().prepare("SELECT created_by_key FROM deployments WHERE id = ?").bind(deploymentId).first<{ created_by_key: string | null }>();
+  // Scoped to the caller's own deployments: another owner's id answers like a missing one (startAgain's 404).
+  const row = await getD1()
+    .prepare("SELECT created_by_key FROM deployments WHERE id = ? AND owner = ?")
+    .bind(deploymentId, normalizeAddress(owner))
+    .first<{ created_by_key: string | null }>();
   if (!row || row.created_by_key === keyId) return null;
   return "This API key has a monthly spend cap: it can start again only deployments it created (their spend counts to its cap)";
 }
