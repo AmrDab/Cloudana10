@@ -13,7 +13,7 @@ import { creditUcld } from "../src/services/balance.service.js";
 import { creditDeposit } from "../src/services/deposit-watcher.service.js";
 import { setAllowanceSource } from "../src/services/chain-allowance.service.js";
 import { setPausedSource } from "../src/services/settlement-state.service.js";
-import { epochRefunds, postRefundsStatement, requestRefund, withdrawable } from "../src/services/refunds.service.js";
+import { MIN_REFUND_UCLD, requestRefund, withdrawable } from "../src/services/refunds.service.js";
 import { clawEntry, recordHostingRewards, reverseSampleClaw, type EpochPayload } from "../src/services/ledger.service.js";
 import { epochRootMainnet } from "../src/services/epoch-merkle.js";
 
@@ -66,7 +66,7 @@ describe("withdrawable credit and refund requests", () => {
   it("withdrawable = min(spendable credits, on-chain deposits − refunds); credits from no deposit are not withdrawable", async () => {
     expect(await withdrawable(U)).toEqual({ withdrawableUcld: 100_000_000, balanceUcld: 100_000_000, heldUcld: 0, depositedUcld: 100_000_000, refundedUcld: 0 });
     expect((await withdrawable(V)).withdrawableUcld).toBe(0);
-    const res = await (await asUser(V)).post(1);
+    const res = await (await asUser(V)).post(MIN_REFUND_UCLD);
     expect(res.status).toBe(422);
     expect((await res.json()).error.message).toMatch(/withdrawable credit \(0 µCLD\)/);
     expect((await withdrawable(V)).balanceUcld).toBe(50_000_000); // nothing debited
@@ -74,6 +74,8 @@ describe("withdrawable credit and refund requests", () => {
 
   it("debits the credits at once and never lets the refunds pass the deposits", async () => {
     const u = await asUser(U);
+    expect((await u.post(MIN_REFUND_UCLD - 1)).status).toBe(400); // below 0.01 CLD
+    expect(await requestRefund(U, MIN_REFUND_UCLD - 1)).toMatchObject({ ok: false, code: "unprocessable" });
     expect((await u.post(100_000_001)).status).toBe(422);
     const ok = await u.post(30_000_000);
     expect(ok.status).toBe(201);
@@ -153,7 +155,8 @@ describe("refunds at epoch close", () => {
       leaves,
       status: "closed",
     });
-    expect((await refundStatus()).map((r) => r.status)).toEqual(["posted", "posted"]);
+    // The user's two requests of the epoch are one row.
+    expect(await refundStatus()).toEqual([{ epoch: E1, status: "posted", amount_ucld: 25_000_000 }]);
     // The keeper's stateless re-read and the public epoch carry the same fields.
     const listed = await (await call("/v1/admin/epochs?status=closed", { headers: { "X-Internal-Key": KEY } })).json();
     expect(listed.epochs).toEqual([closed]);
@@ -188,7 +191,7 @@ describe("refunds at epoch close", () => {
 
   it("veto → refunds requested again → rejoin the re-close; settle → settled", async () => {
     expect((await admin(`/${E1}/vetoed`, { txHash: HEX("c") })).status).toBe(200); // posted in the test above
-    expect((await refundStatus()).map((r) => r.status)).toEqual(["requested", "requested"]);
+    expect((await refundStatus()).map((r) => r.status)).toEqual(["requested"]);
     expect((await withdrawable(U)).balanceUcld).toBe(75_000_000); // still debited while the epoch is re-closed
 
     // The operator claws the provider entry behind the veto; the re-close keeps the refund.
@@ -201,7 +204,7 @@ describe("refunds at epoch close", () => {
 
     expect((await admin(`/${E1}/posted`, { root: reclosed.root, txHash: HEX("d") })).status).toBe(200);
     expect((await admin(`/${E1}/settled`, { txHash: HEX("e") })).status).toBe(200);
-    expect((await refundStatus()).map((r) => r.status)).toEqual(["settled", "settled"]);
+    expect((await refundStatus()).map((r) => r.status)).toEqual(["settled"]);
   });
 
   it("an epoch with only refunds closes too; a refund booked into an already-closed epoch moves to the open one", async () => {
@@ -222,15 +225,66 @@ describe("refunds at epoch close", () => {
     expect(await withdrawable(U)).toMatchObject({ depositedUcld: 100_000_000, refundedUcld: 28_000_000, withdrawableUcld: 72_000_000 });
   });
 
-  it("a close marks posted only the refunds it read: one committing in between stays requested for the next close", async () => {
-    const db = getD1();
-    for (const id of ["r-read", "r-between"]) {
-      await db.prepare("INSERT INTO escrow_refunds (id, address, amount_ucld, epoch, status, created_at) VALUES (?, ?, 1, 30000, 'requested', 0)").bind(id, V).run();
-      if (id === "r-read") expect((await epochRefunds(30_000)).ids).toEqual(["r-read"]);
+  it("many requests stay one row per depositor and epoch; a refund-only epoch closes while the allowance cannot be read", async () => {
+    const E3 = 20_010;
+    const T3 = E3 * DAY + 1000;
+    const users = Array.from({ length: 30 }, (_, i) => `0x${(0xd000 + i).toString(16).padStart(40, "0")}`);
+    for (const [i, user] of users.entries()) {
+      await creditDeposit({ txHash: "0x" + (0xe000 + i).toString(16).padStart(64, "0"), logIndex: i, from: user, user, amountWei: 10n ** 18n, blockNumber: 2n });
     }
-    await postRefundsStatement(["r-read"]).run();
-    const rows = await db.prepare("SELECT id, status FROM escrow_refunds WHERE epoch = 30000 ORDER BY id").all();
-    expect(rows.results).toEqual([{ id: "r-between", status: "requested" }, { id: "r-read", status: "posted" }]);
-    await db.prepare("DELETE FROM escrow_refunds WHERE epoch = 30000").run();
+    for (let i = 0; i < 200; i++) expect((await requestRefund(U, MIN_REFUND_UCLD, T3 + i)).ok).toBe(true);
+    for (const user of users) for (let i = 0; i < 3; i++) expect((await requestRefund(user, MIN_REFUND_UCLD, T3 + i)).ok).toBe(true);
+    const rows = await getD1().prepare("SELECT address, amount_ucld FROM escrow_refunds WHERE epoch = ? ORDER BY address").bind(E3).all<{ address: string; amount_ucld: number }>();
+    expect(rows.results).toHaveLength(31);
+    expect(rows.results!.find((r) => r.address === U)!.amount_ucld).toBe(200 * MIN_REFUND_UCLD);
+    expect(rows.results!.filter((r) => r.address !== U).every((r) => r.amount_ucld === 3 * MIN_REFUND_UCLD)).toBe(true);
+
+    setAllowanceSource(async () => {
+      throw new Error("rpc down");
+    });
+    try {
+      const closed = (await closeAll()).find((e) => e.epoch === E3)!;
+      expect(closed.leaves).toHaveLength(31);
+      expect(closed.totalRefundUcld).toBe(String(200 * MIN_REFUND_UCLD + 30 * 3 * MIN_REFUND_UCLD));
+    } finally {
+      setAllowanceSource(async () => 10n ** 24n);
+    }
+    const statuses = await getD1().prepare("SELECT DISTINCT status FROM escrow_refunds WHERE epoch = ?").bind(E3).all<{ status: string }>();
+    expect(statuses.results).toEqual([{ status: "posted" }]);
+  });
+
+  it("an operator cancels a requested refund: credits back once, the vetoed epoch re-closes with another root", async () => {
+    const E4 = 20_020;
+    const T4 = E4 * DAY + 1000;
+    await getD1()
+      .prepare("INSERT INTO deployment_bills (id, deployment_id, owner, node, provider, fee_ucld, billed_at) VALUES ('bill-4', 'd', ?, 'n', ?, 1000, ?)")
+      .bind(V, P, T4)
+      .run();
+    await recordHostingRewards({ billId: "bill-4", workType: "hosting", provider: P, feeUcld: 1000, now: T4 });
+    const r = await requestRefund(U, 4_000_000, T4);
+    if (!r.ok) throw new Error(r.message);
+    const cancelUrl = (id: string) => call(`/v1/admin/refunds/${id}/cancel`, { method: "POST", headers: { "X-Internal-Key": KEY } });
+    const [first] = (await closeAll()).filter((e) => e.epoch === E4);
+    expect(first.totalRefundUcld).toBe("4000000");
+    expect((await cancelUrl(r.refund.id)).status).toBe(409); // posted with its epoch: veto first
+    expect((await admin(`/${E4}/posted`, { root: first.root, txHash: HEX("f") })).status).toBe(200);
+    expect((await admin(`/${E4}/vetoed`, { txHash: HEX("9") })).status).toBe(200);
+
+    const before = await withdrawable(U);
+    const res = await cancelUrl(r.refund.id);
+    expect(res.status).toBe(200);
+    expect((await res.json()).refund).toMatchObject({ id: r.refund.id, status: "cancelled", amountUcld: 4_000_000 });
+    expect((await cancelUrl(r.refund.id)).status).toBe(200); // repeat: no second credit
+    const after = await withdrawable(U);
+    expect(after.balanceUcld).toBe(before.balanceUcld + 4_000_000);
+    expect(after.refundedUcld).toBe(before.refundedUcld - 4_000_000);
+    const credit = await getD1().prepare("SELECT type, amount FROM transactions WHERE id = ?").bind(`tx_refund_cancel_${r.refund.id}`).all();
+    expect(credit.results).toEqual([{ type: "credit", amount: 4 }]);
+    expect((await cancelUrl("no-such-refund")).status).toBe(404);
+
+    const [reclosed] = (await closeAll()).filter((e) => e.epoch === E4);
+    expect(reclosed.totalRefundUcld).toBe("0");
+    expect(reclosed.root).not.toBe(first.root);
+    expect(reclosed.leaves).toEqual([{ account: P, laneAUcld: 860, laneBUcld: 0, refundUcld: "0" }]);
   });
 });

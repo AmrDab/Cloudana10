@@ -396,10 +396,12 @@ CREATE INDEX IF NOT EXISTS idx_oauth_grants_prev ON oauth_grants(prev_refresh_ha
 CREATE INDEX IF NOT EXISTS idx_oauth_grants_key ON oauth_grants(key_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_grants_client ON oauth_grants(client_id);
 CREATE INDEX IF NOT EXISTS idx_api_keys_grant ON api_keys(grant_id) WHERE grant_id IS NOT NULL;
--- Mainnet refunds of unspent escrow (owner decision M0.4): requested → posted (in an epoch leaf) → settled.
+-- Mainnet refunds of unspent escrow (owner decision M0.4): requested → posted (in an epoch leaf) → settled; or cancelled.
 CREATE TABLE IF NOT EXISTS escrow_refunds (
   id TEXT PRIMARY KEY, address TEXT NOT NULL, amount_ucld INTEGER NOT NULL, epoch INTEGER NOT NULL,
-  status TEXT NOT NULL, created_at INTEGER NOT NULL
+  status TEXT NOT NULL, created_at INTEGER NOT NULL,
+  last_request_id TEXT  -- the request (or operator cancel) that last changed it
 );
 CREATE INDEX IF NOT EXISTS idx_escrow_refunds_address ON escrow_refunds(address, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_escrow_refunds_request ON escrow_refunds(last_request_id);
 CREATE INDEX IF NOT EXISTS idx_escrow_refunds_epoch ON escrow_refunds(epoch, status);

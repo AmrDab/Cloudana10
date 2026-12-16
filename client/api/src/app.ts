@@ -40,7 +40,8 @@ import { adminTrustRouter } from "./routes/v1/admin-trust.js";
 import { egressLogRouter } from "./routes/v1/egress-log.js";
 import { oauthRouter } from "./routes/v1/oauth.js";
 import { mountOAuth } from "./routes/oauth.js";
-import { ensureSchema } from "./lib/schema.js";
+import { schemaGate } from "./lib/schema.js";
+import { fail } from "./lib/http.js";
 import { mcpHandler } from "./mcp/server.js";
 
 export const API_VERSION = "1.1.0";
@@ -88,9 +89,12 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   applySecurity(app);
 
   // v1 work-pipeline tables + µCLD balance columns, once per isolate. A failure
-  // is logged by ensureSchema and retried on the next request.
-  const schema: MiddlewareHandler = async (_c, next) => {
-    await ensureSchema().catch(() => undefined);
+  // is logged by ensureSchema and retried on the next request. A database of the other network (mainnet API on a
+  // testnet database or the reverse) serves nothing: 503 until the binding is fixed.
+  const schema: MiddlewareHandler = async (c, next) => {
+    if ((await schemaGate()) === "mismatch") {
+      return fail(c, "not_configured", "This API's database belongs to another network; it serves nothing until that is fixed.");
+    }
     await next();
   };
   app.use("/v1/*", schema);

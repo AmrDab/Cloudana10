@@ -7,7 +7,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount, generatePrivateKey, type PrivateKeyAccount } from "viem/accounts";
 import { getEnv, isMainnet, MAINNET_OVERRIDES, resetEnv } from "../src/config/env.js";
-import { getKV } from "../src/lib/storage.js";
+import { getD1, getKV } from "../src/lib/storage.js";
 import { buildApp } from "../src/app.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
@@ -91,6 +91,22 @@ describe("mainnet subsidy budget: the chain's allowance(epoch), else the schedul
     setAllowanceSource(null);
     expect(await laneBBudget(20_000)).toBe(10_958_904_109); // no chain configured: the schedule
   });
+
+  it("the schedule fallback never passes what is left of the year (year 0 holds 366 epoch starts)", async () => {
+    await setupV1Db({ CHAIN_ID: "8453" });
+    const genesis = 30_000 * 86_400 + 3600; // not on an epoch boundary: epoch 30000 starts before genesis, in year 0
+    withEnv({ GENESIS_TIMESTAMP: String(genesis) });
+    const annual = 4_000_000_000_000; // 4M CLD in µCLD
+    const perEpoch = 10_958_904_109;
+    const epoch = (id: number, status: string, b: number) =>
+      getD1().prepare("INSERT INTO epochs (id, status, mint_b_ucld) VALUES (?, ?, ?)").bind(id, status, b).run();
+    // 365 full shares already booked in year 0 (as one row), one vetoed epoch (not counted), one epoch of year 1.
+    await epoch(30_000, "settled", perEpoch * 365);
+    await epoch(30_001, "vetoed", perEpoch);
+    await epoch(30_366, "posted", perEpoch);
+    expect(await laneBBudget(30_365)).toBe(annual - perEpoch * 365); // the 366th start of year 0: only the rest
+    expect(await laneBBudget(30_367)).toBe(perEpoch); // year 1 has room
+  });
 });
 
 describe("mainnet routes", () => {
@@ -110,11 +126,12 @@ describe("mainnet routes", () => {
   });
 
   it("refund routes are 404 on testnet", async () => {
-    await setupV1Db({ DEV_MODE: "true" });
+    await setupV1Db({ DEV_MODE: "true", INTERNAL_API_KEY: "k".repeat(32) });
     const app = buildApp({ runtime: "node" });
     const auth = { Authorization: `Bearer ${await generateToken("0x" + "d8".repeat(20))}`, "Content-Type": "application/json" };
     expect((await call(app, "/v1/payments/refunds", { headers: auth })).status).toBe(404);
-    expect((await call(app, "/v1/payments/refunds", { method: "POST", headers: auth, body: JSON.stringify({ amountUcld: 1 }) })).status).toBe(404);
+    expect((await call(app, "/v1/payments/refunds", { method: "POST", headers: auth, body: JSON.stringify({ amountUcld: 20_000 }) })).status).toBe(404);
+    expect((await call(app, "/v1/admin/refunds/x/cancel", { method: "POST", headers: { "X-Internal-Key": "k".repeat(32) } })).status).toBe(404);
   });
 
   async function heartbeat(app: ReturnType<typeof buildApp>, node: PrivateKeyAccount) {
@@ -150,12 +167,17 @@ describe("mainnet routes", () => {
     expect((await heartbeat(buildApp({ runtime: "node" }), privateKeyToAccount(generatePrivateKey())))).not.toHaveProperty("heartbeatSeconds");
   });
 
-  it("the deposit watcher keeps a mainnet cursor apart from testnet's", async () => {
+  it("the mainnet deposit watcher needs DEPOSIT_WATCHER_START_BLOCK and keeps its cursor apart from testnet's", async () => {
     await setupV1Db({ CHAIN_ID: "8453" });
     await getKV().put(DEPOSIT_CURSOR_KEY, "999999"); // a Sepolia cursor in a shared namespace
-    const res = await runDepositWatcher({ latestBlock: async () => 120n, deposits: async () => [] });
-    expect(res.cursor).toBe("110"); // first mainnet run: the head minus confirmations, not the Sepolia block
+    const source = { latestBlock: async () => 120n, deposits: async () => [] };
+    // Without a start block it refuses to start (it would skip every deposit before its first run).
+    expect(await runDepositWatcher(source)).toEqual({ active: false, credited: 0, cursor: null });
+    expect(await getKV().get(`${DEPOSIT_CURSOR_KEY}:8453`)).toBeNull();
+    const res = await runDepositWatcher(source, 100n);
+    expect(res.cursor).toBe("110"); // from the deploy block up to the head minus confirmations, not the Sepolia block
     expect(await getKV().get(`${DEPOSIT_CURSOR_KEY}:8453`)).toBe("110");
     expect(await getKV().get(DEPOSIT_CURSOR_KEY)).toBe("999999");
+    expect((await runDepositWatcher(source)).active).toBe(true); // started: the stored cursor carries on
   });
 });

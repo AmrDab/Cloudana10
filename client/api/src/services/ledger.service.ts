@@ -19,7 +19,7 @@ import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { epochRoot, epochRootMainnet } from "./epoch-merkle.js";
 import { laneBBudget } from "./chain-allowance.service.js";
-import { epochRefunds, moveLateRefundsStatement, postRefundsStatement, refundEpochs, refundStatusStatement } from "./refunds.service.js";
+import { epochRefunds, moveLateRefundsStatement, refundEpochs, refundStatusStatement } from "./refunds.service.js";
 
 /** 86 / 12 / 2 (owner, 2026-12-01; was 95 / 3 / 2). The contract only bounds it: treasury ≥ 3 %, A + treasury ≤ 98 %. */
 export const LANE_A_PER_MILLE = 860;
@@ -492,9 +492,16 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
 
     // Lane B over the epoch's budget (never above the chain allowance) is scaled pro rata before anything is summed;
     // protocol work gets what is left.
-    const budget = await laneBBudget(epoch);
-    await fitLaneB(epoch, budget);
-    await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP);
+    // Mainnet: an epoch without lane-B entries (paid or protocol) needs no budget, so a refund-only or hosting-only epoch
+    // still closes while the chain's allowance cannot be read.
+    const needsBudget =
+      !mainnet ||
+      !!(await db.prepare("SELECT 1 AS x FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' LIMIT 1").bind(epoch).first());
+    if (needsBudget) {
+      const budget = await laneBBudget(epoch);
+      await fitLaneB(epoch, budget);
+      await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP);
+    }
     const pending = "epoch = ?1 AND status = 'pending'";
     const leafRows = await db
       .prepare(
@@ -516,11 +523,9 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
 
     const leaves: EpochLeaf[] = (leafRows.results ?? []).map((r) => ({ account: r.address, laneAUcld: r.a, laneBUcld: r.b }));
     let totalRefund = 0;
-    let refundIds: string[] = [];
     if (mainnet) {
       // Each account's refunds of the epoch go into its leaf; an account with no reward entries gets a refund-only leaf.
-      const { byAccount: refunds, ids } = await epochRefunds(epoch);
-      refundIds = ids;
+      const refunds = await epochRefunds(epoch);
       for (const leaf of leaves) {
         const refund = refunds.get(leaf.account.toLowerCase()) ?? 0;
         refunds.delete(leaf.account.toLowerCase());
@@ -568,7 +573,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       db
         .prepare("UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
         .bind(epoch),
-      ...(refundIds.length ? [postRefundsStatement(refundIds)] : []),
+      ...(mainnet ? [refundStatusStatement(epoch, "requested", "posted")] : []),
     ]);
     closed.push(out);
   }

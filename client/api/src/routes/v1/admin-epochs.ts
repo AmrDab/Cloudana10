@@ -9,14 +9,16 @@
  *   POST /v1/admin/epochs/:id/vetoed   { txHash?, reason? } — reopen: posted entries → pending; next close re-closes it
  *   POST /v1/admin/epochs/:id/entries/:entryId/claw          — claw one pending entry before the re-close
  *   POST /v1/admin/claws/:jobId/reverse                      — undo a failed sampled check's claw (held entries only)
+ *   POST /v1/admin/refunds/:id/cancel                        — mainnet: cancel a requested refund, credits back
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { createMiddleware } from "hono/factory";
-import { getEnv, TESTNET_CHAIN_ID } from "../../config/env.js";
+import { getEnv, isMainnet, TESTNET_CHAIN_ID } from "../../config/env.js";
 import { ok, fail } from "../../lib/http.js";
 import {
   clawEntry, closeEpochs, listEpochs, markEpochPosted, markEpochSettled, markEpochVetoed, reverseSampleClaw, type EpochPayload,
 } from "../../services/ledger.service.js";
+import { cancelRefund } from "../../services/refunds.service.js";
 import { createRouter, json, responses } from "./_openapi.js";
 import { safeEqual } from "../../lib/safe-equal.js";
 
@@ -185,4 +187,36 @@ const reverseClawRoute = createRoute({
 adminEpochsRouter.openapi(reverseClawRoute, async (c) => {
   const restored = await reverseSampleClaw(c.req.valid("param").jobId);
   return restored === null ? fail(c, "not_found", "no job with a failed (or reversed) sampled check by that id") : ok(c, { restored });
+});
+
+const cancelRefundRoute = createRoute({
+  method: "post",
+  path: "/admin/refunds/{id}/cancel",
+  tags: TAGS,
+  description:
+    "Mainnet only. Cancel a requested refund: in one transaction it becomes cancelled, its amount goes back to the user's " +
+    "spendable credits and a credit line lands in their history. For an epoch the guardian vetoed because of a refund " +
+    "(veto first: that makes its refunds requested again), so the next close builds a different root. Posted or settled " +
+    "→ 409; repeating is a no-op. 404 on testnet.",
+  middleware: [requireInternalKey] as const,
+  request: { params: z.object({ id: z.string().min(1).max(64) }) },
+  responses: responses(
+    {
+      200: json(
+        z.object({ status: z.literal("success"), refund: z.object({ id: z.string(), amountUcld: z.number().int(), epoch: z.number().int(), status: z.string() }) }),
+        "Cancelled",
+      ),
+    },
+    400,
+    401,
+    404,
+    409,
+    503,
+  ),
+});
+
+adminEpochsRouter.openapi(cancelRefundRoute, async (c) => {
+  if (!isMainnet()) return fail(c, "not_found", "Not found");
+  const r = await cancelRefund(c.req.valid("param").id);
+  return r.ok ? ok(c, { refund: r.refund }) : fail(c, r.code, r.message);
 });

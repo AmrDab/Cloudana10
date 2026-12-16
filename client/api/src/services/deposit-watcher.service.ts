@@ -133,6 +133,12 @@ export async function runDepositWatcher(source: DepositSource, startBlock?: bigi
   if (stored) {
     cursor = BigInt(stored);
   } else {
+    // Mainnet: starting at the head would silently skip every deposit made before this first run (real CLD in escrow
+    // with no credits): refuse to start until the settlement's deploy block is configured.
+    if (startBlock === undefined && isMainnet()) {
+      L.error("[Deposits] ALERT: mainnet deposit watcher not started — set DEPOSIT_WATCHER_START_BLOCK to the settlement's deploy block");
+      return { active: false, credited: 0, cursor: null };
+    }
     // First run: no backfill unless a start block was configured.
     cursor = startBlock !== undefined ? startBlock - 1n : latest;
     await kv.put(cursorKey, cursor.toString());

@@ -8,6 +8,7 @@
 import { createPublicClient, http, parseAbi, type Address } from "viem";
 import { getEnv, isMainnet } from "../config/env.js";
 import { log } from "../lib/logger.js";
+import { getD1 } from "../lib/storage.js";
 
 const ABI = parseAbi(["function allowance(uint256 epoch) view returns (uint256)"]);
 const WEI_PER_UCLD = 10n ** 12n;
@@ -19,27 +20,58 @@ export function setAllowanceSource(s: AllowanceSource | null): void {
   source = s;
 }
 
+const YEAR_S = 365n * 86_400n;
+
 /**
- * The mainnet schedule (CloudanaSettlementMainnet, owner decision M0.1) in µCLD: 4 % of the 100M genesis supply a year
- * for years 0–3, halving every 4 years, 1 % floor; an epoch gets annual × epochSeconds / 365 days. Years count from
- * genesisTimestamp by the epoch's start, as the contract's rateBpsAt does. A 365-day year holds exactly 365 daily
- * epoch starts, so the per-epoch share always fits what is left of the year and this equals allowance(epoch) unless an
- * epoch of the same year was posted over its share (the contract refuses that).
+ * The mainnet schedule (CloudanaSettlementMainnet, owner decision M0.1), as the contract computes it: 4 % of the 100M
+ * genesis supply a year for years 0–3, halving every 4 years, 1 % floor. Years count from genesisTimestamp by the
+ * epoch's start (an epoch starting at or before genesis is year 0, so year 0 can hold one more epoch start than the
+ * others). Returns the schedule year, its annual total and the epoch's pro-rata share annual × epochSeconds / 365 days,
+ * all in µCLD.
  */
-export function scheduleAllowanceUcld(epoch: number, genesisTimestamp: number, epochSeconds: number): number {
-  const YEAR = 365n * 86_400n;
+export function scheduleOf(epoch: number, genesisTimestamp: number, epochSeconds: number): { year: number; annualUcld: number; perEpochUcld: number } {
   const t = BigInt(epoch) * BigInt(epochSeconds);
   const g = BigInt(genesisTimestamp);
-  const halvings = (t > g ? (t - g) / YEAR : 0n) / 4n;
+  const year = t > g ? (t - g) / YEAR_S : 0n;
+  const halvings = year / 4n;
   const rateBps = halvings >= 8n ? 100n : (400n >> halvings) < 100n ? 100n : 400n >> halvings;
   const annualWei = (100_000_000n * 10n ** 18n * rateBps) / 10_000n;
-  return Number((annualWei * BigInt(epochSeconds)) / YEAR / WEI_PER_UCLD);
+  return {
+    year: Number(year),
+    annualUcld: Number(annualWei / WEI_PER_UCLD),
+    perEpochUcld: Number((annualWei * BigInt(epochSeconds)) / YEAR_S / WEI_PER_UCLD),
+  };
+}
+
+/** The epoch's pro-rata share of its schedule year (µCLD), before the "what is left of the year" cap. */
+export function scheduleAllowanceUcld(epoch: number, genesisTimestamp: number, epochSeconds: number): number {
+  return scheduleOf(epoch, genesisTimestamp, epochSeconds).perEpochUcld;
+}
+
+/**
+ * allowance(epoch) as the contract computes it, from the schedule and this API's own epochs: the pro-rata share,
+ * capped at the year's total minus the lane B of the year's other closed, posted or settled epochs (the contract counts
+ * posted ones; counting closed ones too only makes this smaller).
+ */
+async function scheduleAllowanceLeft(epoch: number, genesisTimestamp: number, epochSeconds: number): Promise<number> {
+  const { year, annualUcld, perEpochUcld } = scheduleOf(epoch, genesisTimestamp, epochSeconds);
+  const es = BigInt(epochSeconds);
+  const g = BigInt(genesisTimestamp);
+  const ceilDiv = (a: bigint) => (a + es - 1n) / es;
+  const first = year === 0 ? 0 : Number(ceilDiv(g + BigInt(year) * YEAR_S));
+  const last = Number(ceilDiv(g + BigInt(year + 1) * YEAR_S)) - 1;
+  const row = await getD1()
+    .prepare("SELECT COALESCE(SUM(mint_b_ucld), 0) AS used FROM epochs WHERE id BETWEEN ? AND ? AND id <> ? AND status IN ('closed','posted','settled')")
+    .bind(first, last, epoch)
+    .first<{ used: number }>();
+  return Math.max(0, Math.min(perEpochUcld, annualUcld - (row?.used ?? 0)));
 }
 
 /**
  * Mainnet: the epoch's whole allowance(epoch), read from the chain (EPOCH_SUBSIDY_BUDGET_UCLD is ignored). When the
- * read fails, the schedule computed from GENESIS_TIMESTAMP; with neither it throws, so the epoch stays open for the next
- * close rather than being closed with a guessed lane B (a lane B over the allowance makes the contract reject the post).
+ * read fails, the same allowance computed from GENESIS_TIMESTAMP and the year's lane B so far; with neither it throws,
+ * so the epoch stays open for the next close rather than being closed with a guessed lane B (a lane B over the
+ * allowance makes the contract reject the post).
  */
 async function mainnetBudget(epoch: number): Promise<number> {
   const env = getEnv();
@@ -57,7 +89,7 @@ async function mainnetBudget(epoch: number): Promise<number> {
     }
   }
   if (env.GENESIS_TIMESTAMP) {
-    const budget = scheduleAllowanceUcld(epoch, env.GENESIS_TIMESTAMP, env.EPOCH_SECONDS);
+    const budget = await scheduleAllowanceLeft(epoch, env.GENESIS_TIMESTAMP, env.EPOCH_SECONDS);
     log.api.warn(`[ledger] epoch ${epoch}: could not read the chain allowance (${why}); using the schedule from GENESIS_TIMESTAMP: ${budget} µCLD`);
     return budget;
   }

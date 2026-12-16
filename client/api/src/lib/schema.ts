@@ -163,12 +163,14 @@ export const V1_TABLES = [
     owner TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER, body TEXT,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key))`,
   `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at)`,
-  // Mainnet refunds of unspent escrow (owner decision M0.4, refunds.service.ts): requested (credits already debited) →
-  // posted (in a closed epoch's leaf) → settled; a vetoed epoch's go back to requested. Testnet never writes here.
+  // Mainnet refunds of unspent escrow (owner decision M0.4, refunds.service.ts): requested (credits already debited; one
+  // open row per address and epoch) → posted (in a closed epoch's leaf) → settled; a vetoed epoch's go back to
+  // requested; an operator may cancel a requested one (credits back). Testnet never writes here.
   `CREATE TABLE IF NOT EXISTS escrow_refunds (
     id TEXT PRIMARY KEY, address TEXT NOT NULL, amount_ucld INTEGER NOT NULL, epoch INTEGER NOT NULL,
-    status TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+    status TEXT NOT NULL, created_at INTEGER NOT NULL, last_request_id TEXT)`,
   `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_address ON escrow_refunds(address, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_request ON escrow_refunds(last_request_id)`,
   `CREATE INDEX IF NOT EXISTS idx_escrow_refunds_epoch ON escrow_refunds(epoch, status)`,
 ];
 
@@ -326,22 +328,30 @@ async function run(): Promise<void> {
     .run();
 }
 
+/** The database belongs to the other network (guardNetwork). Never transient: requests get 503, the cron runs nothing. */
+export class NetworkMismatch extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NetworkMismatch";
+  }
+}
+
 /**
  * Testnet balances are not carried over to mainnet (tasks/todo.md M3): mainnet runs on a fresh D1 database. A mainnet
  * API stamps an empty database schema_meta('chain_id') = 8453 on its first request and refuses (every request fails,
  * nothing is written) one that already holds balances, rewards, epochs, jobs, nodes or deployments without that stamp,
  * so testnet credits can never be spent, refunded or posted on mainnet. A testnet API refuses a mainnet-stamped
- * database. On testnet this is one SELECT and writes nothing. Exported for its test; ensureSchema() is the caller.
+ * database. Refusals throw NetworkMismatch: schemaGate() turns it into 503s for requests and a skipped cron tick. On testnet this is one SELECT and writes nothing. Exported for its test; ensureSchema() is the caller.
  */
 export async function guardNetwork(db = getD1()): Promise<void> {
   const stamp = (await db.prepare("SELECT value FROM schema_meta WHERE key = 'chain_id'").first<{ value: string }>())?.value;
   const mainnet = isMainnet();
   if (!mainnet) {
-    if (stamp === String(MAINNET_CHAIN_ID)) throw new Error("this database belongs to Base mainnet (chain 8453); the API is configured for testnet");
+    if (stamp === String(MAINNET_CHAIN_ID)) throw new NetworkMismatch("this database belongs to Base mainnet (chain 8453); the API is configured for testnet");
     return;
   }
   if (stamp === String(MAINNET_CHAIN_ID)) return;
-  if (stamp !== undefined) throw new Error(`this database is stamped for chain ${stamp}; mainnet needs a fresh D1 database`);
+  if (stamp !== undefined) throw new NetworkMismatch(`this database is stamped for chain ${stamp}; mainnet needs a fresh D1 database`);
   const used = await db
     .prepare(
       "SELECT EXISTS (SELECT 1 FROM balances) OR EXISTS (SELECT 1 FROM reward_entries) OR EXISTS (SELECT 1 FROM epochs) OR " +
@@ -349,7 +359,7 @@ export async function guardNetwork(db = getD1()): Promise<void> {
     )
     .first<{ used: number }>();
   if (used?.used) {
-    throw new Error("mainnet needs a fresh D1 database: this one holds testnet data (balances, rewards, epochs, jobs, nodes or deployments)");
+    throw new NetworkMismatch("mainnet needs a fresh D1 database: this one holds testnet data (balances, rewards, epochs, jobs, nodes or deployments)");
   }
   await db.prepare("INSERT INTO schema_meta (key, value) VALUES ('chain_id', ?)").bind(String(MAINNET_CHAIN_ID)).run();
   log.api.info("[schema] fresh database stamped for Base mainnet (chain 8453)");
@@ -415,6 +425,20 @@ export async function migrateEpochs(db = getD1()): Promise<void> {
   log.api.warn(
     `[schema] EPOCH_SECONDS ${meta?.value ?? "unset"} → ${epochSeconds}: re-bucketed ${r.meta?.changes ?? 0} verifier entries, voided ${voided.meta?.changes ?? 0} unsettled settlement entries`,
   );
+}
+
+/**
+ * ensureSchema for request and cron entry points: "mismatch" when the database belongs to the other network (the caller
+ * must serve nothing and run no job), else "ok". Any other failure is treated as transient, as before: it is logged by
+ * ensureSchema and retried on the next call, and the caller goes on.
+ */
+export async function schemaGate(): Promise<"ok" | "mismatch"> {
+  try {
+    await ensureSchema();
+    return "ok";
+  } catch (err) {
+    return err instanceof NetworkMismatch ? "mismatch" : "ok";
+  }
 }
 
 /** Create/upgrade the v1 tables once per isolate. Retries on the next call if it failed. */

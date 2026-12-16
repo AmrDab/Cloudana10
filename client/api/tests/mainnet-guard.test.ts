@@ -88,4 +88,37 @@ describe("fresh database guard", () => {
     await schema.ensureSchema();
     expect(await db.prepare("SELECT status FROM reward_entries WHERE id = 'e1'").first()).toEqual({ status: "pending" });
   });
+
+  it("a mismatched database serves nothing (503 not_configured) and the Worker cron runs no job", async () => {
+    process.env.CLOUDANA_DB_PATH = freshFile();
+    let { schema, db } = await isolate(TESTNET);
+    await schema.ensureSchema();
+    await db.prepare("INSERT INTO balances (address, balance, updated_at, balance_ucld, held_ucld) VALUES ('0xab', 0, 'now', 10000000, 0)").run();
+
+    // HTTP: a mainnet API on this testnet database.
+    ({ db } = await isolate(MAINNET));
+    const { buildApp } = await import("../src/app.js");
+    const app = buildApp({ runtime: "node" });
+    const res = await app.request("/v1/network", { headers: { "cf-connecting-ip": "10.5.0.1" } });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error.code).toBe("not_configured");
+
+    // Cron: the Worker's scheduled() with mainnet bindings over the same database runs no job.
+    ({ db } = await isolate(TESTNET)); // process.env says testnet; the bindings must win
+    const { createSqliteKV } = await import("../src/lib/sqlite-d1.js");
+    const worker = (await import("../src/worker.js")).default;
+    const waitUntil = vi.fn();
+    await worker.scheduled({} as ScheduledController, { DB: db, CLOUDANA_KV: createSqliteKV(), CHAIN_ID: "8453" } as never, { waitUntil } as never);
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(await meta(db, "chain_id")).toBeNull();
+
+    // The matching network runs the jobs as before.
+    delete process.env.CHAIN_ID;
+    ({ db } = await isolate(TESTNET));
+    const testnetWorker = (await import("../src/worker.js")).default;
+    const ran = vi.fn((p: Promise<unknown>) => p);
+    await testnetWorker.scheduled({} as ScheduledController, { DB: db, CLOUDANA_KV: createSqliteKV() } as never, { waitUntil: ran } as never);
+    expect(ran).toHaveBeenCalledTimes(1);
+    await ran.mock.results[0].value;
+  }, 60_000); // three fresh module graphs (app, worker twice): slow under a full parallel run
 });
