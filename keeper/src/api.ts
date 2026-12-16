@@ -9,6 +9,8 @@ export type EpochPayload = {
   totalLaneAUcld: string | number;
   totalLaneBUcld: string | number;
   treasuryUcld: string | number;
+  /** Mainnet only: sum of the leaves' refunds of unspent escrow. Missing means 0; non-zero on v2 is refused. */
+  totalRefundUcld?: string | number;
   leaves: ApiLeaf[];
   status: "closed" | "posted" | string;
 };

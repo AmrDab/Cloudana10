@@ -8,6 +8,10 @@ workers_dev = true
 [observability]
 enabled = true
 
+# Compiles shared/addresses.base.json (or null) into src/generated/addresses.base.ts before every deploy / dev build.
+[build]
+command = "node scripts/sync-addresses.mjs"
+
 [triggers]
 crons = ["*/5 * * * *"]
 
@@ -21,3 +25,23 @@ CHAIN_ID = "84532"
 CLAIM_CHUNK = "250"
 
 # Secrets (wrangler secret put ...): POSTER_PRIVATE_KEY, INTERNAL_API_KEY
+
+# ---- Base mainnet (M3/M5): `npx wrangler deploy --env mainnet` ----
+# Same Worker name on purpose: deploying mainnet replaces the testnet keeper, so two keepers never drive the one API.
+# The settlement address and the expected poster/vetoer come from shared/addresses.base.json (committed after the
+# mainnet deploy); the keeper refuses to start without it or with keys that do not hold those roles.
+# Secrets (wrangler secret put ... --env mainnet): POSTER_PRIVATE_KEY (the mainnet poster), VETOER_PRIVATE_KEY,
+# INTERNAL_API_KEY. See keeper/README.md "Base mainnet".
+[env.mainnet]
+name = "cloudana-keeper"
+
+[env.mainnet.triggers]
+crons = ["*/5 * * * *"]
+
+[env.mainnet.vars]
+API_URL = "https://api.cloudana.io"
+CHAIN_ID = "8453"
+RPC_URL_8453 = "https://mainnet.base.org"
+CLAIM_CHUNK = "250"
+# KEEPER_ALERT low-balance below this (poster and vetoer)
+POSTER_MIN_BALANCE_ETH = "0.005"
