@@ -191,8 +191,6 @@ export function withParams(uri: string, params: Record<string, string | undefine
 export type AuthorizeOutcome =
   /** Not safe to redirect: show the error page. */
   | { kind: "page"; message: string }
-  /** Redirect back to the client with an OAuth error. */
-  | { kind: "error"; redirect: string }
   /** Send the owner to the console's consent page. */
   | { kind: "consent"; redirect: string };
 
@@ -208,10 +206,9 @@ export async function authorize(params: Record<string, string[]>, origin: string
     return { kind: "page", message: "redirect_uri is missing or is not one this client registered." };
   }
   const state = p("state");
-  const back = (error: string, description: string): AuthorizeOutcome => ({
-    kind: "error",
-    redirect: withParams(redirectUri, { error, error_description: description, state, iss: origin }),
-  });
+  // Errors before consent show the error page, never a redirect: anyone can register a client with any redirect_uri,
+  // so redirecting here would make /oauth/authorize an open redirect (RFC 9700 §4.11.2). Only the owner's Allow/Deny redirects.
+  const back = (error: string, description: string): AuthorizeOutcome => ({ kind: "page", message: `${error}: ${description}` });
   if (state !== undefined && state.length > 2048) return back("invalid_request", "state is at most 2048 characters");
   if (p("response_type") !== "code") return back("unsupported_response_type", 'response_type must be "code"');
   if (p("code_challenge_method") !== "S256") return back("invalid_request", "PKCE is required: send code_challenge with code_challenge_method=S256");
