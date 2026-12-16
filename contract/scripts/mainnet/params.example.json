@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to params.json and fill in. safe: the mainnet Safe (guardian, timelock proposer/executor, fee treasury, liquidity and retro holder). poster: keeper key that posts epochs. vetoer: watcher hot key (veto only). genesisTimestamp: unix seconds; epoch counting, the subsidy schedule and every vesting wallet start here. beneficiaries: who each vesting wallet pays. None of them may be the deployer.",
+  "safe": "",
+  "poster": "",
+  "vetoer": "",
+  "genesisTimestamp": 0,
+  "beneficiaries": {
+    "treasury": "",
+    "team": "",
+    "ecosystem": ""
+  }
+}
