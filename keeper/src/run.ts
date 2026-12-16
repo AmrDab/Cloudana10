@@ -14,18 +14,29 @@
  *
  * Base mainnet (deps.kind "mainnet", CloudanaSettlementMainnet): leaves carry a refund (5-field leaf); refunds are
  * claimed right after finalize, with lane A; nothing is posted while the guardian has paused the contract; the
- * guardian watcher (watch.ts) runs first and may veto a posted epoch. A claimFor batch that reverts is re-checked entry
- * by entry: the entries that fail alone are skipped and reported, the rest are claimed (both chains).
+ * guardian watcher (watch.ts) runs first, before the keeper calls the API, and may veto a posted epoch; an epoch
+ * whose refunds would pass an account's deposits is not posted; payloads without this chain's chainId are refused.
+ * A claimFor batch that reverts is re-checked entry by entry: the entries that fail alone are skipped and reported,
+ * the rest are claimed; if every entry passes alone the batch is halved and retried (both chains).
  */
 import { zeroHash, type Address, type Hex } from "viem";
-import type { Api, EpochPayload } from "./api";
+import { chainIdProblem, type Api, type EpochPayload } from "./api";
 import type { Chain, ClaimEntry, MainnetChain } from "./chain";
-import { EpochStatus, FLAG_A_CLAIMED, FLAG_B_CLAIMED, FLAG_B_VOID, FLAG_R_CLAIMED, type SettlementKind } from "./abi";
+import {
+  BASE_MAINNET_CHAIN_ID, EpochStatus, FLAG_A_CLAIMED, FLAG_B_CLAIMED, FLAG_B_VOID, FLAG_R_CLAIMED, type SettlementKind,
+} from "./abi";
 import { buildTree, sumLanes, toWei } from "./tree";
 import { alert, watch, type Alert, type WatchOptions } from "./watch";
+import { refundsOverDeposits } from "./refunds";
 
 /** EIP-7825 caps a tx at 2^24 gas; a cold lane-A leaf costs ~62k, so 250 leaves (~15.5M) fit with margin. */
 export const DEFAULT_CLAIM_CHUNK = 250;
+/**
+ * Mainnet leaves are heavier: lane A + lane B mint (~62k cold) plus the refund leg (refundedTo and refunded SSTOREs,
+ * refundsOwed, a CLD transfer to a possibly new holder, the event: ~55k) and a longer proof, so ~120-130k worst case.
+ * 100 leaves ≈ 13M gas, under the 2^24 = 16.7M per-tx cap with room for proof growth.
+ */
+export const DEFAULT_CLAIM_CHUNK_MAINNET = 100;
 
 /** An epoch without leaves: the zero root (what the API's epochRoot returns for no leaves), nothing to claim. */
 const EMPTY_TREE: ReturnType<typeof buildTree> = { root: zeroHash, leaves: [], leafHashes: [], proofs: [] };
@@ -36,6 +47,8 @@ type BaseDeps = {
   api: Api;
   log: Logger;
   claimChunk?: number;
+  /** The keeper's CHAIN_ID. A payload whose chainId differs is refused (mainnet: also a missing one). */
+  chainId?: number;
 };
 /** `kind` defaults to "v2" (Base Sepolia, local chains); "mainnet" is Base mainnet and always runs the watcher. */
 export type Deps = BaseDeps & ({ kind?: "v2"; chain: Chain } | { kind: "mainnet"; chain: MainnetChain; watch: WatchOptions });
@@ -59,22 +72,30 @@ export type RunSummary = {
   finishedAt: string;
   closedNow: number;
   epochs: EpochOutcome[];
-  /** Mainnet only: what the watcher raised this pass (each also logged with the KEEPER_ALERT prefix). */
+  /** What this pass raised (each also logged with the KEEPER_ALERT prefix): the watcher's on mainnet, plus refused
+   *  payloads, failed claims and epoch errors on both chains. */
   alerts?: Alert[];
 };
 
 /**
- * Epochs that will be retried forever without settling: skips other than "no leaves" (e.g. fees above free escrow),
- * and claims that keep failing for some accounts (a bad leaf).
+ * Epochs that are not moving: skips other than "no leaves" (e.g. fees above free escrow), errors, and claims that keep
+ * failing for some accounts (a bad leaf).
  */
 export const stuckEpochs = (r: RunSummary | null): { epoch: number; reason: string }[] =>
   (r?.epochs ?? []).flatMap((e) => {
     if (e.action === "skipped" && e.reason !== "no leaves") return [{ epoch: e.epoch, reason: e.reason }];
+    if (e.action === "error") return [{ epoch: e.epoch, reason: e.error }];
     if ((e.action === "finalized" || e.action === "claimed") && e.failed?.length) {
       return [{ epoch: e.epoch, reason: `claim failing for ${e.failed[0].account}: ${e.failed[0].reason}` }];
     }
     return [];
   });
+
+/** Epochs held back on purpose: a guardian veto the API has not answered with a new root yet. */
+export const parkedEpochs = (r: RunSummary | null): number[] =>
+  (r?.epochs ?? [])
+    .filter((e) => e.action === "marked-vetoed" || (e.action === "skipped" && e.reason.startsWith("vetoed all-clawed")))
+    .map((e) => e.epoch);
 
 const chunk = <T>(xs: T[], n: number): T[][] => {
   const out: T[][] = [];
@@ -85,21 +106,14 @@ const chunk = <T>(xs: T[], n: number): T[][] => {
 export async function runOnce(deps: Deps): Promise<RunSummary> {
   const startedAt = new Date().toISOString();
   const { api, log } = deps;
-  const closedNow = await api.close();
-  log("closed epochs", { count: closedNow.length, epochs: closedNow.map((e) => e.epoch) });
 
-  // Re-read everything the API still considers open (stateless; `close` output is a subset of `closed`).
-  const [closed, posted] = await Promise.all([api.list("closed"), api.list("posted")]);
-  const byEpoch = new Map<number, EpochPayload>();
-  for (const p of [...closedNow, ...closed, ...posted]) byEpoch.set(p.epoch, p);
-  const payloads = [...byEpoch.values()].sort((a, b) => a.epoch - b.epoch);
-
-  // Mainnet: the guardian watcher first, so a bad posted epoch is vetoed before anything else touches it.
+  // Mainnet: the guardian watcher first, before the keeper calls the API, so it runs (chain-only, failing closed) even
+  // when the API is down, and a bad posted epoch is vetoed before anything else touches it.
   let watched: Awaited<ReturnType<typeof watch>> | null = null;
   const alerts: Alert[] = [];
   if (deps.kind === "mainnet") {
     try {
-      watched = await watch(deps, payloads);
+      watched = await watch(deps);
       alerts.push(...watched.alerts);
     } catch (e: any) {
       deps.watch.state.expectedPosterNonce = undefined; // no baseline this pass: do not compare next pass
@@ -108,7 +122,26 @@ export async function runOnce(deps: Deps): Promise<RunSummary> {
   }
 
   const epochs: EpochOutcome[] = [];
+  let closedCount = 0;
   try {
+    const closedNow = await api.close();
+    closedCount = closedNow.length;
+    log("closed epochs", { count: closedNow.length, epochs: closedNow.map((e) => e.epoch) });
+
+    // Re-read everything the API still considers open (stateless; `close` output is a subset of `closed`).
+    const [closed, posted] = await Promise.all([api.list("closed"), api.list("posted")]);
+    const byEpoch = new Map<number, EpochPayload>();
+    for (const p of [...closedNow, ...closed, ...posted]) byEpoch.set(p.epoch, p);
+    const payloads = [...byEpoch.values()].sort((a, b) => a.epoch - b.epoch);
+
+    // An API computing epochs for another chain (or, on mainnet, not saying which) must not drive this keeper.
+    const expected = deps.kind === "mainnet" ? BASE_MAINNET_CHAIN_ID : deps.chainId;
+    const refused = chainIdProblem(payloads, expected, deps.kind === "mainnet");
+    if (refused) {
+      alerts.push(alert(log, "chain-mismatch", `${refused}: not acting on any epoch this pass`));
+      return { startedAt, finishedAt: new Date().toISOString(), closedNow: closedCount, epochs, alerts };
+    }
+
     for (const p of payloads) {
       const v = watched?.vetoed.get(p.epoch);
       if (v) {
@@ -117,29 +150,33 @@ export async function runOnce(deps: Deps): Promise<RunSummary> {
         continue;
       }
       try {
-        const out = await processEpoch(deps, p);
+        const out = await processEpoch(deps, p, payloads);
         epochs.push(out);
         log(`epoch ${p.epoch}: ${out.action}`, out as unknown as Record<string, unknown>);
+        if (out.action === "skipped" && out.reason.startsWith(REFUND_BLOCKED)) {
+          alerts.push(alert(log, "refund-blocked", `epoch ${p.epoch} not posted: ${out.reason}`, { epoch: p.epoch }));
+        }
       } catch (e: any) {
         const error = e?.shortMessage ?? e?.message ?? String(e);
         epochs.push({ epoch: p.epoch, action: "error", error });
-        log(`epoch ${p.epoch}: error`, { error });
+        alerts.push(alert(log, "epoch-error", `epoch ${p.epoch}: ${error}`, { epoch: p.epoch }));
       }
     }
   } finally {
     watched?.finish();
   }
   for (const e of epochs) {
-    if ((e.action === "finalized" || e.action === "claimed") && e.failed?.length && deps.kind === "mainnet") {
+    if ((e.action === "finalized" || e.action === "claimed") && e.failed?.length) {
       for (const f of e.failed) alerts.push({ kind: "claim-failed", epoch: e.epoch, message: `${f.account}: ${f.reason}` });
     }
   }
-  const summary: RunSummary = { startedAt, finishedAt: new Date().toISOString(), closedNow: closedNow.length, epochs };
-  if (deps.kind === "mainnet") summary.alerts = alerts;
-  return summary;
+  return { startedAt, finishedAt: new Date().toISOString(), closedNow: closedCount, epochs, alerts };
 }
 
-export async function processEpoch(deps: Deps, p: EpochPayload): Promise<EpochOutcome> {
+const REFUND_BLOCKED = "refunds over deposits";
+
+/** `payloads`: every epoch the API listed this pass (mainnet: the refunds of the others count against deposits). */
+export async function processEpoch(deps: Deps, p: EpochPayload, payloads: EpochPayload[] = [p]): Promise<EpochOutcome> {
   const { api, chain, log } = deps;
   const kind: SettlementKind = deps.kind ?? "v2";
   const epoch = BigInt(p.epoch);
@@ -155,7 +192,7 @@ export async function processEpoch(deps: Deps, p: EpochPayload): Promise<EpochOu
 
   const tree = p.leaves?.length ? buildTree(epoch, p.leaves, kind) : EMPTY_TREE;
   if (tree.root.toLowerCase() !== String(p.root).toLowerCase()) {
-    log(`epoch ${p.epoch}: ROOT MISMATCH, not posting`, { apiRoot: p.root, rebuilt: tree.root, leaves: p.leaves.length });
+    log(`epoch ${p.epoch}: ROOT MISMATCH, not posting`, { apiRoot: p.root, rebuilt: tree.root, leaves: p.leaves?.length ?? 0 });
     return { epoch: p.epoch, action: "skipped", reason: `root mismatch (api ${p.root}, rebuilt ${tree.root})` };
   }
   const totals = {
@@ -212,6 +249,15 @@ export async function processEpoch(deps: Deps, p: EpochPayload): Promise<EpochOu
     const allowance = await chain.getAllowance(epoch);
     if (totals.totalLaneB > allowance) {
       return { epoch: p.epoch, action: "skipped", reason: `lane B ${totals.totalLaneB} exceeds allowance ${allowance}` };
+    }
+    if (deps.kind === "mainnet" && totalRefund > 0n) {
+      // The watcher would veto it (and the account's claims would revert for good): do not post it at all.
+      const others = payloads.filter((q) => q.epoch !== p.epoch && q.leaves?.some((l) => toWei(l.refundUcld ?? 0) > 0n));
+      const onOthers = await deps.chain.getEpochs(others.map((q) => BigInt(q.epoch)));
+      const over = await refundsOverDeposits(
+        deps.chain, tree, others.map((q, i) => ({ epoch: BigInt(q.epoch), status: onOthers[i].status, leaves: q.leaves })),
+      );
+      if (over) return { epoch: p.epoch, action: "skipped", reason: `${REFUND_BLOCKED}: ${over}` };
     }
     const txHash = await chain.postEpoch({ epoch, root: tree.root, ...totals, totalRefund });
     await api.posted(p.epoch, tree.root, txHash);
@@ -276,34 +322,43 @@ async function claimAll(deps: Deps, epoch: bigint, tree: ReturnType<typeof build
   let lastTx: Hex | undefined;
   let count = 0;
   const failed: FailedClaim[] = [];
-  for (const part of chunk(entries, deps.claimChunk ?? DEFAULT_CLAIM_CHUNK)) {
+
+  async function claimPart(part: ClaimEntry[]): Promise<void> {
     try {
       lastTx = await chain.claimFor(epoch, part);
       count += part.length;
       log(`epoch ${epoch}: claimFor ${part.length} leaves`, { tx: lastTx, vested });
-      continue;
+      return;
     } catch (e: any) {
       // One bad leaf (e.g. a refund above the account's deposits) reverts the whole batch: find it, claim the rest.
       const batchError = e?.shortMessage ?? e?.message ?? String(e);
       log(`epoch ${epoch}: claimFor batch of ${part.length} reverted, checking each entry alone`, { error: batchError });
       const good: ClaimEntry[] = [];
+      let dropped = 0;
       for (const x of part) {
         const reason = await chain.simulateClaim(epoch, x);
         if (reason === null) good.push(x);
+        else if (reason.startsWith("NothingToClaim")) dropped++; // claimed meanwhile (e.g. by the account itself)
         else {
+          dropped++;
           failed.push({ account: x.account, reason });
           alert(log, "claim-failed", `epoch ${epoch} account ${x.account} skipped: ${reason}`, { epoch: Number(epoch), account: x.account });
         }
       }
-      // No entry fails alone: not a bad leaf (gas, nonce, RPC). Leave the epoch to the next pass.
-      if (good.length === part.length) throw e;
-      if (good.length) {
-        lastTx = await chain.claimFor(epoch, good);
-        count += good.length;
-        log(`epoch ${epoch}: claimFor ${good.length} leaves (${part.length - good.length} skipped)`, { tx: lastTx, vested });
+      if (dropped) {
+        if (good.length) await claimPart(good);
+        return;
       }
+      // Every entry passes alone: too big for one transaction (gas), or a cap only the sum reaches. Halve and retry;
+      // a single entry that still reverts is not a bad leaf (nonce, RPC): leave the epoch to the next pass.
+      if (part.length === 1) throw e;
+      const half = Math.ceil(part.length / 2);
+      await claimPart(part.slice(0, half));
+      await claimPart(part.slice(half));
     }
   }
+  const size = deps.claimChunk ?? (deps.kind === "mainnet" ? DEFAULT_CLAIM_CHUNK_MAINNET : DEFAULT_CLAIM_CHUNK);
+  for (const part of chunk(entries, size)) await claimPart(part);
   // After this pass every lane and refund is paid or void, unless some lane B is still vesting or a claim failed.
   const done = stillVesting === 0 && failed.length === 0;
   return { count, lastTx, done, failed };

@@ -4,7 +4,7 @@
  * on; `MainnetChain` adds what only the mainnet contract has (pause, refunds, the vetoer key) for run.ts and watch.ts.
  */
 import {
-  BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, defineChain, http, zeroHash,
+  BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, defineChain, http, keccak256, toHex, zeroHash,
   type Address, type Hex, type PublicClient, type WalletClient, type Chain as ViemChain, type Account,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -34,6 +34,11 @@ export type PostArgs = {
   epoch: bigint; root: Hex; totalLaneA: bigint; totalLaneB: bigint; treasuryAmount: bigint; feesBurned: bigint; totalRefund: bigint;
 };
 export type AccountEscrow = { escrowOf: bigint; refundedTo: bigint };
+/** Whether the settlement has code and the keeper's poster and vetoer still hold their roles. */
+export type RoleStatus = { hasCode: boolean; poster: boolean; vetoer: boolean };
+
+export const POSTER_ROLE = keccak256(toHex("POSTER_ROLE"));
+export const VETOER_ROLE = keccak256(toHex("VETOER_ROLE"));
 
 export interface Chain {
   getEpoch(epoch: bigint): Promise<OnChainEpoch>;
@@ -65,6 +70,7 @@ export interface MainnetChain extends Chain {
   /** veto(epoch), sent from the VETOER key (VETOER_ROLE), never the poster. */
   veto(epoch: bigint): Promise<Hex>;
   getVetoerBalance(): Promise<bigint>;
+  getRoleStatus(): Promise<RoleStatus>;
   /** Confirmed ("latest") transaction count of the poster address. */
   getPosterNonce(): Promise<number>;
   /** Transactions this instance has broadcast from the poster key. */
@@ -212,6 +218,15 @@ function makeChain(kind: SettlementKind, opts: Opts, vetoerKey?: Hex): MainnetCh
     },
     getPosterBalance: () => pub.getBalance({ address: account.address }),
     getVetoerBalance: () => (vetoer ? pub.getBalance({ address: vetoer.address }) : Promise.resolve(0n)),
+    async getRoleStatus() {
+      const code = await pub.getCode({ address });
+      if (!code || code === "0x") return { hasCode: false, poster: false, vetoer: false };
+      const [poster, vet] = await Promise.all([
+        read<boolean>("hasRole", [POSTER_ROLE, account.address]),
+        vetoer ? read<boolean>("hasRole", [VETOER_ROLE, vetoer.address]) : Promise.resolve(false),
+      ]);
+      return { hasCode: true, poster, vetoer: vet };
+    },
     getPosterNonce: () => pub.getTransactionCount({ address: account.address, blockTag: "latest" }),
     posterTxsSent: () => posterTxs,
     async findPostTx(epoch) {

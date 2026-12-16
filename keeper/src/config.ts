@@ -24,6 +24,8 @@ export interface Env {
   CLAIM_CHUNK?: string;
   /** Mainnet alert threshold for the poster and vetoer ETH balances (default 0.005). */
   POSTER_MIN_BALANCE_ETH?: string;
+  /** Mainnet: consecutive passes an in-window posted epoch may stay unverifiable before the watcher vetoes it (3). */
+  WATCH_UNVERIFIED_PASSES?: string;
   POSTER_PRIVATE_KEY: string; // secret
   INTERNAL_API_KEY: string; // secret
   /** secret, mainnet only: key holding VETOER_ROLE (never the poster key) */
@@ -39,6 +41,7 @@ export type KeeperConfig = {
   vetoerKey?: Hex;
   minBalanceWei: bigint;
   claimChunk?: number;
+  unverifiedPasses?: number;
 };
 
 export const DEFAULT_MIN_BALANCE_ETH = "0.005";
@@ -102,5 +105,12 @@ export function loadConfig(env: Env, addresses: unknown = baseAddresses): Keeper
   if (vetoerAddr !== getAddress(vetoer)) {
     throw new Error(`VETOER_PRIVATE_KEY is for ${vetoerAddr}, but the mainnet vetoer is ${getAddress(vetoer)}`);
   }
-  return { kind, chainId, rpcUrl: perChainRpc, settlement: getAddress(settlement), posterKey, vetoerKey, minBalanceWei, claimChunk };
+  if (posterAddr === vetoerAddr) throw new Error("POSTER_PRIVATE_KEY and VETOER_PRIVATE_KEY are the same key: use two keys");
+  const unverifiedPasses = env.WATCH_UNVERIFIED_PASSES ? Number(env.WATCH_UNVERIFIED_PASSES) : undefined;
+  if (unverifiedPasses !== undefined && !(Number.isInteger(unverifiedPasses) && unverifiedPasses >= 1)) {
+    throw new Error(`WATCH_UNVERIFIED_PASSES ${env.WATCH_UNVERIFIED_PASSES} is not a whole number >= 1`);
+  }
+  return {
+    kind, chainId, rpcUrl: perChainRpc, settlement: getAddress(settlement), posterKey, vetoerKey, minBalanceWei, claimChunk, unverifiedPasses,
+  };
 }

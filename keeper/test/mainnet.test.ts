@@ -8,7 +8,9 @@ import type { Api, EpochPayload } from "../src/api";
 import type { AccountEscrow, ClaimEntry, MainnetChain, OnChainEpoch, PostArgs } from "../src/chain";
 import { EpochStatus, FLAG_A_CLAIMED, FLAG_B_CLAIMED, FLAG_B_VOID, FLAG_R_CLAIMED } from "../src/abi";
 import { buildTree, leafOfMainnet, processProof, UCLD_TO_WEI } from "../src/tree";
-import { processEpoch, runOnce, stuckEpochs, type Deps } from "../src/run";
+import { parkedEpochs, processEpoch, runOnce, stuckEpochs, type Deps } from "../src/run";
+import { createApi } from "../src/api";
+import { isInternal, publicHealth } from "../src/health";
 
 const addr = (tag: string) => getAddress("0x" + keccak256(toHex(tag)).slice(26));
 const W = UCLD_TO_WEI;
@@ -37,8 +39,13 @@ class MockMainnet implements MainnetChain {
   vetoFails = false;
   /** Accounts whose claim always reverts with the given reason (a bad leaf). */
   badAccounts = new Map<Address, string>();
-  /** Every claimFor batch with more than one entry reverts with something no single entry causes (e.g. gas). */
-  batchesFail = false;
+  /** claimFor batches larger than this revert with something no single entry causes (gas). */
+  maxBatch = Infinity;
+  /** Every claimFor send fails although each entry simulates fine (nonce trouble, RPC). */
+  sendsFail = false;
+  /** Runs at the start of every claimFor (e.g. an account claims for itself first). */
+  beforeClaim: (() => void) | null = null;
+  roles = { hasCode: true, poster: true, vetoer: true };
   txs: { fn: string; args: any }[] = [];
   nonce = 40;
   private sent = 0;
@@ -68,6 +75,7 @@ class MockMainnet implements MainnetChain {
   async getPosterBalance() { return this.posterBalance; }
   async getVetoerBalance() { return this.vetoerBalance; }
   async getPosterNonce() { return this.nonce; }
+  async getRoleStatus() { return { ...this.roles }; }
   posterTxsSent() { return this.sent; }
   async findPostTx(epoch: bigint) { return this.epochs.has(epoch) ? (`0xf${epoch.toString(16).padStart(63, "0")}` as Hex) : null; }
 
@@ -126,7 +134,9 @@ class MockMainnet implements MainnetChain {
   }
   /** claimFor is atomic: any failing entry reverts the batch. */
   async claimFor(epoch: bigint, entries: ClaimEntry[]) {
-    if (this.batchesFail && entries.length > 1) throw new Error("out of gas");
+    this.beforeClaim?.();
+    if (this.sendsFail) throw new Error("nonce too low");
+    if (entries.length > this.maxBatch) throw new Error("out of gas");
     const e = { ...this.epochs.get(epoch)! };
     const flags = new Map(this.flags), refunded = new Map(this.refundedTo);
     for (const x of entries) this.claimOne(epoch, x, e, flags, refunded);
@@ -149,14 +159,16 @@ class MockApi implements Api {
   payloads = new Map<number, EpochPayload>();
   calls: string[] = [];
   closeQueue: EpochPayload[] = [];
-  async close() { this.calls.push("close"); const out = this.closeQueue; this.closeQueue = []; for (const p of out) this.payloads.set(p.epoch, p); return out; }
-  async list(status: "closed" | "posted") { return [...this.payloads.values()].filter((p) => p.status === status); }
+  down = false;
+  async close() { if (this.down) throw new Error("API 502"); this.calls.push("close"); const out = this.closeQueue; this.closeQueue = []; for (const p of out) this.payloads.set(p.epoch, p); return out; }
+  async list(status: "closed" | "posted") { if (this.down) throw new Error("API 502"); return [...this.payloads.values()].filter((p) => p.status === status); }
   async posted(epoch: number, root: Hex, txHash: Hex) {
     this.calls.push(`posted:${epoch}:${txHash}`);
     const p = this.payloads.get(epoch)!; if (p.root !== root) throw new Error("root mismatch"); p.status = "posted";
   }
   async settled(epoch: number, txHash: Hex) { this.calls.push(`settled:${epoch}:${txHash}`); this.payloads.get(epoch)!.status = "settled"; }
   async vetoed(epoch: number, reason: string, txHash?: Hex) {
+    if (this.down) throw new Error("API 502");
     this.calls.push(`vetoed:${epoch}:${txHash ?? "-"}:${reason}`);
     const p = this.payloads.get(epoch); if (p) p.status = "closed";
   }
@@ -170,7 +182,7 @@ function payload(epoch: number, leaves: L[], status = "closed"): EpochPayload {
   const fees = Math.ceil(sumA / 0.95) + 100;
   return {
     epoch, root, leaves, totalLaneAUcld: sumA, totalLaneBUcld: sumB, treasuryUcld: Math.ceil(fees * 0.03) + 1, feesBurnedUcld: fees,
-    totalRefundUcld: sumR, status,
+    totalRefundUcld: sumR, status, chainId: 8453,
   };
 }
 const postArgs = (p: EpochPayload): PostArgs => ({
@@ -327,12 +339,50 @@ describe("claim batch fallback", () => {
     expect(api.payloads.get(E)!.status).toBe("settled");
   });
 
-  it("a batch failure that no single entry explains (gas, RPC) is an epoch error for the next pass, not a skipped leaf", async () => {
-    const { chain, deps } = await finalizedWith(addr("nobody"), "x");
-    chain.batchesFail = true;
+  it("a batch too big for one transaction (every entry passes alone) is halved and retried", async () => {
+    const { chain, api, deps, logs } = await finalizedWith(addr("nobody"), "x");
+    chain.maxBatch = 1; // chunk is 3: [A,B,C] fails -> [A,B] fails -> [A], [B]; [C]; then [U]
     const r = await runOnce(deps);
-    expect(r.epochs[0]).toMatchObject({ action: "error", error: "out of gas" });
+    expect(r.epochs[0]).toMatchObject({ action: "finalized", claims: 4, settled: true });
+    expect(r.epochs[0]).not.toHaveProperty("failed");
+    expect(chain.txs.filter((t) => t.fn === "claimFor").map((t) => t.args.accounts.length)).toEqual([1, 1, 1, 1]);
+    expect(api.payloads.get(E)!.status).toBe("settled");
+    expect(alerts(logs)).toEqual([]);
+  });
+
+  it("a send that fails although every entry passes alone (nonce, RPC) is an epoch error: in /health and alerts", async () => {
+    const { chain, deps, logs } = await finalizedWith(addr("nobody"), "x");
+    chain.sendsFail = true;
+    const r = await runOnce(deps);
+    expect(r.epochs[0]).toMatchObject({ action: "error", error: "nonce too low" });
     expect(chain.flags.size).toBe(0);
+    expect(stuckEpochs(r)).toEqual([{ epoch: E, reason: "nonce too low" }]);
+    expect(r.alerts).toContainEqual({ kind: "epoch-error", epoch: E, message: `epoch ${E}: nonce too low` });
+    expect(alerts(logs, "epoch-error")).toHaveLength(1);
+  });
+
+  it("an entry claimed meanwhile (NothingToClaim alone) counts as claimed: no alert, the epoch settles", async () => {
+    const { chain, api, deps, logs } = await finalizedWith(addr("nobody"), "x");
+    chain.beforeClaim = () => {
+      chain.flags.set(`${E}:${U}`, FLAG_A_CLAIMED | FLAG_R_CLAIMED); // U claimed for itself between our read and send
+      chain.beforeClaim = null;
+    };
+    const r = await runOnce(deps);
+    expect(r.epochs[0]).toMatchObject({ action: "finalized", claims: 3, settled: true });
+    expect(r.epochs[0]).not.toHaveProperty("failed");
+    expect(alerts(logs)).toEqual([]);
+    expect(api.payloads.get(E)!.status).toBe("settled");
+  });
+
+  it("mainnet claims 100 leaves per transaction by default (the refund leg makes leaves heavier)", async () => {
+    const w = world();
+    const { claimChunk: _c, ...rest } = w.deps;
+    const deps = rest as Deps;
+    w.api.closeQueue = [payload(E, Array.from({ length: 150 }, (_, i) => ({ account: addr(`p${i}`), laneAUcld: 10 + i, laneBUcld: 0 })))];
+    await runOnce(deps);
+    w.chain.time += VETO;
+    await runOnce(deps);
+    expect(w.chain.txs.filter((t) => t.fn === "claimFor").map((t) => t.args.accounts.length)).toEqual([100, 50]);
   });
 });
 
@@ -486,10 +536,13 @@ describe("watcher alerts", () => {
     const { chain, api, deps } = world();
     chain.isPaused = true; // the keeper runs but cannot post
     api.closeQueue = [payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }])];
-    expect((await runOnce(deps)).alerts).toEqual([]);
+    const late = (r: Awaited<ReturnType<typeof runOnce>>) => r.alerts!.filter((a) => a.kind === "late");
+    const first = await runOnce(deps);
+    expect(first.alerts!.map((a) => a.kind)).toEqual(["paused"]);
+    expect(late(first)).toEqual([]);
     chain.time = BigInt(E + 3) * EPOCH_SECONDS + 1n;
     const r = await runOnce(deps);
-    expect(r.alerts).toEqual([{ kind: "late", epoch: E, message: expect.stringMatching(/epoch 1000 ended at \d+ and is still not posted/) }]);
+    expect(late(r)).toEqual([{ kind: "late", epoch: E, message: expect.stringMatching(/epoch 1000 ended at \d+ and is still not posted/) }]);
   });
 
   it("foreign poster transaction: the nonce moved by more than the keeper's own transactions", async () => {
@@ -509,7 +562,7 @@ describe("watcher alerts", () => {
     chain.getPosterNonce = async () => { throw new Error("rpc down"); };
     api.closeQueue = [payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }])];
     const r = await runOnce(deps);
-    expect(r.alerts).toEqual([{ kind: "watcher-error", message: "watcher pass failed: rpc down" }]);
+    expect(r.alerts).toEqual([{ kind: "watcher-error", message: "poster nonce: rpc down" }]);
     expect(r.epochs[0]).toMatchObject({ action: "posted" });
   });
 
@@ -520,9 +573,190 @@ describe("watcher alerts", () => {
     chain.getEpochs = async () => { throw new Error("multicall failed"); };
     api.closeQueue = [payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }])];
     const r = await runOnce(deps);
-    expect(r.alerts).toEqual([{ kind: "watcher-error", message: "watcher pass failed: multicall failed" }]);
+    expect(r.alerts).toEqual([{ kind: "watcher-error", message: "cannot read the epochs on-chain: multicall failed" }]);
     expect(r.epochs[0]).toMatchObject({ action: "posted" });
     chain.getEpochs = real;
     expect((await runOnce(deps)).alerts).toEqual([]);
+  });
+});
+
+describe("watcher without the API (fail closed)", () => {
+  /** Epoch E posted by the keeper and consistent; then the API goes down. */
+  async function postedThenApiDown() {
+    const w = world();
+    w.api.closeQueue = [payload(E, [{ account: A, laneAUcld: 100, laneBUcld: 0 }])];
+    await runOnce(w.deps);
+    w.api.down = true;
+    return w;
+  }
+  const kinds = (logs: string[]) => alerts(logs).map((l) => l.split(":")[0].replace("KEEPER_ALERT ", ""));
+
+  it("runs its chain checks before the API, alerts, and vetoes an in-window epoch left unverified for 3 passes", async () => {
+    const { chain, deps, logs } = await postedThenApiDown();
+    for (let i = 1; i <= 2; i++) {
+      await expect(runOnce(deps)).rejects.toThrow(/API 502/); // the settlement part still needs the API
+      expect(chain.epochs.get(BigInt(E))!.status).toBe(EpochStatus.Posted);
+    }
+    expect(kinds(logs)).toEqual(["api-unreachable", "unverified", "api-unreachable", "unverified"]);
+    await expect(runOnce(deps)).rejects.toThrow(/API 502/);
+    expect(chain.epochs.get(BigInt(E))!.status).toBe(EpochStatus.Vetoed);
+    expect(alerts(logs, "veto-unverified: vetoed epoch 1000: unverified for 3 pass(es)")).toHaveLength(1);
+    expect(logs.some((l) => /\/vetoed failed after the veto/.test(l))).toBe(true);
+  });
+
+  it("vetoes at once when less than a quarter of the veto window is left", async () => {
+    const { chain, deps, logs } = await postedThenApiDown();
+    chain.time += (VETO * 3n) / 4n;
+    await expect(runOnce(deps)).rejects.toThrow(/API 502/);
+    expect(chain.epochs.get(BigInt(E))!.status).toBe(EpochStatus.Vetoed);
+    expect(alerts(logs, "veto-unverified")).toHaveLength(1);
+  });
+
+  it("the count restarts once the epoch is verified again", async () => {
+    const { chain, api, deps } = await postedThenApiDown();
+    await expect(runOnce(deps)).rejects.toThrow();
+    await expect(runOnce(deps)).rejects.toThrow();
+    api.down = false;
+    expect((await runOnce(deps)).alerts).toEqual([]);
+    api.down = true;
+    await expect(runOnce(deps)).rejects.toThrow();
+    await expect(runOnce(deps)).rejects.toThrow();
+    expect(chain.epochs.get(BigInt(E))!.status).toBe(EpochStatus.Posted);
+  });
+
+  it("a read failing for one epoch leaves it unverified without stopping the checks of the others", async () => {
+    const w = world();
+    const refundEpoch = payload(E - 1, [{ account: U, laneAUcld: 0, laneBUcld: 0, refundUcld: 5 }]);
+    const evil = payload(E, [{ account: addr("thief"), laneAUcld: 100, laneBUcld: 0 }]);
+    w.api.payloads.set(E - 1, refundEpoch);
+    w.api.payloads.set(E, payload(E, [{ account: A, laneAUcld: 100, laneBUcld: 0 }]));
+    w.chain.foreignPost(postArgs(refundEpoch));
+    w.chain.foreignPost(postArgs(evil));
+    w.chain.getAccountEscrow = async () => { throw new Error("rpc timeout"); };
+    const r = await runOnce(w.deps);
+    expect(r.alerts).toContainEqual({ kind: "unverified", epoch: E - 1, message: expect.stringMatching(/could not be checked \(1\/3\): rpc timeout/) });
+    expect(r.epochs.find((e) => e.epoch === E)).toMatchObject({ action: "vetoed", reason: expect.stringMatching(/root mismatch/) });
+    expect(w.chain.epochs.get(BigInt(E - 1))!.status).toBe(EpochStatus.Posted);
+  });
+
+  it("retries a read that fails once", async () => {
+    const { chain, deps } = world();
+    const real = chain.getEpochs.bind(chain);
+    let calls = 0;
+    chain.getEpochs = async (x) => { if (calls++ === 0) throw new Error("flaky"); return real(x); };
+    expect((await runOnce(deps)).alerts).toEqual([]);
+  });
+
+  it("an API answering for another chain counts as unverifiable, and the keeper acts on nothing", async () => {
+    const { chain, api, deps } = world();
+    api.closeQueue = [{ ...payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }]), chainId: 84532 }];
+    const r = await runOnce(deps);
+    expect(r.epochs).toEqual([]);
+    expect(r.alerts!.map((a) => a.kind)).toEqual(["chain-mismatch"]);
+    expect(r.alerts![0].message).toMatch(/is for chain 84532, but this keeper runs chain 8453: not acting/);
+    expect(chain.txs).toEqual([]);
+  });
+});
+
+describe("payload chainId", () => {
+  it("mainnet refuses payloads without a chainId; v2 accepts them, but refuses another chain's", async () => {
+    const w = world();
+    const p = payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }]);
+    delete p.chainId;
+    w.api.closeQueue = [p];
+    const r = await runOnce(w.deps);
+    expect(r.epochs).toEqual([]);
+    expect(r.alerts).toContainEqual({ kind: "chain-mismatch", message: expect.stringMatching(/has no chainId \(required on chain 8453\)/) });
+
+    const v2: Deps = { api: w.api, chain: w.chain, log: () => {}, chainId: 84532 };
+    w.api.payloads.get(E)!.chainId = undefined;
+    expect((await runOnce(v2)).alerts).toEqual([]); // absent is fine on testnet (it then posts with the v2 path)
+    const v2b = world();
+    v2b.api.closeQueue = [payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0 }])]; // chainId 8453
+    const r2 = await runOnce({ api: v2b.api, chain: v2b.chain, log: () => {}, chainId: 84532 });
+    expect(r2.epochs).toEqual([]);
+    expect(r2.alerts![0]).toMatchObject({ kind: "chain-mismatch" });
+    expect(v2b.chain.txs).toEqual([]);
+  });
+
+  it("the API client applies a response-level chainId to each epoch", async () => {
+    const fetchFn = (async () =>
+      new Response(JSON.stringify({ chainId: 8453, epochs: [{ epoch: 1 }, { epoch: 2, chainId: 84532 }] }))) as unknown as typeof fetch;
+    const got = await createApi("https://api.example", "k", fetchFn).list("closed");
+    expect(got.map((e) => e.chainId)).toEqual([8453, 84532]);
+  });
+});
+
+describe("roles and code", () => {
+  it("alerts role-missing for a vetoer or poster without its role, and for a settlement with no code", async () => {
+    const { chain, deps } = world();
+    chain.roles = { hasCode: true, poster: false, vetoer: false };
+    const r = await runOnce(deps);
+    expect(r.alerts!.filter((a) => a.kind === "role-missing").map((a) => a.message)).toEqual([
+      expect.stringMatching(/vetoer key does not hold VETOER_ROLE: the watcher cannot veto/),
+      expect.stringMatching(/poster key does not hold POSTER_ROLE/),
+    ]);
+    chain.roles = { hasCode: false, poster: false, vetoer: false };
+    expect((await runOnce(deps)).alerts).toEqual([{ kind: "role-missing", message: expect.stringMatching(/no contract code/) }]);
+  });
+});
+
+describe("refunds over deposits (shared by keeper and watcher)", () => {
+  it("the keeper does not post an epoch whose refund would pass the account's deposits, and alerts", async () => {
+    const { chain, api, deps } = world();
+    api.closeQueue = [payload(E, [{ account: A, laneAUcld: 10, laneBUcld: 0, refundUcld: 1 }])]; // A never deposited
+    const r = await runOnce(deps);
+    expect(r.epochs[0]).toMatchObject({ action: "skipped", reason: expect.stringMatching(/^refunds over deposits: refunds for 0x/) });
+    expect(r.alerts).toContainEqual({ kind: "refund-blocked", epoch: E, message: expect.stringMatching(/not posted/) });
+    expect(stuckEpochs(r)).toHaveLength(1);
+    expect(chain.txs).toEqual([]);
+  });
+
+  it("the keeper counts another live epoch's unclaimed refunds", async () => {
+    const { chain, api, deps } = world(); // U deposited 1,000,000 µCLD
+    const first = payload(E - 1, [{ account: U, laneAUcld: 0, laneBUcld: 0, refundUcld: 600_000 }]);
+    api.payloads.set(E - 1, { ...first, status: "posted" });
+    chain.foreignPost(postArgs(first));
+    api.closeQueue = [payload(E, [{ account: U, laneAUcld: 0, laneBUcld: 0, refundUcld: 400_001 }])];
+    const r = await runOnce(deps);
+    expect(r.epochs.find((e) => e.epoch === E)).toMatchObject({ action: "skipped", reason: expect.stringMatching(/refunds over deposits/) });
+  });
+
+  it("duplicate leaves of one account add up (the watcher vetoes)", async () => {
+    const w = world();
+    const p = payload(E, [
+      { account: U, laneAUcld: 0, laneBUcld: 0, refundUcld: 600_000 },
+      { account: getAddress(U.toLowerCase()), laneAUcld: 1, laneBUcld: 0, refundUcld: 600_000 },
+    ]);
+    w.api.payloads.set(E, p);
+    w.chain.foreignPost(postArgs(p));
+    const r = await runOnce(w.deps);
+    expect(r.epochs[0]).toMatchObject({ action: "vetoed", reason: expect.stringMatching(/would reach 1200000000000000000/) });
+  });
+});
+
+describe("health", () => {
+  it("parkedEpochs lists vetoed epochs waiting for a new root", () => {
+    expect(parkedEpochs({ startedAt: "", finishedAt: "", closedNow: 0, epochs: [
+      { epoch: 1, action: "marked-vetoed" }, { epoch: 2, action: "skipped", reason: "vetoed all-clawed epoch: the guardian's decision stands" },
+      { epoch: 3, action: "posted", txHash: zeroHash },
+    ] })).toEqual([1, 2]);
+  });
+
+  it("the public view keeps status and counts only; the full one needs the internal key", () => {
+    const full = {
+      ok: false, now: "t", chainId: 8453, contract: "CloudanaSettlementMainnet", settlement: "0x1", posterBalanceEth: "0.1",
+      unsettledEpochs: 2, stuckEpochs: 1, stuckReason: "claim failing for 0xabc", parkedEpochs: 0, alerts: 3, lastError: "boom",
+      lastRun: { epochs: [] }, healthError: "rpc", oldestUnsettledAgeSeconds: 5,
+    };
+    expect(publicHealth(full)).toEqual({
+      ok: false, now: "t", chainId: 8453, contract: "CloudanaSettlementMainnet", unsettledEpochs: 2, oldestUnsettledAgeSeconds: 5,
+      stuckEpochs: 1, parkedEpochs: 0, alerts: 3,
+    });
+    expect(isInternal("secret-value", "secret-value")).toBe(true);
+    expect(isInternal("secret-valuf", "secret-value")).toBe(false);
+    expect(isInternal("secret", "secret-value")).toBe(false);
+    expect(isInternal(null, "secret-value")).toBe(false);
+    expect(isInternal("x", undefined)).toBe(false);
   });
 });

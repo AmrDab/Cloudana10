@@ -13,7 +13,30 @@ export type EpochPayload = {
   totalRefundUcld?: string | number;
   leaves: ApiLeaf[];
   status: "closed" | "posted" | string;
+  /** Chain the API computed this epoch for (per epoch, or once at the top of the response). Required on 8453. */
+  chainId?: number;
 };
+
+/**
+ * Why the keeper must not act on these payloads, or null. A payload for another chain is always refused; a missing
+ * chainId is refused when `required` (Base mainnet), so a testnet API can never drive the mainnet keeper.
+ */
+export function chainIdProblem(payloads: EpochPayload[], expected: number | undefined, required: boolean): string | null {
+  for (const p of payloads) {
+    if (p.chainId === undefined || p.chainId === null) {
+      if (required) return `the API's epoch ${p.epoch} has no chainId (required on chain ${expected})`;
+      continue;
+    }
+    if (expected !== undefined && Number(p.chainId) !== expected) {
+      return `the API's epoch ${p.epoch} is for chain ${p.chainId}, but this keeper runs chain ${expected}`;
+    }
+  }
+  return null;
+}
+
+/** A chainId given once at the top of a response applies to each epoch that has none of its own. */
+const withChainId = (r: { epochs?: EpochPayload[]; chainId?: number }): EpochPayload[] =>
+  (r.epochs ?? []).map((e) => (r.chainId !== undefined && e.chainId === undefined ? { ...e, chainId: r.chainId } : e));
 
 export interface Api {
   /** POST /v1/admin/epochs/close -> newly closed epochs. */
@@ -39,12 +62,10 @@ export function createApi(baseUrl: string, internalKey: string, fetchFn: typeof 
   }
   return {
     async close() {
-      const r = await call<{ epochs?: EpochPayload[] }>("POST", "/admin/epochs/close", {});
-      return r.epochs ?? [];
+      return withChainId(await call<{ epochs?: EpochPayload[]; chainId?: number }>("POST", "/admin/epochs/close", {}));
     },
     async list(status) {
-      const r = await call<{ epochs?: EpochPayload[] }>("GET", `/admin/epochs?status=${status}`);
-      return r.epochs ?? [];
+      return withChainId(await call<{ epochs?: EpochPayload[]; chainId?: number }>("GET", `/admin/epochs?status=${status}`));
     },
     async posted(epoch, root, txHash) {
       await call("POST", `/admin/epochs/${epoch}/posted`, { root, txHash });

@@ -95,6 +95,10 @@ export const settlementMainnetAbi = [
   { type: "function", name: "escrowOf", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "refundedTo", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "paused", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  {
+    type: "function", name: "hasRole", stateMutability: "view",
+    inputs: [{ name: "role", type: "bytes32" }, { name: "account", type: "address" }], outputs: [{ type: "bool" }],
+  },
   { type: "function", name: "allowance", stateMutability: "view", inputs: [{ name: "epoch", type: "uint256" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "epochSeconds", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   { type: "function", name: "genesisEpoch", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },

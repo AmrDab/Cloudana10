@@ -7,7 +7,8 @@ import { formatEther } from "viem";
 import { createApi } from "./api";
 import { createChain, createMainnetChain } from "./chain";
 import { loadConfig, type Env, type KeeperConfig } from "./config";
-import { runOnce, stuckEpochs, type Deps, type RunSummary } from "./run";
+import { parkedEpochs, runOnce, stuckEpochs, type Deps, type RunSummary } from "./run";
+import { isInternal, publicHealth, type HealthBody } from "./health";
 import type { WatchState } from "./watch";
 
 export type { Env } from "./config";
@@ -30,11 +31,14 @@ function deps(env: Env): { cfg: KeeperConfig; deps: Deps; checkChainId(): Promis
     return {
       cfg,
       checkChainId: () => chain.checkChainId(),
-      deps: { kind: "mainnet", api, chain, log, claimChunk: cfg.claimChunk, watch: { state: watchState, minBalanceWei: cfg.minBalanceWei } },
+      deps: {
+        kind: "mainnet", api, chain, log, chainId: cfg.chainId, claimChunk: cfg.claimChunk,
+        watch: { state: watchState, minBalanceWei: cfg.minBalanceWei, unverifiedPasses: cfg.unverifiedPasses },
+      },
     };
   }
   const chain = createChain(base);
-  return { cfg, checkChainId: () => chain.checkChainId(), deps: { api, chain, log, claimChunk: cfg.claimChunk } };
+  return { cfg, checkChainId: () => chain.checkChainId(), deps: { api, chain, log, chainId: cfg.chainId, claimChunk: cfg.claimChunk } };
 }
 
 async function run(env: Env): Promise<RunSummary> {
@@ -58,8 +62,8 @@ async function run(env: Env): Promise<RunSummary> {
   return running;
 }
 
-async function health(env: Env): Promise<Response> {
-  const body: Record<string, unknown> = {
+async function health(req: Request, env: Env): Promise<Response> {
+  const body: HealthBody = {
     ok: true,
     now: new Date().toISOString(),
     settlement: env.SETTLEMENT_ADDRESS ?? null,
@@ -104,10 +108,14 @@ async function health(env: Env): Promise<Response> {
     body.stuckEpochs = stuck.length;
     body.stuckReason = stuck[0].reason;
   }
-  // mainnet: any KEEPER_ALERT raised by the last pass (veto, late keeper, low balance, foreign tx, failed claim)
+  // vetoed epochs waiting for the API to re-close them with a new root (not a failure by itself)
+  body.parkedEpochs = parkedEpochs(lastRun).length;
+  // any KEEPER_ALERT raised by the last pass (veto, late keeper, low balance, foreign tx, failed claim, ...)
+  body.alerts = lastRun?.alerts?.length ?? 0;
   if (lastRun?.alerts?.length) body.ok = false;
   if (lastError) body.ok = false;
-  return new Response(JSON.stringify(body, null, 2), {
+  const view = isInternal(req.headers.get("x-internal-key"), env.INTERNAL_API_KEY) ? body : publicHealth(body);
+  return new Response(JSON.stringify(view, null, 2), {
     status: body.ok ? 200 : 503,
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
@@ -119,7 +127,7 @@ export default {
   },
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/health") return health(env);
+    if (req.method === "GET" && url.pathname === "/health") return health(req, env);
     return new Response("not found", { status: 404 });
   },
 };

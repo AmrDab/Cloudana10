@@ -82,6 +82,14 @@ describe("config: Base mainnet (8453)", () => {
     expect(() => loadConfig(mainnetEnv({ VETOER_PRIVATE_KEY: posterKey }), file())).toThrow(/VETOER_PRIVATE_KEY is for/);
   });
 
+  it("refuses one key for both roles, and a bad WATCH_UNVERIFIED_PASSES", () => {
+    const me = privateKeyToAccount(posterKey).address;
+    const same = file({ roles: { poster: me, vetoer: me } });
+    expect(() => loadConfig(mainnetEnv({ VETOER_PRIVATE_KEY: posterKey }), same)).toThrow(/same key/);
+    expect(() => loadConfig(mainnetEnv({ WATCH_UNVERIFIED_PASSES: "0" }), file())).toThrow(/WATCH_UNVERIFIED_PASSES/);
+    expect(loadConfig(mainnetEnv({ WATCH_UNVERIFIED_PASSES: "5" }), file()).unverifiedPasses).toBe(5);
+  });
+
   it("refuses a SETTLEMENT_ADDRESS that disagrees with the file", () => {
     expect(() => loadConfig(mainnetEnv({ SETTLEMENT_ADDRESS: addr("other") }), file())).toThrow(/differs from shared\/addresses.base.json/);
     expect(loadConfig(mainnetEnv({ SETTLEMENT_ADDRESS: settlement.toLowerCase() }), file()).settlement).toBe(settlement);
