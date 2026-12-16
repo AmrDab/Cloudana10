@@ -100,8 +100,7 @@ export default function DocsPage() {
             </p>
             <p>
               <b>From a terminal.</b> The <code className="font-mono text-[13px]">cloudana</code> command line deploys a folder with an
-              API key. It is not on npm yet: build it from the repository's <code className="font-mono text-[13px]">cli/</code>{" "}
-              folder (see its README). Then: <code className="font-mono text-[13px]">cloudana login --key cld_sk_…</code>, then{" "}
+              API key. Install it with <code className="font-mono text-[13px]">npm install -g cloudana</code>. Then: <code className="font-mono text-[13px]">cloudana login --key cld_sk_…</code>, then{" "}
               <code className="font-mono text-[13px]">cloudana deploy ./dist</code>. Files starting with a dot and{" "}
               <code className="font-mono text-[13px]">node_modules</code> are never uploaded.
             </p>

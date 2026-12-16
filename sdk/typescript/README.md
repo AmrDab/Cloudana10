@@ -8,7 +8,7 @@ deploy your own image.
 - Zero runtime dependencies. Uses the global `fetch` and Web Crypto: Node ≥ 20, Bun, Deno, Cloudflare Workers and
   browsers.
 - ESM with type definitions.
-- Not published to npm yet: build it from this folder (`npm install && npm run build`).
+- Install: `npm install @cloudana/sdk`.
 
 ## Get an API key
 

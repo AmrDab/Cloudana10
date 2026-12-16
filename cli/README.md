@@ -95,4 +95,4 @@ cloudana stop "$id" --json
 ## Package
 
 `npm pack` builds (`prepack`) and packs `dist/` (the CLI and `shared/sealed.js`), the README and the repository's
-Apache-2.0 LICENSE; `prepublishOnly` runs the type-check and the tests. Not published to npm yet.
+Apache-2.0 LICENSE; `prepublishOnly` runs the type-check and the tests. Published on npm as `cloudana`: `npm install -g cloudana`.
