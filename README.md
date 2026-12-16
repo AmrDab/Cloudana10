@@ -27,7 +27,8 @@ OpenAPI: `GET /v1/doc` on the API; Swagger UI at `/v1/swagger`. Every response u
 
 For AI agents: [`llms.txt`](https://cloudana.io/llms.txt) and the full guide
 [`llms-full.txt`](https://cloudana.io/llms-full.txt) (sources in `client/public/`; the API serves both too, at
-`https://api.cloudana.io/llms.txt` and `/llms-full.txt`), and the Agent Skill [`skills/cloudana/SKILL.md`](skills/cloudana/SKILL.md).
+`https://api.cloudana.io/llms.txt` and `/llms-full.txt`), the Agent Skill [`skills/cloudana/SKILL.md`](skills/cloudana/SKILL.md),
+and a remote MCP server at `https://api.cloudana.io/mcp` ([`docs/MCP.md`](docs/MCP.md)).
 
 ## Repository
 

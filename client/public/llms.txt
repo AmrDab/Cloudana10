@@ -16,6 +16,7 @@ Agents: use a developer API key (`cld_sk_…`) that the account owner creates fo
 - [Swagger UI](https://api.cloudana.io/v1/swagger): the same document, browsable
 - [Network and price table](https://api.cloudana.io/v1/network): public; live node counts, regions and the hourly US dollar prices
 - [Templates](https://api.cloudana.io/v1/templates): public; curated images and starters you can deploy from
+- [MCP server](https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md): `https://api.cloudana.io/mcp` (Streamable HTTP, `Authorization: Bearer <key>`); deploy, check and stop workloads as MCP tools
 
 ## Agent skill
 

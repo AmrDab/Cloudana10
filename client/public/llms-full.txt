@@ -510,4 +510,16 @@ curl -sS -X POST $API/v1/deployments -H "Authorization: Bearer $K" -H "Content-T
 
 **Quote.** `POST /v1/quote` takes exactly the body of `POST /v1/deployments` (needs `read`), checks it the same way and holds nothing. It answers `pricePerHourUcld`, `pricePerHourUsd`, `holdUcld` (the first hour), `balanceUcld`, `capacityNow` (a live node could take it now; false only means it would queue), `spendCap: {allowed, monthlyCapUcld, monthToDateUcld}` and `keyCap` (the same for your key's own cap; null for a wallet session). A create goes through when `holdUcld <= balanceUcld` and both caps allow it.
 
-Coming soon: an MCP server. It does not exist yet.
+## 16. MCP server
+
+Cloudana has a remote MCP server at `https://api.cloudana.io/mcp` (Streamable HTTP, stateless, protocol versions 2025-06-18 and 2025-03-26). Send your API key as `Authorization: Bearer cld_sk_…`. The tools call this same API with your key, so scopes, spend caps, idempotency and rate limits apply as on direct calls. There is no model behind it: it is plumbing for your own client.
+
+Tools: `get_account`, `get_network`, `list_templates`, `quote_deployment`, `create_deployment` (sends an Idempotency-Key derived from the arguments when you pass none), `get_deployment`, `list_deployments`, `wait_for_deployment`, `get_logs`, `stop_deployment`, `start_deployment`, `set_labels`, `create_endpoint_key`, plus `search_api` (search the OpenAPI document) and `call_api` (any `/v1/` route).
+
+Claude Code:
+
+```sh
+claude mcp add --transport http cloudana https://api.cloudana.io/mcp --header "Authorization: Bearer cld_sk_…"
+```
+
+No OAuth yet, no SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md
