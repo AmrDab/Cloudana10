@@ -419,7 +419,7 @@ The owner can register one https webhook (`PUT /v1/account/webhook`, wallet sess
 
 ## 11. The CLI
 
-`cloudana` (in `cli/` of the repository; build it with `cd cli && npm install && npm run build`, not on npm yet). It reads the key from `CLOUDANA_API_KEY` or `~/.cloudana/config.json` (`cloudana login --key cld_sk_…`).
+`cloudana` (`npm install -g cloudana`; source in `cli/` of the repository). It reads the key from `CLOUDANA_API_KEY` or `~/.cloudana/config.json` (`cloudana login --key cld_sk_…`).
 
 ```sh
 cloudana deploy ./dist --name my-site   # static site from a folder; waits for running and prints the URL
@@ -534,10 +534,10 @@ OAuth-capable clients (claude.ai and Claude Desktop "Add custom connector", Clau
 
 ## 17. SDKs
 
-Official clients in the repository, not published to npm or PyPI yet:
+Official clients, published on npm and PyPI (source in the repository):
 
-- TypeScript: `sdk/typescript` (package `@cloudana/sdk`). Zero dependencies, global `fetch`: Node 20+, Bun, Deno, Workers, browsers. Build with `cd sdk/typescript && npm install && npm run build`.
-- Python: `sdk/python` (package `cloudana`). Python 3.10+, standard library only. Install with `pip install ./sdk/python`.
+- TypeScript: `sdk/typescript` (package `@cloudana/sdk`). Zero dependencies, global `fetch`: Node 20+, Bun, Deno, Workers, browsers. Install with `npm install @cloudana/sdk`.
+- Python: `sdk/python` (package `cloudana`). Python 3.10+, standard library only. Install with `pip install cloudana`.
 
 Both read the key from `CLOUDANA_API_KEY`, send an `Idempotency-Key` on every create and start (and return it, so you can retry), loop the server-side wait, retry 429/503 after `Retry-After`, raise one error type with `status`, `code` and `message`, and verify spend webhook signatures.
 

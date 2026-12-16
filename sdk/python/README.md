@@ -7,7 +7,7 @@ deploy your own image.
 
 - Python ≥ 3.10, standard library only (`urllib`, `json`, `hmac`, `hashlib`): no runtime dependencies.
 - Synchronous, typed (`py.typed`, TypedDicts in `cloudana.types`).
-- Not published to PyPI yet: install it from this folder (`pip install ./sdk/python`).
+- Install: `pip install cloudana`.
 
 ## Get an API key
 

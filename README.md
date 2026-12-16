@@ -32,7 +32,7 @@ and a remote MCP server at `https://api.cloudana.io/mcp` (sign in with OAuth or 
 
 ## SDKs
 
-Official API clients, not published to npm or PyPI yet:
+Official API clients (`npm install @cloudana/sdk`, `pip install cloudana`; the CLI is `npm install -g cloudana`):
 
 - TypeScript: [`sdk/typescript`](sdk/typescript) (`@cloudana/sdk`), zero dependencies, global `fetch` (Node, Bun,
   Deno, Workers, browsers).
@@ -52,8 +52,8 @@ node-agent/     Provider agent: signed instructions, matmul solver, static hosti
 gateway/        Worker serving user content at *.cloudana.run through each node's relay socket
 relay/          Worker + one Durable Object per node: nodes connect outbound; no open ports at home
 keeper/         Worker (cron) that posts hourly epochs to the settlement contract and pays claims
-cli/            `cloudana` command line: deploy a folder as a static site, list, inspect, stop (not on npm yet)
-sdk/            TypeScript and Python API clients (not on npm or PyPI yet)
+cli/            `cloudana` command line (npm: `cloudana`): deploy, quote, list, wait, logs, labels, stop, start, ssh
+sdk/            TypeScript and Python API clients (npm `@cloudana/sdk`, PyPI `cloudana`)
 scripts/sim/    Testnet-in-a-box: local chain + API + agents + keeper, honest load, adversary, report
 contract/       CLDTokenV2 + CloudanaSettlementV2 (Hardhat, OpenZeppelin); legacy contracts kept for history
 pouw/           cuPOW transcript solver/verifier and Freivalds check (Komargodski–Weinstein matmul PoUW)
