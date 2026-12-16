@@ -9,6 +9,17 @@
   --rule: #d8d3c9;
   --rule-2: #c9c4b9;
   --teal: #0e7c6e;
+  --line-btn: #cfcac0;
+  --header-bg: rgba(243, 241, 236, 0.9);
+  --ink-soft: #55524c;
+  --ink-soft-2: #5a564f;
+  --land: #cbc6bb;
+  --ambient: #8e8879;
+  --hatch: #b9b3a7;
+  --quote-bg: var(--ink);
+  --quote-ink: var(--paper);
+  --quote-link: #bfe9e2;
+  --quote-line: #4c8f86;
   --pad: 64px;
   min-height: 100vh;
   background: var(--paper);
@@ -16,6 +27,52 @@
   color-scheme: light;
   font-family: Inter, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+/* Dark mode: html[data-theme] is set before first paint (index.html) and by the header toggle. */
+html[data-theme="dark"] .pp,
+html[data-theme="dark"] .pp-sheet {
+  --paper: #141412;
+  --paper-2: #1c1b18;
+  --ink: #ede9e1;
+  --ink-2: #bdb7ab;
+  --ink-3: #958f84;
+  --ink-4: #77726a;
+  --rule: #2c2a26;
+  --rule-2: #3a3732;
+  --teal: #4fc4b2;
+  --line-btn: #3d3a35;
+  --header-bg: rgba(20, 20, 18, 0.88);
+  --ink-soft: #a39d92;
+  --ink-soft-2: #9d978b;
+  --land: #34312c;
+  --ambient: #6d685f;
+  --hatch: #4a463f;
+  --quote-bg: #0b0b0a;
+  --quote-ink: #ede9e1;
+  --quote-link: #8fe0d3;
+  --quote-line: #2f7e72;
+  color-scheme: dark;
+}
+.pp-theme {
+  margin-left: auto;
+  width: 42px;
+  height: 42px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--line-btn);
+  border-radius: 999px;
+  color: var(--ink);
+  transition: border-color 0.15s;
+}
+.pp-theme:hover {
+  border-color: var(--ink);
+}
+.pp-theme svg {
+  width: 18px;
+  height: 18px;
+}
+.pp-theme + .pp-cta {
+  margin-left: 10px;
 }
 .pp a,
 .pp button {
@@ -45,7 +102,7 @@
   transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
 .pp-btn.ghost {
-  border: 1px solid #cfcac0;
+  border: 1px solid var(--line-btn);
 }
 .pp-btn.ghost:hover {
   border-color: var(--ink);
@@ -72,7 +129,7 @@
   display: flex;
   align-items: center;
   padding: 0 var(--pad);
-  background: rgba(243, 241, 236, 0.9);
+  background: var(--header-bg);
   backdrop-filter: blur(12px);
   transition: transform 0.3s ease-out;
 }
@@ -98,7 +155,7 @@
   display: flex;
   gap: 34px;
   font-size: 14px;
-  color: #55524c;
+  color: var(--ink-soft);
 }
 .pp-nav a:hover,
 .pp-footer nav a:hover {
@@ -167,13 +224,13 @@
 }
 .pp-land {
   fill: none;
-  stroke: #cbc6bb;
+  stroke: var(--land);
   stroke-width: 3.2;
   stroke-linecap: round;
 }
 .pp-ambient {
   fill: none;
-  stroke: #8e8879;
+  stroke: var(--ambient);
   stroke-width: 3.6;
   stroke-linecap: round;
 }
@@ -279,7 +336,7 @@
   margin-top: 8px;
   font-size: 15px;
   line-height: 1.5;
-  color: #5a564f;
+  color: var(--ink-soft-2);
 }
 
 /* three ways in */
@@ -351,8 +408,8 @@
   background: var(--ink);
 }
 .pp-bar i:nth-child(3) {
-  background: repeating-linear-gradient(45deg, #b9b3a7 0 2px, transparent 2px 6px);
-  border: 1px solid #b9b3a7;
+  background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 6px);
+  border: 1px solid var(--hatch);
 }
 .pp-split dl {
   margin-top: 22px;
@@ -364,7 +421,7 @@
 }
 .pp-split dd {
   font-size: 14px;
-  color: #5a564f;
+  color: var(--ink-soft-2);
 }
 .pp-note {
   margin-top: 30px;
@@ -373,8 +430,8 @@
 
 /* security */
 .pp-quote {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--quote-bg);
+  color: var(--quote-ink);
   padding-top: 120px !important;
   padding-bottom: 120px !important;
 }
@@ -387,8 +444,8 @@
   display: inline-block;
   margin-top: 34px;
   font-size: 15px;
-  color: #bfe9e2;
-  border-bottom: 1px solid #4c8f86;
+  color: var(--quote-link);
+  border-bottom: 1px solid var(--quote-line);
   padding-bottom: 2px;
 }
 
@@ -415,7 +472,7 @@
   display: flex;
   gap: 26px;
   font-size: 14px;
-  color: #55524c;
+  color: var(--ink-soft);
 }
 .pp-footer .pp-eyebrow {
   margin-left: auto;
@@ -455,15 +512,19 @@
   .pp-header {
     height: 64px;
   }
+  .pp-theme {
+    width: 36px;
+    height: 36px;
+  }
   .pp-nav,
   .pp-cta {
     display: none;
   }
   .pp-menu {
     display: block;
-    margin-left: auto;
+    margin-left: 10px;
     font-size: 14px;
-    border: 1px solid #cfcac0;
+    border: 1px solid var(--line-btn);
     border-radius: 999px;
     padding: 8px 16px;
   }
