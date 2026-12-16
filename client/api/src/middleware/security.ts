@@ -7,12 +7,25 @@
 import type { Context, Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { requireAuth } from "./auth.js";
+import { bodyLimit } from "hono/body-limit";
 import { rateLimit } from "./rate-limit.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyHono = Hono<any, any, any>;
 
 export function applySecurity(app: AnyHono): void {
+  // Remote MCP server (docs/MCP.md): authenticates itself (a JSON-RPC 401). Each tool is an internal request through the
+  // /v1 limits below as well; this bucket bounds the JSON-RPC traffic itself (tools/list, search_api), per isolate.
+  // The body cap fits the largest create (a static site: 1.9 MB of base64) with room to spare.
+  app.use("/mcp", rateLimit({ bucket: "mcp", limit: 600, windowSec: 60, store: "memory" }));
+  app.use(
+    "/mcp",
+    bodyLimit({
+      maxSize: 4 * 1024 * 1024,
+      onError: (c) => c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "The request body is at most 4 MB" } }, 413),
+    }),
+  );
+
   // Sign-in: cheap to call, so cap tightly per IP.
   app.use("/v1/auth/*", rateLimit({ bucket: "auth", limit: 20, windowSec: 60 }));
   app.use("/v1/auth/logout", requireAuth);

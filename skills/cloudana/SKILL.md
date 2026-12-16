@@ -12,6 +12,10 @@ Cloudana never runs, picks or brands an AI model: whatever runs is the image or 
 Full reference (every field, limit and error code): https://cloudana.io/llms-full.txt
 (also at https://api.cloudana.io/llms-full.txt). OpenAPI: https://api.cloudana.io/v1/doc
 
+If the Cloudana MCP server is connected (tools such as `create_deployment`, `get_deployment`, `stop_deployment`), use
+its tools instead of curl: they take the same bodies and apply the same rules. See
+https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md.
+
 ## 1. Get a key from the owner
 
 - Ask the account owner for a developer API key (`cld_sk_…`) with scopes `read` and `deployments`

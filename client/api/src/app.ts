@@ -38,6 +38,7 @@ import { adminNodesRouter } from "./routes/v1/admin-nodes.js";
 import { adminTrustRouter } from "./routes/v1/admin-trust.js";
 import { egressLogRouter } from "./routes/v1/egress-log.js";
 import { ensureSchema } from "./lib/schema.js";
+import { mcpHandler } from "./mcp/server.js";
 
 export const API_VERSION = "1.1.0";
 
@@ -76,6 +77,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
         "X-Node-Signature",
         "X-Internal-Key",
         "Idempotency-Key",
+        "Mcp-Protocol-Version",
       ],
       exposeHeaders: ["X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After", "Idempotent-Replayed"],
     }),
@@ -121,6 +123,10 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
     app.get("/llms.txt", (c) => c.body(llmsTxt, 200, text));
     app.get("/llms-full.txt", (c) => c.body(llmsFullTxt, 200, text));
   }
+
+  // Remote MCP server (docs/MCP.md): outside /v1 like the docs above. It needs a bearer credential and calls back into
+  // this app for every tool, so the /v1 routes' own auth, scopes, caps and rate limits apply (security.ts limits /mcp).
+  app.all("/mcp", mcpHandler(app, API_VERSION));
 
   // Routers available on every runtime.
   app.route("/v1", authRouter);
