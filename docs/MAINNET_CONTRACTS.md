@@ -186,16 +186,16 @@ during the veto window.
 On its first request a mainnet API stamps an empty database `schema_meta.chain_id = 8453`; it refuses a database that
 already holds balances, rewards, epochs, jobs, nodes or deployments, before any migration touches it. A testnet API
 refuses a mainnet-stamped database. On such a mismatch every `/v1` and `/oauth` request gets 503 `not_configured` and
-the cron runs no job at all (no duties, deposit watcher, price step or epoch work), until the binding is fixed. So testnet credits can never be
-spent, refunded or posted on mainnet, and the epoch-length migration (`migrateEpochs`, which voids unsettled entries
+the cron runs no job at all (no duties, deposit watcher, price step or epoch work), until the binding is fixed. So
+testnet credits can never be spent, refunded or posted on mainnet, and the epoch-length migration (`migrateEpochs`, which voids unsettled entries
 when `EPOCH_SECONDS` changes) only ever stamps 86400 on the empty mainnet database; testnet's pending entries stay
 untouched in the testnet database. The deposit watcher keeps its block cursor under its own KV key on mainnet, and on
 mainnet it does not start at all (an `ALERT` error line on every tick) until `DEPOSIT_WATCHER_START_BLOCK` is set to
 the settlement's deploy block, so no deposit is ever skipped by starting at the chain head.
 
 **Refunds (M0.4).** `GET /v1/payments/refunds` shows what a user can ask back; `POST /v1/payments/refunds
-{ amountUcld }` (wallet session only, no API keys; at least 10000 µCLD = 0.01 CLD) asks for it. Withdrawable = min(spendable credits, deposits credited
-to the user − refunds already requested, posted or settled). Spendable credits already exclude what was spent and
+{ amountUcld }` (wallet session only, no API keys; at least 10000 µCLD = 0.01 CLD) asks for it. Withdrawable =
+min(spendable credits, deposits credited to the user − refunds requested, posted or settled; cancelled ones excluded). Spendable credits already exclude what was spent and
 what is held for running work. The amount leaves the credits at once and is booked into the epoch open a minute from
 now (never one about to close). A user's requests in one epoch add up into one row, so an epoch holds at most one
 refund per depositor and its close is bounded; the close moves exactly that epoch's requested rows to posted. When that
@@ -220,6 +220,26 @@ Mainnet env: `CHAIN_ID=8453`, `CHAIN_NETWORK=base`, `CHAIN_RPC_URL` (Base mainne
 budget: the epoch's share, capped at what the schedule year has left after the lane B already closed in it), a fresh
 D1 `DB` and KV `CLOUDANA_KV`. An epoch with no lane-B entries (refunds or hosting only) closes without the budget, so
 an RPC outage only holds back epochs that mint lane B.
+
+## Keeper and guardian watcher (M3)
+
+The keeper (`keeper/`, Cloudflare Worker) runs this contract when `CHAIN_ID=8453` and keeps running `CloudanaSettlementV2`
+on every other chain. On mainnet it builds the 5-field leaf above, posts `totalRefund`, skips posting while the
+contract is paused, claims refunds right after finalize and settles an epoch only when lane A, lane B (claimed or
+void) and the refund are done for every leaf. When a `claimFor` batch reverts it simulates each entry alone, skips and
+reports the ones that revert, and claims the rest, so one bad leaf never holds up an epoch.
+
+The H3 watcher runs in the same Worker and cron, first in each pass and independently of the API. For every epoch
+Posted on-chain and inside the veto window it checks the root, the five totals, the leaf sums and each account's
+refunds against `escrowOf` (the checks listed under "Escrow and refunds"), and on any mismatch calls `veto(epoch)` from
+the vetoer key (`VETOER_ROLE`) and tells the API. An epoch it cannot check (API down) is vetoed after 3 passes or when a
+quarter of the window is left (fail closed). It also checks the roles and raises alerts: a late keeper, a low poster or
+vetoer ETH balance, the poster key used from elsewhere, a lost role. The keeper itself does not post an epoch that
+would break the refund bound, and refuses API payloads whose `chainId` is not 8453.
+
+New secret (names only): `VETOER_PRIVATE_KEY`, next to `POSTER_PRIVATE_KEY` and `INTERNAL_API_KEY`. The keeper reads
+the settlement, poster and vetoer addresses from `shared/addresses.base.json` and will not start on mainnet without
+it. Alert names, limits and the switch-over commands: `keeper/README.md`, "Base mainnet".
 
 ## Tests
 

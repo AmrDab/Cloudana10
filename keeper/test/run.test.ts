@@ -32,8 +32,8 @@ class MockChain implements Chain {
   }
   async getEpoch(epoch: bigint) {
     return this.epochs.get(epoch) ?? {
-      root: zeroHash, totalLaneA: 0n, totalLaneB: 0n, treasuryAmount: 0n, feesBurned: 0n, mintedA: 0n, mintedB: 0n,
-      postedAt: 0n, finalizedAt: 0n, status: EpochStatus.None,
+      root: zeroHash, totalLaneA: 0n, totalLaneB: 0n, treasuryAmount: 0n, feesBurned: 0n, totalRefund: 0n, mintedA: 0n, mintedB: 0n,
+      refunded: 0n, postedAt: 0n, finalizedAt: 0n, status: EpochStatus.None,
     };
   }
   async getParams() { return { epochSeconds: EPOCH_SECONDS, vetoDelaySeconds: VETO, vestBSeconds: VEST, genesisEpoch: 0n }; }
@@ -48,7 +48,7 @@ class MockChain implements Chain {
     if (e.status !== EpochStatus.None && e.status !== EpochStatus.Vetoed) throw new Error("AlreadyPosted");
     if (a.feesBurned > this.escrow - this.pendingBurn) throw new Error("FeesExceedEscrow");
     this.pendingBurn += a.feesBurned;
-    this.epochs.set(a.epoch, { ...e, ...a, mintedA: 0n, mintedB: 0n, postedAt: this.time, finalizedAt: 0n, status: EpochStatus.Posted });
+    this.epochs.set(a.epoch, { ...e, ...a, mintedA: 0n, mintedB: 0n, refunded: 0n, postedAt: this.time, finalizedAt: 0n, status: EpochStatus.Posted });
     return this.tx("postEpoch", a);
   }
   veto(epoch: bigint) {
@@ -79,6 +79,7 @@ class MockChain implements Chain {
     }
     return this.tx("claimFor", { epoch, n: entries.length });
   }
+  async simulateClaim() { return null; }
 }
 
 // ---- mock API ----
@@ -295,7 +296,7 @@ describe("safety and recovery", () => {
     const p = payload(1000, [{ account: A, laneAUcld: 10, laneBUcld: 0 }]);
     api.closeQueue = [p];
     const t = buildTree(1000n, p.leaves);
-    await chain.postEpoch({ epoch: 1000n, root: t.root, totalLaneA: 10n * UCLD_TO_WEI, totalLaneB: 0n, treasuryAmount: 1n, feesBurned: 11n * UCLD_TO_WEI });
+    await chain.postEpoch({ epoch: 1000n, root: t.root, totalLaneA: 10n * UCLD_TO_WEI, totalLaneB: 0n, treasuryAmount: 1n, feesBurned: 11n * UCLD_TO_WEI, totalRefund: 0n });
     const r = await runOnce(deps);
     expect(r.epochs[0]).toMatchObject({ action: "waiting" });
     expect(api.calls.find((c) => c.startsWith("posted:1000"))).toBe(`posted:1000:0xf${(1000).toString(16).padStart(63, "0")}`);
@@ -308,7 +309,7 @@ describe("safety and recovery", () => {
     chain.postTxLookup = false;
     const p = payload(1000, [{ account: A, laneAUcld: 10, laneBUcld: 0 }]);
     api.closeQueue = [p];
-    await chain.postEpoch({ epoch: 1000n, root: buildTree(1000n, p.leaves).root, totalLaneA: 10n * UCLD_TO_WEI, totalLaneB: 0n, treasuryAmount: 1n, feesBurned: 11n * UCLD_TO_WEI });
+    await chain.postEpoch({ epoch: 1000n, root: buildTree(1000n, p.leaves).root, totalLaneA: 10n * UCLD_TO_WEI, totalLaneB: 0n, treasuryAmount: 1n, feesBurned: 11n * UCLD_TO_WEI, totalRefund: 0n });
     await runOnce(deps);
     expect(api.calls).toContain(`posted:1000:${zeroHash}`);
   });
