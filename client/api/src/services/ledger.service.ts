@@ -19,7 +19,7 @@ import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { epochRoot, epochRootMainnet } from "./epoch-merkle.js";
 import { laneBBudget } from "./chain-allowance.service.js";
-import { epochRefunds, moveLateRefundsStatement, refundEpochs, refundStatusStatement } from "./refunds.service.js";
+import { epochRefunds, moveLateRefundsStatement, postRefundsStatement, refundEpochs, refundStatusStatement, unchangedSince, type EpochRefunds } from "./refunds.service.js";
 
 /** 86 / 12 / 2 (owner, 2026-12-01; was 95 / 3 / 2). The contract only bounds it: treasury ≥ 3 %, A + treasury ≤ 98 %. */
 export const LANE_A_PER_MILLE = 860;
@@ -523,9 +523,11 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
 
     const leaves: EpochLeaf[] = (leafRows.results ?? []).map((r) => ({ account: r.address, laneAUcld: r.a, laneBUcld: r.b }));
     let totalRefund = 0;
+    let read: EpochRefunds | null = null;
     if (mainnet) {
       // Each account's refunds of the epoch go into its leaf; an account with no reward entries gets a refund-only leaf.
-      const refunds = await epochRefunds(epoch);
+      read = await epochRefunds(epoch);
+      const refunds = new Map(read.byAccount);
       for (const leaf of leaves) {
         const refund = refunds.get(leaf.account.toLowerCase()) ?? 0;
         refunds.delete(leaf.account.toLowerCase());
@@ -556,6 +558,39 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       continue;
     }
     const cols = [now, out.feesBurnedUcld, out.totalLaneAUcld, out.totalLaneBUcld, out.treasuryUcld, JSON.stringify(leaves), out.root];
+    if (read) {
+      // Mainnet: the epoch row is written only while its refunds are exactly the ones in these leaves (a cancel or a
+      // request that committed since the read makes the whole close a no-op, retried next pass); the entries and the
+      // refunds are posted only if that row was written by this batch.
+      const guard = unchangedSince(epoch, read);
+      const ours = "EXISTS (SELECT 1 FROM epochs WHERE id = ? AND status = 'closed' AND root = ? AND closed_at = ?)";
+      await db.batch([
+        exists
+          ? db
+              .prepare(
+                "UPDATE epochs SET closed_at = ?, fees_burned_ucld = ?, mint_a_ucld = ?, mint_b_ucld = ?, treasury_ucld = ?, leaves_json = ?, " +
+                  `root = ?, tx_hash = NULL, status = 'closed' WHERE id = ? AND status = 'vetoed' AND ${guard.sql}`,
+              )
+              .bind(...cols, epoch, ...guard.params)
+          : db
+              .prepare(
+                "INSERT INTO epochs (closed_at, fees_burned_ucld, mint_a_ucld, mint_b_ucld, treasury_ucld, leaves_json, root, id, status) " +
+                  `SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'closed' WHERE ${guard.sql}`,
+              )
+              .bind(...cols, epoch, ...guard.params),
+        db
+          .prepare(`UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury') AND ${ours}`)
+          .bind(epoch, epoch, out.root, now),
+        postRefundsStatement(epoch, out.root, now),
+      ]);
+      const written = await db.prepare("SELECT root, closed_at FROM epochs WHERE id = ? AND status = 'closed'").bind(epoch).first<{ root: string; closed_at: number }>();
+      if (written?.root !== out.root || written.closed_at !== now) {
+        log.api.warn(`[ledger] epoch ${epoch}: its refunds changed during the close (a cancel or a late request); closing it again next pass`);
+        continue;
+      }
+      closed.push(out);
+      continue;
+    }
     await db.batch([
       exists
         ? db
@@ -573,7 +608,6 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       db
         .prepare("UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
         .bind(epoch),
-      ...(mainnet ? [refundStatusStatement(epoch, "closing", "posted")] : []),
     ]);
     closed.push(out);
   }

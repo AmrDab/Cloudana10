@@ -201,9 +201,10 @@ the settlement's deploy block, so no deposit is ever skipped by starting at the 
 min(spendable credits, deposits credited to the user − refunds requested, posted or settled; cancelled ones excluded). Spendable credits already exclude what was spent and
 what is held for running work. The amount leaves the credits at once and is booked into the epoch open a minute from
 now (never one about to close). A user's requests in one epoch add up into one row, so an epoch holds at most one
-refund per depositor and its close is bounded. The close first freezes the epoch's rows (no request adds to them, no
-cancel touches them), builds the leaves from exactly those rows and posts them in the batch that writes the epoch; a
-request that still lands in the epoch after that stays out of the leaf and moves to the open epoch. When that
+refund per depositor and its close is bounded. The close reads the epoch's requested rows without changing them; its
+batch writes the epoch and posts those rows only while they are still exactly the ones read (same ids and amounts), so a
+cancel or a late request in between makes that close write nothing and the next pass reads again. A parked close
+(vetoed, root unchanged) leaves them requested, so the operator can cancel one. When that
 epoch closes it goes into the user's leaf as `refund` (a refund-only leaf if they earned nothing) and into
 `totalRefund`. A veto puts it back to requested for the re-close; settling marks it settled. The leaf always names
 the credited user (the `user` of `depositFor`). The API does not read `escrowOf`: it checks refunds against the

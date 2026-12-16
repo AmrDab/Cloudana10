@@ -13,7 +13,7 @@ import { creditUcld } from "../src/services/balance.service.js";
 import { creditDeposit } from "../src/services/deposit-watcher.service.js";
 import { setAllowanceSource } from "../src/services/chain-allowance.service.js";
 import { setPausedSource } from "../src/services/settlement-state.service.js";
-import { epochRefunds, MIN_REFUND_UCLD, moveLateRefundsStatement, refundStatusStatement, requestRefund, withdrawable } from "../src/services/refunds.service.js";
+import { epochRefunds, MIN_REFUND_UCLD, moveLateRefundsStatement, requestRefund, unchangedSince, withdrawable } from "../src/services/refunds.service.js";
 import { clawEntry, recordHostingRewards, reverseSampleClaw, type EpochPayload } from "../src/services/ledger.service.js";
 import { epochRootMainnet } from "../src/services/epoch-merkle.js";
 
@@ -253,7 +253,7 @@ describe("refunds at epoch close", () => {
     expect(statuses.results).toEqual([{ status: "posted" }]);
   });
 
-  it("an operator cancels a requested refund: credits back once, the vetoed epoch re-closes with another root", async () => {
+  it("an operator cancels a refund of a vetoed, parked epoch: credits back once, the epoch re-closes with another root", async () => {
     const E4 = 20_020;
     const T4 = E4 * DAY + 1000;
     await getD1()
@@ -269,6 +269,9 @@ describe("refunds at epoch close", () => {
     expect((await cancelUrl(r.refund.id)).status).toBe(409); // posted with its epoch: veto first
     expect((await admin(`/${E4}/posted`, { root: first.root, txHash: HEX("f") })).status).toBe(200);
     expect((await admin(`/${E4}/vetoed`, { txHash: HEX("9") })).status).toBe(200);
+    // Nothing changed: the next close parks the epoch (same root as the vetoed one) and leaves the refund requested.
+    expect((await closeAll()).map((e) => e.epoch)).not.toContain(E4);
+    expect(await getD1().prepare("SELECT status FROM escrow_refunds WHERE id = ?").bind(r.refund.id).first()).toEqual({ status: "requested" });
 
     const before = await withdrawable(U);
     const res = await cancelUrl(r.refund.id);
@@ -288,38 +291,48 @@ describe("refunds at epoch close", () => {
     expect(reclosed.leaves).toEqual([{ account: P, laneAUcld: 860, laneBUcld: 0, refundUcld: "0" }]);
   });
 
-  it("a close freezes the rows it reads: no add, no cancel until posted; a straggler stays out of the leaf", async () => {
+  it("a close writes nothing when its refunds changed after the read; a closed epoch takes no new refund", async () => {
     const E5 = 20_030;
     const T5 = E5 * DAY + 1000;
+    const V2 = `0x${(0xd000).toString(16).padStart(40, "0")}`; // deposited 1 CLD in the many-requests test
     const db = getD1();
     const cancel = (id: string) => call(`/v1/admin/refunds/${id}/cancel`, { method: "POST", headers: { "X-Internal-Key": KEY } });
-    const row = (id: string) => db.prepare("SELECT epoch, status, amount_ucld FROM escrow_refunds WHERE id = ?").bind(id).first();
-    const r = await requestRefund(U, 1_000_000, T5);
-    if (!r.ok) throw new Error(r.message);
+    const holds = async (read: Awaited<ReturnType<typeof epochRefunds>>) => {
+      const g = unchangedSince(E5, read);
+      return (await db.prepare(`SELECT (${g.sql}) AS ok`).bind(...g.params).first<{ ok: number }>())!.ok;
+    };
+    const a = await requestRefund(U, 1_000_000, T5);
+    const b = await requestRefund(V2, 500_000, T5);
+    if (!a.ok || !b.ok) throw new Error("setup");
 
-    // The close's read: the row is frozen ("closing"; users still see requested).
-    expect(await epochRefunds(E5)).toEqual(new Map([[U, 1_000_000]]));
-    expect((await cancel(r.refund.id)).status).toBe(409);
-    // A request that still lands in E5 (clock skew) cannot grow the frozen row: it gets its own, outside the leaf.
-    const late = await requestRefund(U, 2_000_000, T5);
-    if (!late.ok) throw new Error(late.message);
-    expect(late.refund.id).not.toBe(r.refund.id);
-    expect(await row(r.refund.id)).toEqual({ epoch: E5, status: "closing", amount_ucld: 1_000_000 });
+    // The close's read leaves the rows requested; its guard holds until one of them changes.
+    let read = await epochRefunds(E5);
+    expect(read.byAccount).toEqual(new Map([[U, 1_000_000], [V2, 500_000]]));
+    expect(await holds(read)).toBe(1);
+    expect((await requestRefund(U, 1_000_000, T5)).ok).toBe(true); // adds to U's row (clock skew)
+    expect(await holds(read)).toBe(0);
+    read = await epochRefunds(E5);
+    expect((await cancel(b.refund.id)).status).toBe(200); // a cancel between read and batch
+    expect(await holds(read)).toBe(0);
+    read = await epochRefunds(E5);
+    expect(await holds(read)).toBe(1);
+    expect(await requestRefund(V2, MIN_REFUND_UCLD, T5)).toMatchObject({ ok: true }); // a new row (V2's old one is cancelled)
+    expect(await holds(read)).toBe(0);
 
-    // The close's batch posts exactly the frozen row, with the amount the leaf holds.
-    await refundStatusStatement(E5, "closing", "posted").run();
-    expect(await row(r.refund.id)).toEqual({ epoch: E5, status: "posted", amount_ucld: 1_000_000 });
-    expect(await row(late.refund.id)).toEqual({ epoch: E5, status: "requested", amount_ucld: 2_000_000 });
+    // The real close reads again and posts exactly its leaves.
+    const [closed] = (await closeAll()).filter((e) => e.epoch === E5);
+    expect(closed.leaves.map((l) => [l.account, l.refundUcld])).toEqual([[U, "2000000"], [V2, String(MIN_REFUND_UCLD)]].sort());
+    const statuses = await db.prepare("SELECT status, COUNT(*) AS n FROM escrow_refunds WHERE epoch = ? GROUP BY status ORDER BY status").bind(E5).all();
+    expect(statuses.results).toEqual([{ status: "cancelled", n: 1 }, { status: "posted", n: 2 }]);
 
-    // Once the epoch is written, nothing new is booked into it and its straggler cannot be cancelled there ...
-    await db.prepare("INSERT INTO epochs (id, status) VALUES (?, 'closed')").bind(E5).run();
+    // A written epoch takes no new refund; a straggler already in it moves to the open epoch and can then be cancelled.
     expect(await requestRefund(U, MIN_REFUND_UCLD, T5)).toMatchObject({ ok: false, code: "unprocessable" });
-    expect((await cancel(late.refund.id)).status).toBe(409);
-    // ... the next close moves it to the open epoch, where the operator can cancel it.
+    await db
+      .prepare("INSERT INTO escrow_refunds (id, address, amount_ucld, epoch, status, created_at) VALUES ('straggler', ?, 10000, ?, 'requested', ?)")
+      .bind(U, E5, T5)
+      .run();
+    expect((await cancel("straggler")).status).toBe(409);
     await moveLateRefundsStatement(E5, E5 + 1).run();
-    expect(await row(late.refund.id)).toEqual({ epoch: E5 + 1, status: "requested", amount_ucld: 2_000_000 });
-    const before = (await withdrawable(U)).balanceUcld;
-    expect((await cancel(late.refund.id)).status).toBe(200);
-    expect((await withdrawable(U)).balanceUcld).toBe(before + 2_000_000);
+    expect((await cancel("straggler")).status).toBe(200);
   });
 });
