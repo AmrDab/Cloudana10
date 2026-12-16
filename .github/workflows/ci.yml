@@ -56,6 +56,40 @@ jobs:
       - run: npm test
         working-directory: cli
 
+  sdk-typescript:
+    name: TypeScript SDK (sdk/typescript) — type-check + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: sdk/typescript
+      - run: npm run type-check
+        working-directory: sdk/typescript
+      - run: npm test
+        working-directory: sdk/typescript
+
+  sdk-python:
+    name: Python SDK (sdk/python) — ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Type-check (mypy --strict; config in pyproject.toml)
+        if: matrix.python == '3.12'
+        run: pip install mypy && mypy
+        working-directory: sdk/python
+      - run: python -m unittest discover -s tests -v
+        working-directory: sdk/python
+
   workers:
     name: ${{ matrix.pkg }} Worker — type-check + tests
     runs-on: ubuntu-latest

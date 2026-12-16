@@ -1,0 +1,12 @@
+{
+  // Type-checks the tests and examples too (they may use Node types). The examples import "@cloudana/sdk", which
+  // resolves to this package's own dist/: `npm run type-check` builds first.
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noEmit": true,
+    "rootDir": ".",
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"]
+}

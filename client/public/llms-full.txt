@@ -523,3 +523,22 @@ claude mcp add --transport http cloudana https://api.cloudana.io/mcp --header "A
 ```
 
 No OAuth yet, no SSE streaming, no sessions. Setup for Cursor and Claude Desktop: https://github.com/AmrDab/Cloudana10/blob/main/docs/MCP.md
+
+## 17. SDKs
+
+Official clients in the repository, not published to npm or PyPI yet:
+
+- TypeScript: `sdk/typescript` (package `@cloudana/sdk`). Zero dependencies, global `fetch`: Node 20+, Bun, Deno, Workers, browsers. Build with `cd sdk/typescript && npm install && npm run build`.
+- Python: `sdk/python` (package `cloudana`). Python 3.9+, standard library only. Install with `pip install ./sdk/python`.
+
+Both read the key from `CLOUDANA_API_KEY`, send an `Idempotency-Key` on every create and start (and return it, so you can retry), loop the server-side wait, retry 429/503 after `Retry-After`, raise one error type with `status`, `code` and `message`, and verify spend webhook signatures.
+
+```python
+from cloudana import Cloudana
+cld = Cloudana()
+d = cld.deployments.create({"name": "web", "kind": "container", "spec": {"image": "nginxinc/nginx-unprivileged:1.27", "ports": [{"container": 8080}], "cpu": 500, "memMb": 512, "storageMb": 1024}})
+w = cld.deployments.wait(d["id"], for_="running", timeout_sec=600)
+print(w["deployment"]["url"] if w["reached"] else w["outcome"])
+```
+
+Guides: https://github.com/AmrDab/Cloudana10/tree/main/sdk
