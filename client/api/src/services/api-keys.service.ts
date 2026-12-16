@@ -79,7 +79,7 @@ export async function createApiKey(
   scopes: readonly Scope[],
   expiresInDays?: number,
   now = Date.now(),
-  limits: { monthlyCapUcld?: number; deploymentId?: string } = {},
+  limits: { monthlyCapUcld?: number; deploymentId?: string; replacesKeyId?: string } = {},
 ): Promise<CreateKeyResult> {
   const who = normalizeAddress(owner);
   const unique = [...new Set(scopes)].filter((s): s is Scope => (SCOPES as readonly string[]).includes(s));
@@ -91,9 +91,10 @@ export async function createApiKey(
     const mine = await db.prepare("SELECT 1 AS x FROM deployments WHERE id = ? AND owner = ? AND parent_id IS NULL").bind(limits.deploymentId, who).first();
     if (!mine) return { ok: false, code: "not_found", message: "deploymentId: no such deployment of yours" };
   }
+  // replacesKeyId: the caller revokes that key right after (an OAuth refresh), so it does not count against the limit.
   const live = await db
-    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
-    .bind(who, now)
+    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE owner = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND id <> ?")
+    .bind(who, now, limits.replacesKeyId ?? "")
     .first<{ n: number }>();
   if ((live?.n ?? 0) >= MAX_KEYS_PER_ACCOUNT) {
     return { ok: false, code: "conflict", message: `an account has at most ${MAX_KEYS_PER_ACCOUNT} live API keys; revoke one first` };
@@ -118,6 +119,13 @@ export async function createApiKey(
     .bind(key.id, who, name, key.prefix, hashKey(token), JSON.stringify(unique), now, key.expiresAt, key.monthlyCapUcld, key.deploymentId)
     .run();
   return { ok: true, key: { ...key, token } };
+}
+
+/** The id of the key behind a `cld_sk_` token (live or not), or null. */
+export async function apiKeyIdByToken(token: string): Promise<string | null> {
+  if (!token.startsWith(API_KEY_PREFIX) || token.length > 128) return null;
+  const row = await getD1().prepare("SELECT id FROM api_keys WHERE hash = ?").bind(hashKey(token)).first<{ id: string }>();
+  return row?.id ?? null;
 }
 
 /** The owner's keys, newest first, revoked ones included (they say when). */
@@ -224,14 +232,15 @@ export function forgetApiKeyCache(): void {
 
 /**
  * The scope a request needs when made with an API key; null = never with a key (wallet session only): key
- * management, credits and payments, provider and fleet state, session endpoints, the account's spend webhook.
+ * management, credits and payments, provider and fleet state, session endpoints, the account's spend webhook, OAuth
+ * consent (a key must never approve a connection, which would mint another key).
  */
 export function scopeFor(method: string, path: string): Scope | null {
   const p = path.replace(/\/+$/, "");
   const under = (base: string) => p === base || p.startsWith(base + "/");
   if (
     under("/v1/keys") || under("/v1/auth") || under("/v1/payments") || under("/v1/dev") || under("/v1/providers") || under("/v1/fleets") ||
-    under("/v1/nodes") || under("/v1/account/webhook")
+    under("/v1/nodes") || under("/v1/account/webhook") || under("/v1/oauth")
   ) {
     return null;
   }

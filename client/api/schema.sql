@@ -371,3 +371,26 @@ CREATE TABLE IF NOT EXISTS webhook_events (
   created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, done_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_events_due ON webhook_events(created_at) WHERE done_at IS NULL;
+-- OAuth for MCP clients (docs/MCP.md; src/db/migrations-oauth.ts): registered public clients, authorization requests
+-- waiting for consent, single-use codes (sha256 only) and grants (the API key they hold, sha256 of the refresh token).
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS oauth_requests (
+  id TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, state TEXT, code_challenge TEXT NOT NULL,
+  scopes TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_requests_expires ON oauth_requests(expires_at);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, owner TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL,
+  scopes TEXT NOT NULL, monthly_cap_ucld INTEGER, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, grant_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at);
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id TEXT PRIMARY KEY, client_id TEXT NOT NULL, owner TEXT NOT NULL, scopes TEXT NOT NULL, monthly_cap_ucld INTEGER,
+  key_id TEXT, refresh_hash TEXT NOT NULL UNIQUE, prev_refresh_hash TEXT, refresh_expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, refreshed_at INTEGER, revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_grants_prev ON oauth_grants(prev_refresh_hash) WHERE prev_refresh_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_oauth_grants_key ON oauth_grants(key_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_grants_client ON oauth_grants(client_id);

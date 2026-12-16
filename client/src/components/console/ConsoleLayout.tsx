@@ -29,7 +29,7 @@ export const NAV: NavItem[] = [
   { label: "Earnings", href: "/earnings", icon: Wallet },
   { label: "Docs", href: "/docs", icon: BookOpen },
 ];
-const EXTRA_TITLES: Record<string, string> = { "/litepaper": "Litepaper", "/economics": "Economics" };
+const EXTRA_TITLES: Record<string, string> = { "/litepaper": "Litepaper", "/economics": "Economics", "/oauth/consent": "Connect an app" };
 
 const isActive = (loc: string, href: string) => (href === "/" ? loc === "/" || loc === "" : loc === href || loc.startsWith(href + "/"));
 const titleFor = (loc: string) => NAV.find((n) => isActive(loc, n.href))?.label ?? EXTRA_TITLES[loc] ?? "Not found";
