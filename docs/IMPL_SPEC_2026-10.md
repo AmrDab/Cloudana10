@@ -46,7 +46,7 @@ This file is the contract between workstreams. If you must deviate, write the de
 All with header `x-internal-key: INTERNAL_API_KEY`.
 - `POST /v1/admin/epochs/close` → closes due epochs, returns `{ epochs: EpochPayload[] }`.
 - `GET /v1/admin/epochs?status=closed|posted` → `{ epochs: EpochPayload[] }` (stateless keeper re-reads; leaves come from persisted `leaves_json`).
-- `EpochPayload = { epoch, root, feesBurnedUcld, totalLaneAUcld, totalLaneBUcld, treasuryUcld, leaves: [{ account, laneAUcld, laneBUcld }], status }`. Root computed by the API with the exact leaf encoding above after ×1e12 conversion (keeper re-verifies the root before posting). Mainnet (CHAIN_ID 8453) adds `totalRefundUcld` and each leaf's `refundUcld` (decimal strings, unspent escrow refunds) and roots the 5-field leaf `abi.encode(epoch, account, laneA, laneB, refund)` (docs/MAINNET_CONTRACTS.md); on testnet both are absent.
+- `EpochPayload = { epoch, root, feesBurnedUcld, totalLaneAUcld, totalLaneBUcld, treasuryUcld, leaves: [{ account, laneAUcld, laneBUcld }], status }`. Root computed by the API with the exact leaf encoding above after ×1e12 conversion (keeper re-verifies the root before posting). Mainnet (CHAIN_ID 8453) adds `totalRefundUcld` and each leaf's `refundUcld` (decimal strings, unspent escrow refunds) and roots the 5-field leaf `abi.encode(epoch, account, laneA, laneB, refund)` (docs/MAINNET_CONTRACTS.md); on testnet both are absent. Every admin payload also carries `chainId` (84532 testnet, 8453 mainnet); the keeper refuses a mismatch.
 - Existing `/posted`, `/settled`, `/vetoed`, `/entries/:id/claw` keep working.
 
 ## Keeper (new `keeper/` Cloudflare Worker, separate from the API)

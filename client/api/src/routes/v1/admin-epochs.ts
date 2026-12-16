@@ -1,5 +1,7 @@
 /**
  * Epoch settlement for the keeper (header X-Internal-Key = INTERNAL_API_KEY).
+ * Every payload carries chainId (84532 testnet, 8453 mainnet). Once posted, an epoch's leaves and totals never change:
+ * nothing rewrites a closed epoch's row except a re-close after a veto (the keeper's watcher relies on this).
  *   POST /v1/admin/epochs/close        — close ended epochs → EpochPayload[] (root computed here)
  *   GET  /v1/admin/epochs?status=      — re-read closed/posted/settled/vetoed epochs (stateless keeper)
  *   POST /v1/admin/epochs/:id/posted   { root, txHash } — root must equal the one computed at close
@@ -10,10 +12,10 @@
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { createMiddleware } from "hono/factory";
-import { getEnv } from "../../config/env.js";
+import { getEnv, TESTNET_CHAIN_ID } from "../../config/env.js";
 import { ok, fail } from "../../lib/http.js";
 import {
-  clawEntry, closeEpochs, listEpochs, markEpochPosted, markEpochSettled, markEpochVetoed, reverseSampleClaw,
+  clawEntry, closeEpochs, listEpochs, markEpochPosted, markEpochSettled, markEpochVetoed, reverseSampleClaw, type EpochPayload,
 } from "../../services/ledger.service.js";
 import { createRouter, json, responses } from "./_openapi.js";
 import { safeEqual } from "../../lib/safe-equal.js";
@@ -33,6 +35,7 @@ const IdParam = z.object({ id: z.coerce.number().int().min(0) });
 const Done = json(z.object({ status: z.literal("success") }), "Updated");
 
 const EpochPayloadSchema = z.object({
+  chainId: z.number().int().openapi({ description: "The chain this API settles on: 84532 (Base Sepolia) or 8453 (Base); the keeper refuses a mismatch" }),
   epoch: z.number().int(),
   root: Hex32.openapi({
     description:
@@ -65,7 +68,13 @@ const closeRoute = createRoute({
   responses: responses({ 200: EpochsResponse }, 401, 503),
 });
 
-adminEpochsRouter.openapi(closeRoute, async (c) => ok(c, { epochs: await closeEpochs() }));
+/** Every admin payload names its chain, so a keeper pointed at the other network's API refuses it. */
+const withChain = (epochs: EpochPayload[]) => {
+  const chainId = getEnv().CHAIN_ID ?? TESTNET_CHAIN_ID;
+  return epochs.map((e) => ({ chainId, ...e }));
+};
+
+adminEpochsRouter.openapi(closeRoute, async (c) => ok(c, { epochs: withChain(await closeEpochs()) }));
 
 const listRoute = createRoute({
   method: "get",
@@ -77,7 +86,7 @@ const listRoute = createRoute({
   responses: responses({ 200: EpochsResponse }, 400, 401, 503),
 });
 
-adminEpochsRouter.openapi(listRoute, async (c) => ok(c, { epochs: await listEpochs(c.req.valid("query").status) }));
+adminEpochsRouter.openapi(listRoute, async (c) => ok(c, { epochs: withChain(await listEpochs(c.req.valid("query").status)) }));
 
 const postedRoute = createRoute({
   method: "post",

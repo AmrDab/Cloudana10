@@ -14,7 +14,7 @@ import { creditDeposit } from "../src/services/deposit-watcher.service.js";
 import { setAllowanceSource } from "../src/services/chain-allowance.service.js";
 import { setPausedSource } from "../src/services/settlement-state.service.js";
 import { epochRefunds, postRefundsStatement, requestRefund, withdrawable } from "../src/services/refunds.service.js";
-import { clawEntry, recordHostingRewards, type EpochPayload } from "../src/services/ledger.service.js";
+import { clawEntry, recordHostingRewards, reverseSampleClaw, type EpochPayload } from "../src/services/ledger.service.js";
 import { epochRootMainnet } from "../src/services/epoch-merkle.js";
 
 const KEY = "k".repeat(32);
@@ -142,6 +142,7 @@ describe("refunds at epoch close", () => {
       { account: U, laneAUcld: 0, laneBUcld: 0, refundUcld: "25000000" },
     ];
     expect(closed).toEqual({
+      chainId: 8453,
       epoch: E1,
       root: epochRootMainnet(E1, leaves.map((l) => ({ ...l, refundUcld: Number(l.refundUcld) }))),
       feesBurnedUcld: 1000,
@@ -158,12 +159,35 @@ describe("refunds at epoch close", () => {
     expect(listed.epochs).toEqual([closed]);
     const pub = await (await call(`/v1/epochs/${E1}`)).json();
     expect(pub).toMatchObject({ totalRefundUcld: "25000000", root: closed.root, leaves });
+
+    // Once posted, nothing changes the leaves or totals the keeper's watcher rebuilds the root from during the veto
+    // window: a claw of a posted entry is refused, a later close, a late entry, a late refund and a claw reversal
+    // leave the posted payload exactly as it was posted.
+    expect((await admin(`/${E1}/posted`, { root: closed.root, txHash: HEX("a") })).status).toBe(200);
+    const posted = async () => (await (await call("/v1/admin/epochs?status=posted", { headers: { "X-Internal-Key": KEY } })).json()).epochs;
+    const before = await posted();
+    expect(before).toEqual([{ ...closed, status: "posted" }]);
+    const entry = await getD1().prepare("SELECT id FROM reward_entries WHERE job_id = 'bill-1' AND lane = 'A'").first<{ id: string }>();
+    expect(await clawEntry(E1, entry!.id)).toMatchObject({ ok: false, code: "conflict" });
+    expect((await admin(`/${E1}/entries/${entry!.id}/claw`)).status).toBe(409);
+    await getD1()
+      .prepare("INSERT INTO reward_entries (id, job_id, epoch, address, lane, work_type, amount_ucld, vests_at, status, created_at) VALUES ('late-a', 'late', ?, ?, 'A', 'hosting', 7, ?, 'pending', ?)")
+      .bind(E1, P, T1, T1)
+      .run();
+    await getD1()
+      .prepare("INSERT INTO escrow_refunds (id, address, amount_ucld, epoch, status, created_at) VALUES ('late-r', ?, 3, ?, 'requested', ?)")
+      .bind(U, E1, T1)
+      .run();
+    await closeAll();
+    expect(await reverseSampleClaw("no-such-job")).toBeNull();
+    expect(await posted()).toEqual(before);
+    // The late rows moved to the open epoch; take them out of the way of the next tests.
+    await getD1().prepare("DELETE FROM reward_entries WHERE id = 'late-a'").run();
+    await getD1().prepare("DELETE FROM escrow_refunds WHERE id = 'late-r'").run();
   });
 
   it("veto → refunds requested again → rejoin the re-close; settle → settled", async () => {
-    const root1 = (await closeAll(), (await getD1().prepare("SELECT root FROM epochs WHERE id = ?").bind(E1).first<{ root: string }>())!.root);
-    expect((await admin(`/${E1}/posted`, { root: root1, txHash: HEX("b") })).status).toBe(200);
-    expect((await admin(`/${E1}/vetoed`, { txHash: HEX("c") })).status).toBe(200);
+    expect((await admin(`/${E1}/vetoed`, { txHash: HEX("c") })).status).toBe(200); // posted in the test above
     expect((await refundStatus()).map((r) => r.status)).toEqual(["requested", "requested"]);
     expect((await withdrawable(U)).balanceUcld).toBe(75_000_000); // still debited while the epoch is re-closed
 

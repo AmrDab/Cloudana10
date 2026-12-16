@@ -176,6 +176,12 @@ switches the API to mainnet; anything else is testnet and behaves exactly as bef
 | Lane-B budget per epoch | min(`EPOCH_SUBSIDY_BUDGET_UCLD`, chain allowance) | the chain's `allowance(epoch)`; if it cannot be read, the same schedule computed from `GENESIS_TIMESTAMP`; with neither the close fails and is retried (never a guessed budget) |
 | Epoch payload | 4-field leaf | 5-field leaf; `totalRefundUcld` and each leaf's `refundUcld` (decimal strings) |
 
+Every admin epochs payload (close and list) carries `chainId` (84532 or 8453), so the keeper refuses an API on the
+other network. Once an epoch is posted, its leaves and totals as `GET /v1/admin/epochs` returns them never change: a
+claw of a posted entry is refused (409), and late entries and refunds move to the open epoch. Only a veto reopens it;
+it then leaves the posted list and is closed again under the same id. The watcher rebuilds the root from those leaves
+during the veto window.
+
 **Fresh database.** Testnet balances are not carried over: mainnet runs on a new D1 database (and its own KV namespace).
 On its first request a mainnet API stamps an empty database `schema_meta.chain_id = 8453`; it refuses a database that
 already holds balances, rewards, epochs, jobs, nodes or deployments, before any migration touches it (every request
