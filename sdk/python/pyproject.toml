@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cloudana"
+version = "0.1.0"
+description = "Official Python client for the Cloudana API: deploy and manage sites, containers, endpoints and jobs on the Cloudana network"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Cloudana" }]
+keywords = ["cloudana", "hosting", "deploy", "containers", "sdk", "api-client"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://cloudana.io"
+Documentation = "https://github.com/AmrDab/Cloudana10/tree/main/sdk/python#readme"
+Repository = "https://github.com/AmrDab/Cloudana10"
+Issues = "https://github.com/AmrDab/Cloudana10/issues"
+Changelog = "https://github.com/AmrDab/Cloudana10/blob/main/sdk/python/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cloudana"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/cloudana", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.mypy]
+files = ["src/cloudana"]
+strict = true

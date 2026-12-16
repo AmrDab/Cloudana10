@@ -30,6 +30,17 @@ For AI agents: [`llms.txt`](https://cloudana.io/llms.txt) and the full guide
 `https://api.cloudana.io/llms.txt` and `/llms-full.txt`), the Agent Skill [`skills/cloudana/SKILL.md`](skills/cloudana/SKILL.md),
 and a remote MCP server at `https://api.cloudana.io/mcp` (sign in with OAuth or send an API key; [`docs/MCP.md`](docs/MCP.md)).
 
+## SDKs
+
+Official API clients, not published to npm or PyPI yet:
+
+- TypeScript: [`sdk/typescript`](sdk/typescript) (`@cloudana/sdk`), zero dependencies, global `fetch` (Node, Bun,
+  Deno, Workers, browsers).
+- Python: [`sdk/python`](sdk/python) (`cloudana`), Python ≥ 3.10, standard library only.
+
+Both cover account, quote, deployments (create with an automatic Idempotency-Key, wait, logs, stop, start, labels,
+endpoint keys) and jobs, retry 429/503 after `Retry-After`, and verify spend webhook signatures.
+
 ## Repository
 
 ```
@@ -42,6 +53,7 @@ gateway/        Worker serving user content at *.cloudana.run through each node'
 relay/          Worker + one Durable Object per node: nodes connect outbound; no open ports at home
 keeper/         Worker (cron) that posts hourly epochs to the settlement contract and pays claims
 cli/            `cloudana` command line: deploy a folder as a static site, list, inspect, stop (not on npm yet)
+sdk/            TypeScript and Python API clients (not on npm or PyPI yet)
 scripts/sim/    Testnet-in-a-box: local chain + API + agents + keeper, honest load, adversary, report
 contract/       CLDTokenV2 + CloudanaSettlementV2 (Hardhat, OpenZeppelin); legacy contracts kept for history
 pouw/           cuPOW transcript solver/verifier and Freivalds check (Komargodski–Weinstein matmul PoUW)
@@ -87,6 +99,8 @@ cd node-agent && npm run type-check && npm run selftest
 cd contract && npx hardhat test
 npm run check && npm run test:client && npm run build # console
 cd cli && npm run type-check && npm test              # command line
+cd sdk/typescript && npm run type-check && npm test   # TypeScript SDK
+cd sdk/python && python -m unittest discover -s tests # Python SDK (CI: 3.10 and 3.13, plus mypy --strict)
 ```
 
 CI runs all of these (`.github/workflows/ci.yml`, `build-node-agent.yml`).
