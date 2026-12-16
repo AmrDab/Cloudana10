@@ -13,6 +13,9 @@ least $0.0014/h), paid in CLD at the quoted rate. Cloudana never runs, picks or 
 | Static sites | Files served by hosting nodes at `https://<id>.cloudana.run` | any hosting node | $0.0014/h (≈ $1/month) |
 | Compute jobs | Proven matrix work, paid per tera-multiply-add | any node | 1,400 n$/TMAC + $0.0001/job |
 
+Driving these from a script or an AI agent: safe retries (`Idempotency-Key`), waiting for a state, labels and price
+quotes are in [AGENT_API.md](AGENT_API.md).
+
 ## On the server
 The agent runs with `CLOUDANA_ANY_IMAGE=1` (node-agent/README.md), so the node announces `any-image` and takes images
 outside the curated list; with the sandbox (`runsc`) installed it runs every non-GPU container under gVisor. An image

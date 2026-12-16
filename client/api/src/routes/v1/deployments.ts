@@ -9,6 +9,10 @@
  *   POST   /v1/deployments/:id/start     — workstations: start a stopped one again on its node (volume kept); holds the first hour;
  *                                           optional sealedEnv replaces its secrets for the run (templates with secretEnv)
  *   POST/GET /v1/deployments/:id/keys, DELETE …/keys/:keyId — endpoint visitor keys (docs/V4_ENDPOINTS_CONTRACT.md)
+ *   GET    /v1/deployments/:id/wait      — long-poll until running | stopped | deleted, a terminal state, or the timeout (docs/AGENT_API.md)
+ *   PUT    /v1/deployments/:id/labels    — replace its labels; GET /v1/deployments?label=key=value filters by them
+ *   POST   /v1/quote                     — the create body priced and checked; nothing held (docs/AGENT_API.md)
+ * POST /v1/deployments and POST /v1/deployments/:id/start take an Idempotency-Key (middleware/idempotency.ts).
  * Another owner's deployment answers 404, the same as a missing one.
  * The GETs first re-queue the caller's deployments whose node went offline (as heartbeats do for all).
  *
@@ -39,13 +43,20 @@ import {
   publicRoute,
   replicasOf,
   revokeKey,
+  setLabels,
   setSealedEnv,
   sshTarget,
   stopDeployment,
+  waitOutcome,
+  LABEL_KEY,
+  LABEL_VALUE,
+  MAX_LABELS,
   type DeploymentRow,
   type DeploymentEvent,
 } from "../../services/deployments.service.js";
-import { REPORTS_PER_DAY, reportProblem, requeueDeadNodeDeployments, startAgain } from "../../services/deployment-duties.service.js";
+import { REPORTS_PER_DAY, quoteDeployment, reportProblem, requeueDeadNodeDeployments, startAgain } from "../../services/deployment-duties.service.js";
+import { IdempotencyHeaders, idempotent } from "../../middleware/idempotency.js";
+import { keyStartRefusal } from "../../services/spend-caps.service.js";
 import { log } from "../../lib/logger.js";
 import { requireInternalKey } from "./admin-epochs.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
@@ -55,6 +66,13 @@ export const deploymentsRouter = createRouter();
 const TAGS = ["Deployments"];
 
 const Status = z.enum(["queued", "assigned", "running", "unreachable", "stopped", "failed"]);
+const LabelsSchema = z
+  .record(
+    z.string().regex(LABEL_KEY, "label keys: 1–63 of a-z 0-9 . _ -, starting and ending with a letter or digit"),
+    z.string().regex(LABEL_VALUE, "label values: up to 63 of A-Z a-z 0-9 . _ -"),
+  )
+  .refine((o) => Object.keys(o).length <= MAX_LABELS, `at most ${MAX_LABELS} labels`)
+  .openapi({ description: `Your own key/value tags, at most ${MAX_LABELS}; filter with GET /deployments?label=key=value`, example: { env: "prod", team: "ml" } });
 const NodeFleetSchema = z.object({ id: z.string().nullable(), name: z.string().nullable() }).nullable().optional().openapi({
   description:
     "Once on a node: that node's fleet (the name its owner gave it; the id only when the fleet is yours or the one you pinned to — " +
@@ -128,6 +146,7 @@ const DeploymentSchema = z.object({
     description: "Containers, workstations and endpoints: the lowest host tier it runs on (docs/TRUST_TIERS.md); verified when the spec named none",
   }),
   nodeFleet: NodeFleetSchema,
+  labels: z.record(z.string()).openapi({ description: "Your labels ({} when none)" }),
 });
 const EventSchema = z.object({ at: z.number(), level: z.enum(["info", "warn", "error"]), message: z.string() });
 const IdParam = z.object({ id: z.string().uuid("Invalid deployment id") });
@@ -145,6 +164,7 @@ const CreateSchema = z.object({
       "They also take trust: \"verified\" (default: only nodes of fleets Cloudana has verified) or \"community\" (only nodes " +
       "that advertise the sandbox and egress-v2 capabilities; none do yet). A pin and a tier combine. Static sites take no trust.",
   }),
+  labels: LabelsSchema.optional(),
 });
 
 const createRouteDef = createRoute({
@@ -159,9 +179,10 @@ const createRouteDef = createRoute({
     "Container specs ≤ 32 KB. An endpoint (your image, one port, 1–8 replicas, auth key|public) is served at " +
     "https://{id}.{SITES_DOMAIN} through the relay; priceUcldPerHour in the answer is for all replicas. " +
     "spec.placement.fleetId must name a fleet that exists and is not revoked (400 otherwise); a fleet revoked later fails what is pinned to it. " +
-    "A suspended account (abuse switch) gets 403 with the reason.",
+    "A suspended account (abuse switch) gets 403 with the reason. Send an Idempotency-Key to retry safely; POST /quote prices the same body without holding anything.",
   security: BEARER_AUTH,
-  request: { body: { required: true, content: { "application/json": { schema: CreateSchema } } } },
+  middleware: [idempotent] as const,
+  request: { headers: IdempotencyHeaders, body: { required: true, content: { "application/json": { schema: CreateSchema } } } },
   responses: responses(
     {
       201: json(
@@ -179,6 +200,7 @@ const createRouteDef = createRoute({
     400,
     401,
     403,
+    409,
     413,
     422,
     429,
@@ -197,8 +219,17 @@ const listRoute = createRoute({
   path: "/deployments",
   tags: TAGS,
   security: BEARER_AUTH,
+  request: {
+    query: z.object({
+      label: z
+        .union([z.string(), z.array(z.string())])
+        .optional()
+        .openapi({ description: "key=value; repeat it to require several (all must match)", example: "env=prod" }),
+    }),
+  },
   responses: responses(
     { 200: json(z.object({ status: z.literal("success"), deployments: z.array(DeploymentSchema) }), "Your deployments") },
+    400,
     401,
     429,
   ),
@@ -239,8 +270,16 @@ async function requeueMine(owner: string): Promise<void> {
 
 deploymentsRouter.openapi(listRoute, async (c) => {
   const { sub: owner, auth } = c.get("jwtPayload");
+  const raw = c.req.valid("query").label;
+  const labels: [string, string][] = [];
+  for (const l of raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]) {
+    const i = l.indexOf("=");
+    const [k, v] = i < 0 ? [l, null] : [l.slice(0, i), l.slice(i + 1)];
+    if (v === null || !LABEL_KEY.test(k) || !LABEL_VALUE.test(v)) return fail(c, "validation_failed", `label: "${l.slice(0, 140)}" is not key=value with a valid key and value`);
+    labels.push([k, v]);
+  }
   await requeueMine(owner);
-  return ok(c, { deployments: (await listDeployments(owner)).map((d) => forCaller(auth, d)) });
+  return ok(c, { deployments: (await listDeployments(owner, 100, labels)).map((d) => forCaller(auth, d)) });
 });
 
 const getRoute = createRoute({
@@ -280,6 +319,120 @@ deploymentsRouter.openapi(getRoute, async (c) => {
   const replicas = isEndpoint(row) ? (await replicasOf([row.id])).get(row.id) ?? [] : [];
   const events = eventsForCaller(c.get("jwtPayload").auth, row, await listEvents(row.id, 50, replicas));
   return ok(c, { deployment, events, ...(pubkey && { nodePubkey: pubkey }) });
+});
+
+// ── Wait (docs/AGENT_API.md) ────────────────────────────────────────────────
+/** How often GET /deployments/{id}/wait reads the deployment again. */
+export const WAIT_POLL_MS = 1500;
+
+const waitRoute = createRoute({
+  method: "get",
+  path: "/deployments/{id}/wait",
+  tags: TAGS,
+  description:
+    "Long-poll: answers as soon as the deployment reaches `for`, ends in a state that will not reach it (outcome \"terminal\": " +
+    "failed or stopped while waiting for running; failed while waiting for stopped), or after `timeout` seconds (outcome \"timeout\", " +
+    "reached false; still 200). running = serving; stopped = status stopped (billing ended); deleted = stopped or failed and every node " +
+    "that held it confirmed the stop. The deployment is read every ~1.5 s. An endpoint's status is its replicas'.",
+  security: BEARER_AUTH,
+  request: {
+    params: IdParam,
+    query: z.object({
+      for: z.enum(["running", "stopped", "deleted"]),
+      timeout: z.coerce.number().int().min(1).max(60).default(30).openapi({ description: "Seconds, 1–60 (default 30)" }),
+    }),
+  },
+  responses: responses(
+    {
+      200: json(
+        z.object({ status: z.literal("success"), reached: z.boolean(), outcome: z.enum(["reached", "terminal", "timeout"]), deployment: DeploymentSchema }),
+        "Reached, ended, or timed out",
+      ),
+    },
+    400,
+    401,
+    404,
+    429,
+  ),
+});
+
+deploymentsRouter.openapi(waitRoute, async (c) => {
+  const { sub: owner, auth } = c.get("jwtPayload");
+  const { id } = c.req.valid("param");
+  const { for: target, timeout } = c.req.valid("query");
+  const deadline = Date.now() + timeout * 1000;
+  await requeueMine(owner);
+  for (;;) {
+    const row = await getOwnedRow(owner, id);
+    if (!row) return fail(c, "not_found", "deployment not found");
+    const replicas = isEndpoint(row) ? (await replicasOf([row.id])).get(row.id) ?? [] : [];
+    const outcome = waitOutcome(row, replicas, target) ?? (Date.now() >= deadline || c.req.raw.signal?.aborted ? "timeout" : null);
+    if (outcome) {
+      const [presented] = await presentDeployments([row]);
+      return ok(c, { reached: outcome === "reached", outcome, deployment: forCaller(auth, presented) });
+    }
+    await new Promise((r) => setTimeout(r, Math.max(0, Math.min(WAIT_POLL_MS, deadline - Date.now()))));
+  }
+});
+
+// ── Labels (docs/AGENT_API.md) ──────────────────────────────────────────────
+const labelsRoute = createRoute({
+  method: "put",
+  path: "/deployments/{id}/labels",
+  tags: TAGS,
+  description: `Replaces the deployment's labels with these ({} removes them all). At most ${MAX_LABELS}.`,
+  security: BEARER_AUTH,
+  request: { params: IdParam, body: { required: true, content: { "application/json": { schema: z.object({ labels: LabelsSchema }) } } } },
+  responses: responses({ 200: json(z.object({ status: z.literal("success"), labels: z.record(z.string()) }), "Replaced") }, 400, 401, 404, 429),
+});
+
+deploymentsRouter.openapi(labelsRoute, async (c) => {
+  const { labels } = c.req.valid("json");
+  return (await setLabels(c.get("jwtPayload").sub, c.req.valid("param").id, labels)) ? ok(c, { labels }) : fail(c, "not_found", "deployment not found");
+});
+
+// ── Quote (docs/AGENT_API.md) ───────────────────────────────────────────────
+const quoteRoute = createRoute({
+  method: "post",
+  path: "/quote",
+  tags: TAGS,
+  description:
+    "Takes exactly the body of POST /deployments and checks it the same way (same 4xx for a bad body), then answers what that create " +
+    "would hold and whether it would go through now. Nothing is held or written. pricePerHour* are for all replicas; holdUcld is the first " +
+    "hour the create holds; balanceUcld is your spendable balance; capacityNow is whether a live node could take it right now (placement's own " +
+    "rules; an endpoint: one replica); spendCap.allowed is whether the hold stays within your monthly cap (true without one); keyCap is the same for the calling API key's own cap (null for a wallet session).",
+  security: BEARER_AUTH,
+  request: { body: { required: true, content: { "application/json": { schema: CreateSchema } } } },
+  responses: responses(
+    {
+      200: json(
+        z.object({
+          status: z.literal("success"),
+          pricePerHourUcld: z.number().int(),
+          pricePerHourUsd: z.number(),
+          holdUcld: z.number().int(),
+          balanceUcld: z.number().int(),
+          capacityNow: z.boolean(),
+          spendCap: z.object({ allowed: z.boolean(), monthlyCapUcld: z.number().int().nullable(), monthToDateUcld: z.number().int() }),
+          keyCap: z.object({ allowed: z.boolean(), monthlyCapUcld: z.number().int().nullable(), monthToDateUcld: z.number().int() }).nullable(),
+        }),
+        "Quote",
+      ),
+    },
+    400,
+    401,
+    403,
+    413,
+    422,
+    429,
+  ),
+});
+
+deploymentsRouter.openapi(quoteRoute, async (c) => {
+  const r = await quoteDeployment({ owner: c.get("jwtPayload").sub, ...c.req.valid("json"), createdByKey: c.get("jwtPayload").keyId });
+  if (!r.ok) return fail(c, r.code, r.message, r.details);
+  const { ok: _ok, ...quote } = r;
+  return ok(c, quote);
 });
 
 // ── Report a problem (docs/V4_VERIFIED_SERVICES.md §5) ──────────────────────
@@ -481,9 +634,12 @@ const startRoute = createRoute({
     "A workstation whose template declares secretEnv may send `sealedEnv` (sealed to its node's key with the deployment-bound aad, as for PATCH /deployments/{id}/secrets) " +
     "with `node` (that node, where the volume is kept): it replaces the stored secrets for this run. Without it the stored payload goes out again. " +
     "Without a volume (static sites, containers without spec.volume): a stopped one goes back to the queue and placement picks any node; the first hour is held, " +
-    "secrets sealed to the old node are dropped (seal again once assigned), and its old node must have confirmed the stop. Endpoints are deployed anew instead (400).",
+    "secrets sealed to the old node are dropped (seal again once assigned), and its old node must have confirmed the stop. Endpoints are deployed anew instead (400). " +
+    "Send an Idempotency-Key to retry safely.",
   security: BEARER_AUTH,
+  middleware: [idempotent] as const,
   request: {
+    headers: IdempotencyHeaders,
     params: IdParam,
     body: {
       required: false,
@@ -518,6 +674,8 @@ deploymentsRouter.openapi(startRoute, async (c) => {
   }
   if (body.node && !body.sealedEnv) return fail(c, "validation_failed", "node: send it with sealedEnv (the node the payload was sealed to)");
   const secrets = body.sealedEnv ? { sealedEnv: body.sealedEnv, node: body.node } : undefined;
+  const keyRefused = await keyStartRefusal(c.get("jwtPayload").keyId, c.req.valid("param").id);
+  if (keyRefused) return fail(c, "forbidden", keyRefused);
   const r = await startAgain(c.get("jwtPayload").sub, c.req.valid("param").id, secrets);
   return r.ok ? ok(c, { deploymentStatus: "assigned" as const }) : fail(c, r.code, r.message);
 });

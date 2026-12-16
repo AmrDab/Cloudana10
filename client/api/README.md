@@ -91,7 +91,7 @@ set, only plain wallets sign in. A chain that cannot be read answers 503; the no
 API keys can be limited further when they are created:
 
 - `monthlyCapUcld` or `monthlyCapUsd`: the key's own monthly hosting cap (docs/SPEND_CAPS.md). The wallet changes
-  it with `PUT` / `DELETE /v1/keys/{id}/cap`; a key never can.
+  it with `PUT` / `DELETE /v1/keys/{id}/cap`; a key never can. A capped key starts again only deployments it created.
 - `deploymentId`: one of the owner's deployments. The key then works only on `/v1/deployments/{id}` and its
   sub-routes (read, logs, stop, start, delete and the rest, each within the key's scopes) and gets 403 everywhere
   else, create and list included. The path must name that id exactly; encoded or `.`/`..` segments are refused.

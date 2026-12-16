@@ -192,8 +192,7 @@ const testWebhookRoute = createRoute({
         z.object({
           status: z.literal("success"),
           delivered: z.boolean().openapi({ description: "True when your endpoint answered 2xx within 5 s" }),
-          responseStatus: z.number().int().nullable(),
-          error: z.string().nullable(),
+          responseStatus: z.number().int().nullable().openapi({ description: "Your endpoint's HTTP status; null when it did not answer" }),
         }),
         "The delivery attempt",
       ),
@@ -208,5 +207,7 @@ const testWebhookRoute = createRoute({
 accountRouter.openapi(testWebhookRoute, async (c) => {
   const r = await sendTestEvent(c.get("jwtPayload").sub);
   if (!r) return fail(c, "not_found", "no webhook is set: PUT /v1/account/webhook first");
-  return ok(c, { delivered: r.ok, responseStatus: r.status ?? null, error: r.error ?? null });
+  // Only the outcome and the status: never an error text or the receiver's body, so the test send reveals nothing more
+  // about what the URL points at.
+  return ok(c, { delivered: r.ok, responseStatus: r.status ?? null });
 });

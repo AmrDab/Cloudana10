@@ -13,6 +13,7 @@ import { INT8_MODEL } from "../../../../../shared/work-int8-model.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 import { SignatureSchema } from "./ledger.js";
 import { signPublic } from "../../services/public-signing.service.js";
+import { IdempotencyHeaders, idempotent } from "../../middleware/idempotency.js";
 
 export const jobsRouter = createRouter();
 const TAGS = ["Jobs"];
@@ -104,9 +105,11 @@ const createJobRoute = createRoute({
     "workType \"int8-model\" takes { input: { b, d, h, X, blocks: [{ W1, b1, W2, b2, m1, s1, m2, s2, lut? }] } }: 1–16 such blocks " +
     "chained (block ℓ's Y is block ℓ+1's X), one d and h for all with d, h ≤ 256 and L·d·h ≤ 131,072 (d = h = 64 up to L = 16, " +
     "128 up to L = 8, 256 up to L = 2; at most ~1.4 MB of JSON), the bound set by the API's check of one answer; metered at 2·b·d·h·L MACs, run on nodes with " +
-    "agent ≥ 1.9.0, verified per segment (max(3, L) of its 4·L segments opened on every job, drawn uniformly over all of them: a wrong segment is caught with p ≥ ¼ per job). Its `result` is the last Y.",
+    "agent ≥ 1.9.0, verified per segment (max(3, L) of its 4·L segments opened on every job, drawn uniformly over all of them: a wrong segment is caught with p ≥ ¼ per job). Its `result` is the last Y. " +
+    "Send an Idempotency-Key to retry safely (docs/AGENT_API.md).",
   security: BEARER_AUTH,
-  request: { body: { required: true, content: { "application/json": { schema: CreateAnyJobSchema } } } },
+  middleware: [idempotent] as const,
+  request: { headers: IdempotencyHeaders, body: { required: true, content: { "application/json": { schema: CreateAnyJobSchema } } } },
   responses: responses(
     {
       200: json(
@@ -116,6 +119,7 @@ const createJobRoute = createRoute({
     },
     400,
     401,
+    409,
     422,
   ),
 });

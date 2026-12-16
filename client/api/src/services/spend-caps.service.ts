@@ -121,14 +121,14 @@ export async function spendStatus(owner: string, now = Date.now()): Promise<Spen
 
 /**
  * Null when holding `addingUcld` more keeps the owner within their monthly cap (or they have none); otherwise the
- * reason, for the owner. Queues the 80 % / 100 % alert when this check reaches it.
+ * reason, for the owner. Queues the 80 % / 100 % alert when this check reaches it (not for a quote: `alert` false).
  */
-export async function spendCapRefusal(owner: string, addingUcld: number, now = Date.now()): Promise<string | null> {
+export async function spendCapRefusal(owner: string, addingUcld: number, now = Date.now(), alert = true): Promise<string | null> {
   const cap = await getSpendCap(owner);
   if (!cap) return null;
   const mtd = await monthToDateUcld(owner, now);
   const refused = mtd + addingUcld > cap.monthlyCapUcld;
-  await alertCap(normalizeAddress(owner), "spend_cap", null, cap.monthlyCapUcld, mtd, addingUcld, refused, now);
+  if (alert) await alertCap(normalizeAddress(owner), "spend_cap", null, cap.monthlyCapUcld, mtd, addingUcld, refused, now);
   if (!refused) return null;
   return (
     `Monthly spend cap reached: ${mtd} µCLD spent or held this month, ${addingUcld} µCLD more would pass your cap of ` +
@@ -140,19 +140,37 @@ export async function spendCapRefusal(owner: string, addingUcld: number, now = D
  * The same check for the cap of the API key that created a deployment (`keyId` null: a wallet created it, nothing to
  * check). A revoked key's cap still holds for the deployments it created.
  */
-export async function keyCapRefusal(keyId: string | null | undefined, addingUcld: number, now = Date.now()): Promise<string | null> {
+export async function keyCapRefusal(keyId: string | null | undefined, addingUcld: number, now = Date.now(), alert = true): Promise<string | null> {
   if (!keyId) return null;
-  const key = await getD1().prepare("SELECT owner, monthly_cap_ucld FROM api_keys WHERE id = ?").bind(keyId).first<{ owner: string; monthly_cap_ucld: number | null }>();
-  if (key?.monthly_cap_ucld === null || key?.monthly_cap_ucld === undefined) return null;
-  const cap = key.monthly_cap_ucld;
+  const key = await getKeyCap(keyId);
+  if (!key) return null;
+  const cap = key.monthlyCapUcld;
   const mtd = await keyMonthToDateUcld(keyId, now);
   const refused = mtd + addingUcld > cap;
-  await alertCap(key.owner, "key_cap", keyId, cap, mtd, addingUcld, refused, now);
+  if (alert) await alertCap(key.owner, "key_cap", keyId, cap, mtd, addingUcld, refused, now);
   if (!refused) return null;
   return (
     `API key spend cap reached: the deployments key ${keyId} created spent or hold ${mtd} µCLD this month, ${addingUcld} µCLD ` +
     `more would pass its cap of ${cap} µCLD (the owner's wallet raises or removes it with PUT or DELETE /v1/keys/${keyId}/cap)`
   );
+}
+
+/** A key's monthly cap and its owner; null when the key has no cap (or does not exist). */
+export async function getKeyCap(keyId: string): Promise<{ owner: string; monthlyCapUcld: number } | null> {
+  const key = await getD1().prepare("SELECT owner, monthly_cap_ucld FROM api_keys WHERE id = ?").bind(keyId).first<{ owner: string; monthly_cap_ucld: number | null }>();
+  return key && key.monthly_cap_ucld !== null && key.monthly_cap_ucld !== undefined ? { owner: key.owner, monthlyCapUcld: key.monthly_cap_ucld } : null;
+}
+
+/**
+ * A capped key may start again only deployments it created: the spend of a start counts to the creator, so starting
+ * someone else's would spend outside the calling key's cap. Null when allowed (a wallet, an uncapped key, its own
+ * deployment, or no such deployment: the start answers 404 itself).
+ */
+export async function keyStartRefusal(keyId: string | undefined, deploymentId: string): Promise<string | null> {
+  if (!keyId || !(await getKeyCap(keyId))) return null;
+  const row = await getD1().prepare("SELECT created_by_key FROM deployments WHERE id = ?").bind(deploymentId).first<{ created_by_key: string | null }>();
+  if (!row || row.created_by_key === keyId) return null;
+  return "This API key has a monthly spend cap: it can start again only deployments it created (their spend counts to its cap)";
 }
 
 /**

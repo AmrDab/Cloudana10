@@ -236,6 +236,8 @@ export function scopeFor(method: string, path: string): Scope | null {
     return null;
   }
   if (method === "GET" || method === "HEAD") return "read";
+  // POST /v1/quote prices a deployment and holds nothing.
+  if (p === "/v1/quote") return "read";
   if (under("/v1/jobs")) return "jobs";
   if (under("/v1/deployments") || under("/v1/ipfs")) return "deployments";
   return null;

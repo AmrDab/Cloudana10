@@ -53,6 +53,8 @@ export interface BuildAppOptions<B extends object> {
   pre?: MiddlewareHandler<AppEnv<B>>[];
   /** Extra dependency probes for /health. Return "connected" or an error string. */
   checks?: () => Promise<Record<string, string>>;
+  /** client/public/llms.txt and llms-full.txt, served at /llms.txt and /llms-full.txt (each runtime loads them its own way). */
+  agentDocs?: { llmsTxt: string; llmsFullTxt: string };
 }
 
 export function buildApp<B extends object = Record<string, unknown>>(opts: BuildAppOptions<B>) {
@@ -73,8 +75,9 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
         "X-Node-Timestamp",
         "X-Node-Signature",
         "X-Internal-Key",
+        "Idempotency-Key",
       ],
-      exposeHeaders: ["X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"],
+      exposeHeaders: ["X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After", "Idempotent-Replayed"],
     }),
   );
   applySecurity(app);
@@ -91,7 +94,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
     scheme: "bearer",
     description:
       "Either a wallet session token (GET /v1/auth/nonce → sign → POST /v1/auth/login; ended by POST /v1/auth/logout) " +
-      "or a developer API key cld_sk_… (POST /v1/keys) carrying the scope the route needs: read for GET, jobs for " +
+      "or a developer API key cld_sk_… (POST /v1/keys) carrying the scope the route needs: read for GET and POST /v1/quote, jobs for " +
       "/v1/jobs writes, deployments for /v1/deployments and /v1/ipfs writes. Keys cannot manage keys, credits, " +
       "payments or provider state.",
   });
@@ -110,6 +113,14 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
       degraded ? 503 : 200,
     );
   });
+
+  // Docs for AI agents (llmstxt.org): public and outside /v1, like /health — no auth, no rate limit.
+  if (opts.agentDocs) {
+    const { llmsTxt, llmsFullTxt } = opts.agentDocs;
+    const text = { "Content-Type": "text/plain; charset=utf-8" };
+    app.get("/llms.txt", (c) => c.body(llmsTxt, 200, text));
+    app.get("/llms-full.txt", (c) => c.body(llmsFullTxt, 200, text));
+  }
 
   // Routers available on every runtime.
   app.route("/v1", authRouter);

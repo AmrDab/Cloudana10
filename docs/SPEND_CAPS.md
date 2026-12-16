@@ -43,7 +43,11 @@ A key may carry its own monthly cap, for an agent or a CI job that should spend 
   the hourly re-hold bills the hour served and stops the deployment with the reason `API key spend cap reached`.
   Kept-volume storage hours are not charged past it either. The account cap still applies to every key.
 - **Revoked keys.** The cap of a revoked key still holds for the deployments it created.
-- **Seen.** `GET /v1/keys` shows each key's `monthlyCapUcld` and `monthToDateUcld`.
+- **Only its own starts.** A key with a cap may start again only deployments it created (others answer **403**):
+  a start's spend counts to the creator, so it would otherwise spend outside the calling key's cap. Keys without a
+  cap and wallet sessions start any of the owner's deployments.
+- **Seen.** `GET /v1/keys` shows each key's `monthlyCapUcld` and `monthToDateUcld`. `POST /v1/quote` with a key
+  answers `keyCap: { allowed, monthlyCapUcld, monthToDateUcld }` (null for a wallet session).
 
 A key limited to one deployment (`deploymentId`, see `client/api/README.md`) cannot carry a cap: it creates
 nothing, so nothing would count to it. Cap the account or the key that created the deployment.
@@ -57,11 +61,12 @@ An owner can register one https URL that hears about spend.
 | PUT | `/v1/account/webhook` | `{ url }`. A new webhook answers with `secret`, once. Changing the URL keeps the secret; delete and register again for a new one |
 | GET | `/v1/account/webhook` | `{ url \| null, createdAt, updatedAt }`, never the secret |
 | DELETE | `/v1/account/webhook` | `{ removed }`; events not yet delivered are dropped |
-| POST | `/v1/account/webhook/test` | sends one `webhook.test` event now: `{ delivered, responseStatus, error }` |
+| POST | `/v1/account/webhook/test` | sends one `webhook.test` event now: `{ delivered, responseStatus }` only (no error text, no receiver body) |
 
-All four need the wallet session; no API key reaches them, whatever its scopes. The URL must be https, at most 2048
-characters, with a public host name: no IP address, no `localhost`, `.local`, `.internal` or similar names, no user
-name or password.
+All four need the wallet session; no API key reaches them, whatever its scopes. The URL must be https on the default
+port (443), at most 2048 characters, with a public host name: no IP address, no `localhost`, `.local`, `.internal`
+or similar names, no user name or password. The name is not resolved, so DNS that points at a private address is not
+caught; the Worker cannot reach private networks, and the Node runtime is for local development only.
 
 **Events.**
 

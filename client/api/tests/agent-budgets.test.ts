@@ -150,6 +150,43 @@ describe("a key's own monthly cap", () => {
     expect(res.status).toBe(200);
   });
 
+  it("a capped key may start again only deployments it created (403); uncapped keys and the wallet as before", async () => {
+    const o = await owner();
+    const capped = (await mint(o.jwt, { monthlyCapUcld: 10 ** 9 })).key!;
+    const uncapped = (await mint(o.jwt, {})).key!;
+    const stopped = async (createdByKey: string | null) => {
+      const id = crypto.randomUUID();
+      await getD1()
+        .prepare("INSERT INTO deployments (id, owner, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, created_by_key) VALUES (?, ?, 'x', 'container', '{}', 50, 'stopped', 0, ?, ?)")
+        .bind(id, o.addr, Date.now(), createdByKey)
+        .run();
+      return id;
+    };
+    const byWallet = await stopped(null);
+    const byOther = await stopped(uncapped.id);
+    for (const id of [byWallet, byOther]) {
+      const res = await authed(capped.token, "POST", `/v1/deployments/${id}/start`, {});
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.message).toMatch(/only deployments it created/);
+      expect((await row(id))!.status).toBe("stopped");
+    }
+    expect((await authed(capped.token, "POST", `/v1/deployments/${await stopped(capped.id)}/start`, {})).status).toBe(200);
+    expect((await authed(uncapped.token, "POST", `/v1/deployments/${byWallet}/start`, {})).status).toBe(200);
+    expect((await authed(o.jwt, "POST", `/v1/deployments/${byOther}/start`, {})).status).toBe(200);
+  });
+
+  it("POST /v1/quote reports the calling key's cap (null for the wallet) and queues no alert", async () => {
+    const o = await owner();
+    await hook(o.addr);
+    const { key } = await mint(o.jwt, { monthlyCapUcld: 1 });
+    let res = await authed(key!.token, "POST", "/v1/quote", { name: "web", kind: "container", spec: CONTAINER });
+    expect(res.status).toBe(200);
+    expect((await res.json()).keyCap).toEqual({ allowed: false, monthlyCapUcld: 1, monthToDateUcld: 0 });
+    res = await authed(o.jwt, "POST", "/v1/quote", { name: "web", kind: "container", spec: CONTAINER });
+    expect((await res.json()).keyCap).toBeNull();
+    expect(await events(o.addr)).toEqual([]);
+  });
+
   it("the hourly re-hold bills the hour served, then stops the deployment as 'API key spend cap reached'", async () => {
     const o = await owner();
     await hook(o.addr);
@@ -273,7 +310,7 @@ describe("keys limited to one deployment", () => {
 describe("spend webhook routes", () => {
   it("accept only https URLs with a public host name", () => {
     expect(webhookUrlProblem("https://hooks.example.com/cloudana?t=1")).toBeNull();
-    expect(webhookUrlProblem("https://api.acme.io:8443/x")).toBeNull();
+    expect(webhookUrlProblem("https://api.acme.io:443/x")).toBeNull(); // the default port, written out
     for (const bad of [
       "http://hooks.example.com/x",
       "ftp://hooks.example.com/x",
@@ -292,6 +329,8 @@ describe("spend webhook routes", () => {
       "https://intranet/x",
       "https://127.0.0.1.nip.io/x",
       "https://user:pw@hooks.example.com/x",
+      "https://hooks.example.com:8443/x",
+      "https://hooks.example.com:22/x",
       "https://hooks.example.com/" + "a".repeat(2048),
     ]) {
       expect([bad, webhookUrlProblem(bad)]).not.toEqual([bad, null]);
@@ -328,7 +367,7 @@ describe("spend webhook routes", () => {
       return new Response("ok", { status: 200 });
     });
     res = await authed(o.jwt, "POST", "/v1/account/webhook/test");
-    expect(await res.json()).toMatchObject({ delivered: true, responseStatus: 200, error: null });
+    expect(await res.json()).toEqual({ status: "success", delivered: true, responseStatus: 200 });
     expect(seen).toHaveLength(1);
     expect(seen[0].url).toBe("https://hooks.example.com/b");
     const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(seen[0].headers.get("Cloudana-Signature")!)!;
@@ -337,7 +376,11 @@ describe("spend webhook routes", () => {
     expect(Object.keys(JSON.parse(seen[0].body)).sort()).toEqual(["createdAt", "data", "id", "type"]);
 
     vi.stubGlobal("fetch", async () => new Response("no", { status: 500 }));
-    expect(await (await authed(o.jwt, "POST", "/v1/account/webhook/test")).json()).toMatchObject({ delivered: false, responseStatus: 500 });
+    expect(await (await authed(o.jwt, "POST", "/v1/account/webhook/test")).json()).toEqual({ status: "success", delivered: false, responseStatus: 500 });
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("connect ECONNREFUSED 10.0.0.1:443");
+    });
+    expect(await (await authed(o.jwt, "POST", "/v1/account/webhook/test")).json()).toEqual({ status: "success", delivered: false, responseStatus: null });
 
     expect((await (await authed(o.jwt, "DELETE", "/v1/account/webhook")).json()).removed).toBe(true);
     expect((await (await authed(o.jwt, "DELETE", "/v1/account/webhook")).json()).removed).toBe(false);

@@ -23,8 +23,8 @@ import { getD1 } from "../lib/storage.js";
 import { getEnv } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
-import { hold, release } from "./balance.service.js";
-import { keyCapRefusal, spendCapRefusal } from "./spend-caps.service.js";
+import { getBalanceUcld, hold, release } from "./balance.service.js";
+import { getKeyCap, getSpendCap, keyCapRefusal, keyMonthToDateUcld, monthToDateUcld, spendCapRefusal } from "./spend-caps.service.js";
 import { queueEvent } from "./webhooks.service.js";
 import {
   HOUR_MS,
@@ -40,12 +40,15 @@ import {
   getOwnedRow,
   accountSuspension,
   isSealedV2,
+  prepareDeployment,
   suspendedMessage,
   volumeKeptUntil,
+  type CreateInput,
   type DeploymentRow,
 } from "./deployments.service.js";
 import { compareVersions, recommendedAgentVersion } from "./instruction-signing.service.js";
 import { markOfflineNodes, pruneNodeStats } from "./node-stats.service.js";
+import { sweepIdempotencyKeys } from "../middleware/idempotency.js";
 
 /** Whether a node's agent opens v2 (deployment-bound) sealed secrets; older agents never get a deployment that has any. */
 export const opensSealedV2 = (agentVersion: string | null | undefined): boolean =>
@@ -56,7 +59,7 @@ export const ANY_IMAGE_CAPABILITY = "any-image";
 import { volumeKeyFor } from "./volume-keys.service.js";
 import { TemplateService } from "./template.service.js";
 import { effectiveRegionSql, regionLabel } from "./regions.js";
-import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY, portNames, usdToUcld, imageAllowed, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type WorkstationSpec } from "./deployment-spec.js";
+import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY, portNames, usdToUcld, imageAllowed, replicaSpec, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type EndpointSpec, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
 import { issueProtocolWork, runAssignment } from "./jobs.service.js";
@@ -988,6 +991,85 @@ async function assign(
 }
 
 /**
+ * POST /v1/quote: whether a live node could take this deployment right now, by placement's own rules (assign(), and
+ * best fit's `takes`): a static site needs a hosting node with room; a container, workstation or machine a fleet node
+ * that canTake() it and fits() it; an endpoint such a relay node for one replica (it serves once one runs).
+ */
+export async function capacityNow(kind: ApiKind, spec: unknown, now = Date.now()): Promise<boolean> {
+  const nodes = await liveNodes(now);
+  if (kind === "static") {
+    const hosts = nodes.filter((n) => n.caps.includes("hosting") && reachableFor({ workstation: 0 }, n.relayed));
+    if (!hosts.length) return false;
+    const live = await getD1()
+      .prepare(`SELECT node, COUNT(*) AS n FROM deployments WHERE kind = 'static' AND status IN ${LIVE} AND node IN (SELECT value FROM json_each(?)) GROUP BY node`)
+      .bind(JSON.stringify(hosts.map((h) => h.address)))
+      .all<{ node: string; n: number }>();
+    const used = new Map((live.results ?? []).map((r) => [r.node, r.n]));
+    return hosts.some((h) => (used.get(h.address) ?? 0) < NODE_CAPACITY.static);
+  }
+  const endpoint = kind === "endpoint";
+  const q: Queued = {
+    id: "",
+    kind: "container",
+    spec_json: JSON.stringify(endpoint ? replicaSpec(spec as EndpointSpec) : spec),
+    sealed_env: null,
+    workstation: kind === "workstation" ? 1 : 0,
+    parent_id: endpoint ? "quote" : null,
+  };
+  return nodes.some((n) => n.caps.includes("container") && !!n.fleetId && canTake(q, n) && (!endpoint || n.relayed) && fits(q, n));
+}
+
+export type QuoteResult =
+  | {
+      ok: true;
+      pricePerHourUcld: number;
+      pricePerHourUsd: number;
+      holdUcld: number;
+      balanceUcld: number;
+      capacityNow: boolean;
+      spendCap: { allowed: boolean; monthlyCapUcld: number | null; monthToDateUcld: number };
+      /** The calling API key's own cap (docs/SPEND_CAPS.md); null for a wallet session. */
+      keyCap: { allowed: boolean; monthlyCapUcld: number | null; monthToDateUcld: number } | null;
+    }
+  | Exclude<Awaited<ReturnType<typeof prepareDeployment>>, { ok: true }>;
+
+/**
+ * POST /v1/quote: what POST /v1/deployments with the same body would hold, and whether it would go through now —
+ * the same checks and price (prepareDeployment), the caller's spendable balance, the monthly cap's verdict on the
+ * hold (spendCapRefusal), the calling key's cap (keyCapRefusal) and live capacity. Nothing is held or written, and no
+ * spend alert is raised.
+ */
+export async function quoteDeployment(input: CreateInput, now = Date.now()): Promise<QuoteResult> {
+  const p = await prepareDeployment(input);
+  if (!p.ok) return p;
+  const key = input.createdByKey;
+  const [balance, cap, mtd, refusal, capacity, keyCap] = await Promise.all([
+    getBalanceUcld(p.owner),
+    getSpendCap(p.owner),
+    monthToDateUcld(p.owner, now),
+    spendCapRefusal(p.owner, p.holdUcld, now, false),
+    capacityNow(input.kind, p.spec, now),
+    key
+      ? Promise.all([getKeyCap(key), keyMonthToDateUcld(key, now), keyCapRefusal(key, p.holdUcld, now, false)]).then(([k, spent, no]) => ({
+          allowed: no === null,
+          monthlyCapUcld: k?.monthlyCapUcld ?? null,
+          monthToDateUcld: spent,
+        }))
+      : null,
+  ]);
+  return {
+    ok: true,
+    pricePerHourUcld: p.quote.priceUcldPerHour,
+    pricePerHourUsd: p.quote.priceUsdPerHour,
+    holdUcld: p.holdUcld,
+    balanceUcld: balance.balanceUcld,
+    capacityNow: capacity,
+    spendCap: { allowed: refusal === null, monthlyCapUcld: cap?.monthlyCapUcld ?? null, monthToDateUcld: mtd },
+    keyCap,
+  };
+}
+
+/**
  * docs/V4_ENDPOINTS_CONTRACT.md: a replica needs a relay node (its traffic is POSTs through the hub) and no sibling
  * replica already on this node (fits() checks that the node runs its image: curated, or `any-image`).
  */
@@ -1671,6 +1753,8 @@ export interface DutiesCronResult {
   assigned: number;
   /** Provider dashboard rows past their keep period (node uptime buckets, node events); pruned once an hour. */
   pruned: number;
+  /** Expired idempotency keys (middleware/idempotency.ts), deleted once an hour. */
+  idempotencyKeys: number;
 }
 
 /** Worker bindings as the `scheduled` handler receives them (integration passes `env` through). */
@@ -1699,7 +1783,7 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0 };
+  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0, idempotencyKeys: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
     ["offline", () => markOfflineNodes(now, getEnv().NODE_ACTIVE_SECONDS)],
     ["requeued", () => requeueDeadNodeDeployments(now)],
@@ -1710,6 +1794,7 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     ["assigned", () => runAssignment(now)],
     // The first tick of each hour: the deletes scan their tables, and an hour more of history costs nothing.
     ["pruned", () => (now % HOUR_MS < 60_000 ? pruneNodeStats(now) : Promise.resolve(0))],
+    ["idempotencyKeys", () => (now % HOUR_MS < 60_000 ? sweepIdempotencyKeys(now) : Promise.resolve(0))],
   ];
   for (const [name, step] of steps) {
     try {

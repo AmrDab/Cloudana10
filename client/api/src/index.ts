@@ -12,6 +12,7 @@
  */
 import "dotenv/config";
 
+import { readFileSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import { buildApp } from "./app.js";
 import { getEnv } from "./config/env.js";
@@ -31,6 +32,11 @@ initStorage(createSqliteD1(new URL("../schema.sql", import.meta.url)), createSql
 const app = buildApp({
   runtime: "node",
   pre: [metricsMiddleware],
+  // Node cannot import .txt (agent-docs.ts is for the bundlers): the same files, read here.
+  agentDocs: {
+    llmsTxt: readFileSync(new URL("../../public/llms.txt", import.meta.url), "utf8"),
+    llmsFullTxt: readFileSync(new URL("../../public/llms-full.txt", import.meta.url), "utf8"),
+  },
   checks: async () => {
     try {
       await getD1().prepare("SELECT 1").first();

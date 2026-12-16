@@ -75,7 +75,11 @@ async function openSecret(owner: string, sealed: string): Promise<string | null>
   }
 }
 
-/** Null when `raw` may be a webhook URL; otherwise why not. */
+/**
+ * Null when `raw` may be a webhook URL; otherwise why not. The name is not resolved here, so a public name whose DNS
+ * points at a private address is not caught: the Worker's fetch cannot reach private networks, and the Node runtime
+ * (the only one that could) is for local development only.
+ */
 export function webhookUrlProblem(raw: string): string | null {
   if (raw.length > WEBHOOK_URL_MAX) return `url: at most ${WEBHOOK_URL_MAX} characters`;
   let u: URL;
@@ -86,6 +90,8 @@ export function webhookUrlProblem(raw: string): string | null {
   }
   if (u.protocol !== "https:") return "url: must be https";
   if (u.username || u.password) return "url: must not carry a user name or password";
+  // The parser drops an explicit :443, so any port left is another one.
+  if (u.port) return "url: use the default https port (443)";
   // The URL parser has already turned 0x7f000001, 2130706433 and the like into dotted IPv4.
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
   if (host.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return "url: use a host name, not an IP address";

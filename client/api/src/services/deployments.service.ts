@@ -108,6 +108,8 @@ export interface DeploymentRow {
   volume_billed_at?: number | null;
   /** The API key that created it (null: a wallet session): its spend counts to that key's cap (docs/SPEND_CAPS.md). */
   created_by_key?: string | null;
+  /** The owner's labels as a JSON object (docs/AGENT_API.md); null = none. */
+  labels_json?: string | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;
@@ -200,6 +202,8 @@ export interface Deployment extends Partial<WorkstationView> {
   trust?: TrustTier;
   /** Once on a node: that node's fleet, so the owner sees it before sealing secrets; null = a node in no fleet. */
   nodeFleet?: FleetRef | null;
+  /** The owner's labels (docs/AGENT_API.md); {} when none. */
+  labels: Record<string, string>;
 }
 
 export interface DeploymentEvent {
@@ -331,6 +335,7 @@ export function toDeployment(
     lastProbeAt: r.last_probe_at,
     probeOk: r.last_probe_at === null ? null : r.probe_fail === 0,
     spec: redactSpec(r.kind, spec),
+    labels: r.labels_json ? (JSON.parse(r.labels_json) as Record<string, string>) : {},
     ...((spec as ContainerSpec).placement && { placement: (spec as ContainerSpec).placement }),
     ...(r.kind === "container" && { trust: trustOf(spec as ContainerSpec) }),
     ...(r.node && fleets && { nodeFleet: visibleFleet(r, fleets) }),
@@ -508,11 +513,10 @@ function neededCapability(kind: ApiKind, spec: unknown): string {
   return "container";
 }
 
-export type CreateResult =
-  | { ok: true; id: string; priceUcldPerHour: number; priceUsdPerHour: number; usdPerCld: number }
-  | { ok: false; code: "validation_failed" | "payload_too_large" | "unprocessable" | "forbidden"; message: string; details?: unknown };
+type CreateRefusal = { ok: false; code: "validation_failed" | "payload_too_large" | "unprocessable" | "forbidden"; message: string; details?: unknown };
+export type CreateResult = { ok: true; id: string; priceUcldPerHour: number; priceUsdPerHour: number; usdPerCld: number } | CreateRefusal;
 
-export async function createDeployment(input: {
+export interface CreateInput {
   owner: string;
   templateId?: string;
   name: string;
@@ -520,7 +524,30 @@ export async function createDeployment(input: {
   spec: unknown;
   /** The API key making the request (docs/SPEND_CAPS.md): recorded, and its own cap checked. */
   createdByKey?: string;
-}): Promise<CreateResult> {
+  labels?: Record<string, string>;
+}
+
+/** A create request checked and priced, before anything is held or written (createDeployment, and POST /v1/quote). */
+export type Prepared = {
+  ok: true;
+  owner: string;
+  /** The checked spec with its template's defaults applied: what is stored. */
+  spec: unknown;
+  /** µCLD per hour for one replica (the row's price_ucld_per_hour). */
+  price: number;
+  replicas: number;
+  /** µCLD held for the first hour: price × replicas. */
+  holdUcld: number;
+  /** What the create answers: the hourly price for all replicas, in µCLD and dollars, and the rate used. */
+  quote: { priceUcldPerHour: number; priceUsdPerHour: number; usdPerCld: number };
+  fleet: FleetRef | null;
+};
+
+/**
+ * Everything createDeployment checks before it holds credits: the abuse switch, the spec (with its template), the
+ * price and the fleet pin. Side-effect free, so POST /v1/quote answers exactly what a create would.
+ */
+export async function prepareDeployment(input: CreateInput): Promise<Prepared | CreateRefusal> {
   // The abuse switch (docs/TRUST_TIERS.md §4): a suspended wallet creates nothing.
   const suspension = await accountSuspension(input.owner);
   if (suspension) return { ok: false, code: "forbidden", message: suspendedMessage(suspension.reason) };
@@ -532,8 +559,6 @@ export async function createDeployment(input: {
   // The dollar price, converted to µCLD at the reference rate now and fixed for this deployment.
   const usd = priceUsdPerHour(input.kind, checked.spec);
   const price = priceUcldPerHour(input.kind, checked.spec);
-  // The dollar figure is for display: 12 significant digits drop float slivers (0.0024000000000000002); µCLD is unchanged.
-  const quoted = (n: number) => ({ priceUcldPerHour: price * n, priceUsdPerHour: Number((usd * n).toPrecision(12)), usdPerCld: getEnv().USD_PER_CLD });
   if (input.kind === "container" && input.templateId && (checked.spec as ContainerSpec).expectsSecrets === undefined) {
     // A template that declares secretEnv means the browser will seal secrets after assignment — unless the client said
     // so itself (the console sends true or false from what the user typed; an explicit false is honoured).
@@ -560,42 +585,61 @@ export async function createDeployment(input: {
     ? await getD1().prepare("SELECT id, name FROM fleets WHERE id = ? AND revoked_at IS NULL").bind(pin).first<FleetRef>()
     : null;
   if (pin && !fleet) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
-  const owner = normalizeAddress(input.owner);
   const replicas = input.kind === "endpoint" ? (checked.spec as EndpointSpec).replicas : 1;
-  const capped = (await spendCapRefusal(owner, price * replicas)) ?? (await keyCapRefusal(input.createdByKey, price * replicas));
+  return {
+    ok: true,
+    owner: normalizeAddress(input.owner),
+    spec: checked.spec,
+    price,
+    replicas,
+    holdUcld: price * replicas,
+    // The dollar figure is for display: 12 significant digits drop float slivers (0.0024000000000000002); µCLD is unchanged.
+    quote: { priceUcldPerHour: price * replicas, priceUsdPerHour: Number((usd * replicas).toPrecision(12)), usdPerCld: getEnv().USD_PER_CLD },
+    fleet,
+  };
+}
+
+export async function createDeployment(input: CreateInput): Promise<CreateResult> {
+  const p = await prepareDeployment(input);
+  if (!p.ok) return p;
+  const { owner, price, replicas, fleet, holdUcld } = p;
+  const pin = fleet?.id;
+  const labels = input.labels && Object.keys(input.labels).length ? JSON.stringify(input.labels) : null;
+  const capped = (await spendCapRefusal(owner, holdUcld)) ?? (await keyCapRefusal(input.createdByKey, holdUcld));
   if (capped) return { ok: false, code: "unprocessable", message: capped };
-  if (!(await hold(owner, price * replicas))) {
-    const what = replicas > 1 ? `${replicas} replicas cost ${price * replicas} µCLD for the first hour` : `the first hour costs ${price} µCLD`;
+  if (!(await hold(owner, holdUcld))) {
+    const what = replicas > 1 ? `${replicas} replicas cost ${holdUcld} µCLD for the first hour` : `the first hour costs ${price} µCLD`;
     return { ok: false, code: "unprocessable", message: `Insufficient credits: ${what}` };
   }
   const id = crypto.randomUUID();
   const now = Date.now();
   const stmt = getD1().prepare(
-    "INSERT INTO deployments (id, owner, template_id, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, workstation, parent_id, replicas, probe_path, created_by_key) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO deployments (id, owner, template_id, name, kind, spec_json, price_ucld_per_hour, status, held_ucld, created_at, workstation, parent_id, replicas, probe_path, labels_json, created_by_key) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   if (input.kind === "endpoint") {
     // The parent holds nothing itself: each replica is its own relayed container with its own hour held.
-    const e = checked.spec as EndpointSpec;
+    // Labels are the endpoint's: on the parent row only.
+    const e = p.spec as EndpointSpec;
     const child = replicaSpec(e);
     const key = input.createdByKey ?? null;
-    const rows = [stmt.bind(id, owner, input.templateId ?? null, input.name, "container", JSON.stringify(e), price, 0, now, 0, null, replicas, null, key)];
+    const rows = [stmt.bind(id, owner, input.templateId ?? null, input.name, "container", JSON.stringify(e), price, 0, now, 0, null, replicas, null, labels, key)];
     for (let i = 1; i <= replicas; i++) {
-      rows.push(stmt.bind(crypto.randomUUID(), owner, null, `${input.name} #${i}`, "container", JSON.stringify(child), price, price, now + i, 0, id, 0, child.health!.path!, key));
+      rows.push(stmt.bind(crypto.randomUUID(), owner, null, `${input.name} #${i}`, "container", JSON.stringify(child), price, price, now + i, 0, id, 0, child.health!.path!, null, key));
     }
     await getD1().batch(rows);
     if (pin && (await pinRevokedSince(id, pin, now))) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
     const suspended = await suspendedSince(id, owner);
     if (suspended) return suspended;
     await addEvent(id, "info", `queued ${replicas} replica${replicas > 1 ? "s" : ""} at ${price} µCLD/replica-hour; first hour held`, now);
-    const waiting = await capableWarning(input.kind, checked.spec, now, fleet);
+    const waiting = await capableWarning(input.kind, p.spec, now, fleet);
     if (waiting) await addEvent(id, "warn", waiting, now);
-    return { ok: true, id, ...quoted(replicas) };
+    return { ok: true, id, ...p.quote };
   }
   await stmt
     .bind(
       id, owner, input.templateId ?? null, input.name, input.kind === "static" ? "static" : "container",
-      JSON.stringify(checked.spec), price, price, now, input.kind === "workstation" ? 1 : 0, null, 0, null, input.createdByKey ?? null,
+      JSON.stringify(p.spec), price, price, now, input.kind === "workstation" ? 1 : 0, null, 0, null, labels, input.createdByKey ?? null,
     )
     .run();
   if (pin && (await pinRevokedSince(id, pin, now))) return { ok: false, code: "validation_failed", message: "spec.placement.fleetId: no such fleet" };
@@ -604,7 +648,7 @@ export async function createDeployment(input: {
   if (input.kind === "static") {
     // Separate statement so creation keeps working on a database that has not run HOSTING_MIGRATIONS yet
     // (the probe then has no hash to check, as for rows uploaded before the migration).
-    const probe = await staticProbe(checked.spec as StaticSpec);
+    const probe = await staticProbe(p.spec as StaticSpec);
     await getD1()
       .prepare("UPDATE deployments SET probe_path = ?, probe_hash = ? WHERE id = ?")
       .bind(probe.path, probe.hash, id)
@@ -612,17 +656,54 @@ export async function createDeployment(input: {
       .catch((err) => log.api.warn("[deployments] probe columns not written (run HOSTING_MIGRATIONS):", err));
   }
   await addEvent(id, "info", `queued at ${price} µCLD/hour; first hour held`, now);
-  const waiting = await capableWarning(input.kind, checked.spec, now, fleet);
+  const waiting = await capableWarning(input.kind, p.spec, now, fleet);
   if (waiting) await addEvent(id, "warn", waiting, now);
-  return { ok: true, id, ...quoted(1) };
+  return { ok: true, id, ...p.quote };
 }
 
-export async function listDeployments(owner: string, limit = 100): Promise<Deployment[]> {
+/** The owner's deployments, newest first; with `labels`, only those carrying every one of them (key = value). */
+export async function listDeployments(owner: string, limit = 100, labels: [string, string][] = []): Promise<Deployment[]> {
+  // Keys match LABEL_KEY (no quote or backslash), so the quoted JSON path is safe; it is still bound, not inlined.
   const rows = await getD1()
-    .prepare("SELECT * FROM deployments WHERE owner = ? AND parent_id IS NULL ORDER BY created_at DESC LIMIT ?")
-    .bind(normalizeAddress(owner), limit)
+    .prepare(
+      "SELECT * FROM deployments WHERE owner = ? AND parent_id IS NULL" +
+        labels.map(() => " AND json_extract(labels_json, ?) = ?").join("") +
+        " ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(normalizeAddress(owner), ...labels.flatMap(([k, v]) => [`$."${k}"`, v]), limit)
     .all<DeploymentRow>();
   return presentDeployments(rows.results ?? []);
+}
+
+/** Labels (docs/AGENT_API.md): up to 16; keys like DNS labels (lower case, digits, `.`, `_`, `-`), values up to 63 characters. */
+export const LABEL_KEY = /^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$/;
+export const LABEL_VALUE = /^[A-Za-z0-9._-]{0,63}$/;
+export const MAX_LABELS = 16;
+
+/** Replace the owner's labels on one of their deployments; false when it is not theirs. */
+export async function setLabels(owner: string, id: string, labels: Record<string, string>): Promise<boolean> {
+  const r = await getD1()
+    .prepare("UPDATE deployments SET labels_json = ? WHERE id = ? AND owner = ?")
+    .bind(Object.keys(labels).length ? JSON.stringify(labels) : null, id, normalizeAddress(owner))
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+export type WaitTarget = "running" | "stopped" | "deleted";
+
+/**
+ * GET /v1/deployments/{id}/wait: "reached" when the deployment is in `target`; "terminal" when it ended in a way that
+ * will not reach it on its own (failed or stopped while waiting for running; failed while waiting for stopped); null
+ * to keep waiting. deleted = ended (stopped or failed) and every node that held it confirmed the stop, so nothing of it
+ * runs anywhere. An endpoint's status is its replicas' (endpointStatus); deleted waits for each replica's node too.
+ */
+export function waitOutcome(r: DeploymentRow, replicas: DeploymentRow[], target: WaitTarget): "reached" | "terminal" | null {
+  const status = isEndpoint(r) ? endpointStatus(r, replicas) : r.status;
+  const ended = status === "stopped" || status === "failed";
+  if (target === "running") return status === "running" ? "reached" : ended ? "terminal" : null;
+  if (target === "stopped") return status === "stopped" ? "reached" : status === "failed" ? "terminal" : null;
+  const offNode = (x: DeploymentRow) => !x.node || x.stop_acked_at !== null;
+  return ended && offNode(r) && replicas.every(offNode) ? "reached" : null;
 }
 
 /** An endpoint's events include its replicas', each prefixed with the replica's name. */

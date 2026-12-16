@@ -247,7 +247,8 @@ CREATE TABLE IF NOT EXISTS deployments (
   seal_timeouts INTEGER NOT NULL DEFAULT 0, -- endpoint replica re-queues for secrets never sealed; DEPLOY_START_ATTEMPTS abandon the endpoint
   volume_node TEXT,                        -- workstation started again on the node holding its volume: never re-placed elsewhere
   volume_billed_at INTEGER,                -- stopped with its volume kept: storage billed up to here (null: from stopped_at)
-  created_by_key TEXT                      -- the API key that created it (null: a wallet session); its spend counts to that key
+  created_by_key TEXT,                     -- the API key that created it (null: a wallet session); its spend counts to that key
+  labels_json TEXT                         -- the owner's labels, a JSON object of key → value (docs/AGENT_API.md); NULL = none
 );
 CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deployments_node ON deployments(node, status);
@@ -354,6 +355,13 @@ CREATE INDEX IF NOT EXISTS idx_egress_queries_pending ON egress_queries(node, ex
 -- deployment_bills by owner since the start of the UTC month.
 CREATE TABLE IF NOT EXISTS spend_caps (owner TEXT PRIMARY KEY, monthly_cap_ucld INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_deployment_bills_owner ON deployment_bills(owner, billed_at);
+-- Idempotency keys (docs/AGENT_API.md): one row per (owner, Idempotency-Key) for 24 h. status NULL = in flight since
+-- created_at; otherwise the stored answer (status + body) a retry with the same key and request replays.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  owner TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER, body TEXT,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key)
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at);
 -- API key caps and spend webhooks (docs/SPEND_CAPS.md; src/db/migrations-agent-budgets.ts).
 CREATE INDEX IF NOT EXISTS idx_deployments_created_by_key ON deployments(created_by_key) WHERE created_by_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS account_webhooks (owner TEXT PRIMARY KEY, url TEXT NOT NULL, secret TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
