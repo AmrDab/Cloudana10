@@ -40,3 +40,29 @@ export function merkleRoot(leaves: Hex[]): Hex {
 export function epochRoot(epoch: number, leaves: { account: string; laneAUcld: number; laneBUcld: number }[]): Hex {
   return merkleRoot(leaves.map((l) => leafHash(epoch, l.account, BigInt(l.laneAUcld) * UCLD_TO_WEI, BigInt(l.laneBUcld) * UCLD_TO_WEI)));
 }
+
+/**
+ * Mainnet (CloudanaSettlementMainnet) leaf: a third amount, the user's refund of unspent escrow:
+ *   leaf = keccak256(bytes.concat(keccak256(abi.encode(epoch, account, laneA, laneB, refund))))
+ * Not used at runtime yet: testnet (v2) keeps the 4-field leaf above. M3 selects this builder for chain 8453.
+ */
+export function leafHashMainnet(epoch: number, account: string, laneAWei: bigint, laneBWei: bigint, refundWei: bigint): Hex {
+  const inner = keccak256(
+    encodeAbiParameters(
+      [{ type: "uint256" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }],
+      [BigInt(epoch), account as Hex, laneAWei, laneBWei, refundWei],
+    ),
+  );
+  return keccak256(concat([inner]));
+}
+
+export function epochRootMainnet(
+  epoch: number,
+  leaves: { account: string; laneAUcld: number; laneBUcld: number; refundUcld: number }[],
+): Hex {
+  return merkleRoot(
+    leaves.map((l) =>
+      leafHashMainnet(epoch, l.account, BigInt(l.laneAUcld) * UCLD_TO_WEI, BigInt(l.laneBUcld) * UCLD_TO_WEI, BigInt(l.refundUcld) * UCLD_TO_WEI),
+    ),
+  );
+}

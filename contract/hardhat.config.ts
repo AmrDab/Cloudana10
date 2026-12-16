@@ -24,6 +24,11 @@ const config: HardhatUserConfig = {
       chainId: Number(process.env.CHAIN_ID || 84532),
       accounts: process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : [],
     },
+    base: {
+      url: process.env.BASE_RPC_URL || "https://mainnet.base.org",
+      chainId: 8453,
+      accounts: process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : [],
+    },
   },
   paths: {
     sources: "./contracts",
@@ -32,7 +37,10 @@ const config: HardhatUserConfig = {
     artifacts: "./artifacts",
   },
   etherscan: {
-    apiKey: process.env.BASE_SEPOLIA_ETHERSCAN_API_KEY,
+    apiKey: {
+      baseSepolia: process.env.BASE_SEPOLIA_ETHERSCAN_API_KEY ?? "",
+      base: process.env.BASESCAN_API_KEY ?? process.env.BASE_SEPOLIA_ETHERSCAN_API_KEY ?? "",
+    },
     customChains: [
       {
         network: "baseSepolia",
@@ -40,6 +48,14 @@ const config: HardhatUserConfig = {
         urls: {
           apiURL: "https://api-sepolia.basescan.org/api",
           browserURL: "https://sepolia.basescan.org"
+        }
+      },
+      {
+        network: "base",
+        chainId: 8453,
+        urls: {
+          apiURL: "https://api.basescan.org/api",
+          browserURL: "https://basescan.org"
         }
       }
     ]

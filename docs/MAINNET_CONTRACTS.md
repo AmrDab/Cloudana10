@@ -1,0 +1,147 @@
+# Mainnet contracts (Base, milestone M1)
+
+The contract set Cloudana deploys on Base mainnet (chain 8453). Testnet keeps running the v2 contracts
+(`contract/contracts/v2/`) unchanged. Owner decisions M0.1 to M0.5 were decided on 2026-12-16 (the recommended option
+for all five); this is how the code implements them.
+
+| Contract | File | What it is |
+|---|---|---|
+| `CLDTokenMainnet` | `contract/contracts/mainnet/CLDTokenMainnet.sol` | The CLD token. Same code as `CLDTokenV2`, renamed. |
+| `CloudanaSettlementMainnet` | `contract/contracts/mainnet/CloudanaSettlementMainnet.sol` | Escrow, epochs, claims. `CloudanaSettlementV2` plus the M0 changes. |
+| `TimelockController` | OpenZeppelin 5.4.0, unchanged | Holds the admin role on both contracts, 48 h delay. |
+| `CLDVestingWalletCliff` | `contract/contracts/mainnet/CLDVestingWalletCliff.sol` | OpenZeppelin `VestingWalletCliff`, made deployable. No logic of its own. |
+| `VestingWallet` | OpenZeppelin 5.4.0, unchanged | Ecosystem vesting and the retro holder. |
+
+## Roles
+
+| Who | Holds | Can do | Cannot do |
+|---|---|---|---|
+| Timelock (48 h) | `DEFAULT_ADMIN_ROLE` on token and settlement | Grant and revoke roles (rotate the poster, vetoer, guardian, minter), unpause | Anything faster than 48 h |
+| Safe | Timelock proposer, executor and canceller; settlement `GUARDIAN_ROLE` | Propose, execute and cancel timelock operations; instantly veto, claw lane B and pause | Act as admin directly; unpause without the timelock |
+| Vetoer (watcher hot key) | settlement `VETOER_ROLE` | Veto a posted epoch inside the veto window | Post, claw, pause, grant roles. Worst case if stolen: payouts are delayed |
+| Poster (keeper key) | settlement `POSTER_ROLE` | Post epochs | Veto, claw, pause, grant roles |
+| Settlement | token `MINTER_ROLE` | Mint lane A, lane B and the treasury share | Mint past the token's yearly net ceiling |
+| Deployer | nothing | Nothing, once the script finishes | |
+
+The deploy script renounces every deployer role and the deployer ends with no CLD. The script then reads the roles back
+from the chain and stops with an error if anything is off (`verifyMainnet`; it can be re-run against the live
+deployment). The timelock has no admin other than itself, so even its own settings change only through a 48 h
+proposal from the Safe.
+
+## Parameters
+
+| Parameter | Value |
+|---|---|
+| Epoch | 86400 s (1 day) |
+| Veto window | 86400 s (1 day) |
+| Lane-B vest | 604800 s (7 days) |
+| Timelock delay | 172800 s (48 h) |
+| Genesis supply | 100,000,000 CLD |
+| Token net mint ceiling | 1000 bps (10%) of supply at the start of each token year |
+| Fee split | treasury at least 3% of fees burned; lane A + treasury at most 98% (so at least 2% of fees stays burned) |
+| ρ (self-dealing cap) | 0.04, enforced off-chain by the API; the contracts do not see it |
+
+Why the ceiling stays at 10%: lane A and the treasury share are re-minted from fees the settlement burned, and the
+ceiling is net (burns credit it back), so in a year where fees are burned and paid in the same year that path costs
+nothing. What needs room is: this year's subsidy (4% of genesis), last year's subsidy claimed late (lane B has no
+claim deadline, so up to another 4%), and lane A for fees burned just before a year boundary but claimed just after
+it. 10% covers 4% + 4% + 2%. A lower ceiling could block provider claims at a year boundary; a higher one only
+weakens the backstop. The ceiling does not limit the subsidy: the settlement's own schedule does that.
+
+## Subsidy schedule (M0.1)
+
+Lane B (the subsidy) per year is a share of the fixed genesis supply, not of the current supply. Years are counted
+from `genesisTimestamp`; an epoch belongs to the year its start falls in.
+
+| Schedule year | Rate | Lane B cap per year |
+|---|---|---|
+| 0 to 3 | 4% | 4,000,000 CLD |
+| 4 to 7 | 2% | 2,000,000 CLD |
+| 8 onwards | 1% (floor) | 1,000,000 CLD |
+
+Each epoch may use at most `annual × epochSeconds / 365 days` (about 10,959 CLD a day in years 0 to 3), and never
+more than what is left of its year. A vetoed epoch gives its share back. `allowance(epoch)` returns the current cap.
+
+## Escrow and refunds (M0.4)
+
+Users deposit CLD (`deposit` / `depositFor`) into one pooled escrow. Each epoch's Merkle leaf has three amounts:
+
+```
+leaf = keccak256(bytes.concat(keccak256(abi.encode(epoch, account, laneA, laneB, refund))))
+```
+
+`refund` is unspent escrow going back to the user. It uses the same root, the same veto window and the same claim
+call as the provider lanes, so it adds no new trust.
+
+1. **Post.** `postEpoch(epoch, root, totalLaneA, totalLaneB, treasuryAmount, feesBurned, totalRefund)`. Fees plus
+   refunds must fit in free escrow: `feesBurned + totalRefund <= totalEscrow - pendingBurn - pendingRefund`.
+   Both are reserved.
+2. **Veto.** Inside the window the guardian or the vetoer cancels the epoch; both reservations are released and the
+   epoch can be posted again with a corrected root.
+3. **Finalize.** Anyone, after the window: fees are burned, the treasury share is minted, and `totalRefund` leaves
+   `totalEscrow` and is set aside in `refundsOwed`.
+4. **Claim.** `claim(epoch, account, laneA, laneB, refund, proof)` or `claimFor(...)` in batches. The refund is
+   paid at once (no vest) by transfer, never minted. It has its own claimed flag, so it is paid once. Per epoch, the
+   refunds paid can never pass `totalRefund`. Per account, the refunds received over all epochs can never pass what
+   was deposited for that account (`refundedTo <= escrowOf`), so a refund goes to the account a deposit was
+   credited to (the `user` of `depositFor`), not to whoever paid for it. A leaf with only a refund works.
+5. **Claw.** `clawLaneB` voids lane B only. Lane A and the refund in the same leaf stay claimable.
+
+Accounting identity, checked after every step of the property test:
+
+```
+cld.balanceOf(settlement) == totalEscrow + refundsOwed
+pendingBurn + pendingRefund <= totalEscrow
+```
+
+(Anyone can send CLD straight to the contract, which would only make the balance larger; such CLD is stuck.)
+
+## Pause (M0.3)
+
+The guardian (Safe) can `pause()` at once. While paused, `deposit`, `depositFor` and `postEpoch` revert. `veto`,
+`finalize`, `claim`, `claimFor` (lane A, lane B and refunds) and `clawLaneB` keep working, so money already owed can
+always leave. Only the admin (the timelock, so at least 48 h) can `unpause()`.
+
+## Genesis distribution
+
+All five allocations start at `genesisTimestamp`. A month is a twelfth of a 365-day year (2,628,000 s), so 12 months
+is exactly one contract year.
+
+| Allocation | Amount | Holder | Schedule |
+|---|---|---|---|
+| Treasury | 40M | `CLDVestingWalletCliff` | 6-month cliff, 48 months linear from the start: 0 before month 6, 5M (12.5%) at month 6, 20M at month 24, all at month 48 |
+| Team | 20M | `CLDVestingWalletCliff` | 12-month cliff, 48 months linear from the start: 0 before month 12, 5M (25%) at month 12, then the other 15M linearly over months 12 to 48 (10M at month 24, 15M at month 36) |
+| Ecosystem | 25M | `VestingWallet` | Linear over 10 years: 2.5M (10%) a year |
+| Liquidity | 10M | the Safe | No vesting |
+| Testnet retro | 5M | `VestingWallet` owned by the Safe, duration 0 | Held in its own wallet until counsel decides. It can only ever be released to the Safe |
+
+Formula for the cliff wallets: vested(t) = 0 before start + cliff, total × (t − start) / duration from the cliff to
+the end, total after. Anyone can call `release(token)`; it always pays the wallet's owner (the beneficiary), who can
+hand the wallet to a new owner with `transferOwnership`.
+
+## Deploy steps (owner)
+
+Nothing here runs in CI and nobody else deploys. Do these in order:
+
+1. Create the mainnet Safe on Base (2-of-3, one signer who is not you). Create three fresh keys that never touch the
+   repo: the deployer, the poster and the vetoer. Fund the deployer with a little ETH on Base.
+2. Copy `contract/scripts/mainnet/params.example.json` to `params.json` and fill it in: `safe`, `poster`, `vetoer`,
+   `genesisTimestamp` (unix seconds; epochs, the subsidy schedule and all vesting count from it), and the
+   `beneficiaries` for the treasury, team and ecosystem wallets. None of them may be the deployer.
+3. In `contract/.env` set `PRIVATE_KEY` (the deployer), `BASE_RPC_URL` and `BASESCAN_API_KEY`.
+4. Dry run on a local node: `npx hardhat node`, then in another terminal
+   `MAINNET_PARAMS=scripts/mainnet/params.json npx hardhat run scripts/mainnet/deploy.ts --network localhost`.
+5. Deploy: `MAINNET_PARAMS=scripts/mainnet/params.json npx hardhat run scripts/mainnet/deploy.ts --network base`.
+   The script refuses a Safe address with no code, deploys, distributes, wires the roles, renounces the deployer's
+   admin, checks the result on-chain and writes `shared/addresses.base.json`.
+6. Run the verify commands it prints (the timelock needs the small `timelock-args.js` file it also prints).
+7. On Basescan, check by hand: the deployer holds no role and no CLD; the timelock is admin of both contracts with a
+   48 h delay; the Safe is proposer, executor and canceller of the timelock and guardian of the settlement.
+8. Commit `shared/addresses.base.json`. The keeper and API switch to mainnet in M3.
+
+## Tests
+
+`contract/test/mainnet/`: settlement unit tests (schedule at years 0, 3, 4, 7, 8, 20; refunds; pause; roles), the
+deploy script run against the hardhat network (end roles, 48 h delay, vesting at cliff − 1 s, cliff, middle and end),
+the token ceiling, and a property soak (`PROP_EPOCHS`, default 240 weekly epochs, crossing the year-4 halving) that
+checks the supply bound, the fee split, the refund bounds and the accounting identity after every epoch.

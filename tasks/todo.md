@@ -15,7 +15,7 @@ Base mainnet, real value, CLD settled in the user's own wallet (Stripe stays off
 checked against the code on 2026-12-15. The audit, the lawyer and the liquidity money take longest, so contract work
 comes first and freezes for the audit. Everything else runs alongside the audit.
 
-## M0 Owner decisions (needed before contract work freezes)
+## M0 Owner decisions (decided 2026-12-16: the recommended option for all five)
 1. Subsidy schedule. The contract has 8%/yr ×0.85 down to 1.5%; the agreed schedule is 4% of genesis/yr, halving every 4 yr, 1% floor. Recommended: the agreed one.
 2. ρ. Code caps it at 0.04, so paying yourself never returns more than you paid; the old table says 0.25. Recommended: keep 0.04.
 3. Emergency pause. Recommended: yes. The guardian can pause deposits and epoch posting; claims and refunds stay open.
@@ -23,12 +23,15 @@ comes first and freezes for the audit. Everything else runs alongside the audit.
 5. Guardian. A mainnet Safe with at least one signer who isn't you, plus a veto-only hot key for the watcher (worst case it delays payouts).
 
 ## M1 Contracts (Claude; frozen for the audit)
-- [ ] OpenZeppelin TimelockController (48 h) holds the admin roles; the Safe proposes and executes; the guardian keeps instant veto
-- [ ] 100M genesis through OZ VestingWallets: Treasury 40 (6-month cliff, 48-month vest), Team 20 (12-month cliff + 36 months), Ecosystem 25 (≤10%/yr), Liquidity 10 to the Safe, Testnet retro 5 held until counsel decides
-- [ ] Subsidy schedule per M0.1; pause per M0.3; refund leaves per M0.4; veto-only role per M0.5
-- [ ] Mainnet parameters: epoch 86400, veto 86400, lane-B vest 604800
-- [ ] Base mainnet (8453) in hardhat, `shared/addresses.base.json`, keeper chain selection
-- [ ] Fuzz/invariant tests (supply ceiling, fee-split bounds, no double claim, refunds never exceed deposits); internal review by a separate agent; freeze tag
+Contracts in `contract/contracts/mainnet/`, deploy script `contract/scripts/mainnet/deploy.ts`, docs `docs/MAINNET_CONTRACTS.md`.
+- [x] OpenZeppelin TimelockController (48 h) holds the admin roles; the Safe proposes and executes; the guardian keeps instant veto
+- [x] 100M genesis through OZ VestingWallets: Treasury 40 (6-month cliff, 48-month vest), Team 20 (12-month cliff + 36 months), Ecosystem 25 (≤10%/yr), Liquidity 10 to the Safe, Testnet retro 5 held until counsel decides
+- [x] Subsidy schedule per M0.1; pause per M0.3; refund leaves per M0.4; veto-only role per M0.5
+- [x] Mainnet parameters: epoch 86400, veto 86400, lane-B vest 604800
+- [x] Base mainnet (8453) in hardhat, `shared/addresses.base.json` (written by the deploy script)
+- [ ] Keeper chain selection (with the 5-field leaf; M3)
+- [x] Fuzz/invariant tests (supply ceiling, fee-split bounds, no double claim, refunds never exceed deposits)
+- [ ] Internal review by a separate agent; freeze tag
 
 ## M2 Audit (owner picks firm and budget; Claude prepares the package)
 - [ ] Scope, threat model, design doc, test and coverage report, deployment script walkthrough
