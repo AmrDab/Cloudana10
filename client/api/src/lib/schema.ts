@@ -155,6 +155,12 @@ export const V1_TABLES = [
   // deployment_bills by owner since the start of the UTC month.
   `CREATE TABLE IF NOT EXISTS spend_caps (owner TEXT PRIMARY KEY, monthly_cap_ucld INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_deployment_bills_owner ON deployment_bills(owner, billed_at)`,
+  // Idempotency keys (docs/AGENT_API.md, middleware/idempotency.ts): one row per (owner, Idempotency-Key) for 24 h.
+  // status NULL = in flight since created_at; otherwise the stored answer (status + body) a retry replays.
+  `CREATE TABLE IF NOT EXISTS idempotency_keys (
+    owner TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER, body TEXT,
+    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (owner, key))`,
+  `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys(expires_at)`,
 ];
 
 const BALANCE_COLUMNS = [
@@ -259,6 +265,8 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE nodes ADD COLUMN offline_at INTEGER",
   // Kept volumes are billed while stopped (owner decision 2026-12-14, docs/PRICES_USD.md): billed up to here (null: from stopped_at).
   "ALTER TABLE deployments ADD COLUMN volume_billed_at INTEGER",
+  // Labels (docs/AGENT_API.md): the owner's key/value tags as a JSON object; NULL = none.
+  "ALTER TABLE deployments ADD COLUMN labels_json TEXT",
 ];
 
 // One-time move of the legacy REAL balance into integer µCLD. Zeroing `balance`
