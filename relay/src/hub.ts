@@ -282,6 +282,9 @@ export class StreamHub {
     this.touch(m.s);
     switch (m.t) {
       case "res": {
+        // A final status only: informational ones (1xx) cannot be a Response, and a node that sends one is not
+        // speaking the protocol (the agent's http.request never surfaces them).
+        if (m.status < 200 || m.status > 599) return this.fail(m.s, "upstream", true);
         const headers = new Headers();
         for (const [k, v] of m.h) {
           try {
