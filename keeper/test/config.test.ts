@@ -39,6 +39,12 @@ describe("config: testnet (v2) is unchanged", () => {
     expect(cfg.vetoerKey).toBeUndefined();
   });
 
+  it("accepts a key without the 0x prefix (as MetaMask exports it)", () => {
+    const env = { API_URL: "x", CHAIN_ID: "84532", RPC_URL: "y", SETTLEMENT_ADDRESS: settlement, INTERNAL_API_KEY: "k" };
+    expect(loadConfig({ ...env, POSTER_PRIVATE_KEY: ` ${posterKey.slice(2)}\n` }, null).posterKey).toBe(posterKey);
+    expect(loadConfig({ ...env, POSTER_PRIVATE_KEY: posterKey }, null).posterKey).toBe(posterKey);
+  });
+
   it("still requires its bindings", () => {
     expect(() => loadConfig({ API_URL: "x", CHAIN_ID: "84532", RPC_URL: "y", POSTER_PRIVATE_KEY: posterKey, INTERNAL_API_KEY: "k" }, null)).toThrow(/SETTLEMENT_ADDRESS/);
   });
