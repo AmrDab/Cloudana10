@@ -18,12 +18,14 @@ import { dockerLogs } from "./container.ts";
 import { detectPublicIp } from "./public-ip.ts";
 import { DeploymentManager, type DeploymentCommand, type ReportOutcome } from "./deployments.ts";
 import { workTypes as capabilities } from "./workstation.ts";
-import { DEFAULT_INSTRUCTION_SIGNER, NonceLru, verifyInstruction } from "./instructions.ts";
+import { DEFAULT_INSTRUCTION_SIGNER, NonceLru, parseSigners, verifyInstruction } from "./instructions.ts";
+import { AllUnreachable, ApiPool, parseApiList } from "./api-pool.ts";
 import { RELAY_CAPABILITY, RelayClient, STREAMS_CAPABILITY } from "./relay.ts";
 import { CHALLENGE_TYPES, assignmentInput, runChallengeJob } from "./work.ts";
 import { AUTO_UPDATE_CAPABILITY, AutoUpdater } from "./auto-update.ts";
 
 interface Args {
+  /** Comma-separated, in order of preference (api-pool.ts). */
   api: string;
   name: string;
   site: string;
@@ -31,6 +33,8 @@ interface Args {
   ports: [number, number];
 }
 
+/** GET /v1/network (for `endpoints`, api-pool.ts) is read at boot and this often. */
+const ENDPOINTS_MS = 15 * 60_000;
 /** Heartbeat period (spec: 15 s; the API counts a node online for NODE_ACTIVE_SECONDS = 45 s). */
 const HEARTBEAT_MS = 15_000;
 /** The usage report (usage.ts) shells out to Docker: collected at most this often, and sent once per collection. */
@@ -71,7 +75,7 @@ function parseArgs(): Args {
     }
   }
   return {
-    api: (opts.api ?? process.env.CLOUDANA_API ?? "https://api.cloudana.io").replace(/\/+$/, ""),
+    api: opts.api ?? process.env.CLOUDANA_API ?? "https://api.cloudana.io",
     name: opts.name ?? "default",
     site: opts.site ?? process.env.CLOUDANA_SITE ?? "https://cloudana.io",
     publicHost: opts["public-host"] ?? process.env.CLOUDANA_PUBLIC_HOST ?? "127.0.0.1",
@@ -92,7 +96,7 @@ class Unreachable extends Error {}
 /** Unrecoverable — the agent should stop (e.g. bad signature). */
 class Fatal extends Error {}
 
-const { api, name, site, publicHost: publicHostArg, ports } = parseArgs();
+const { api: apiArg, name, site, publicHost: publicHostArg, ports } = parseArgs();
 /** Datacenter fleet token: binds this node to the fleet owner's wallet on announce, no bind link. */
 const fleetToken = process.env.CLOUDANA_FLEET_TOKEN?.trim() || undefined;
 const allowContainers = /^(1|true|yes)$/i.test(process.env.CLOUDANA_ALLOW_CONTAINERS ?? "");
@@ -100,36 +104,63 @@ const allowContainers = /^(1|true|yes)$/i.test(process.env.CLOUDANA_ALLOW_CONTAI
 const encryptedVolumesOptIn = /^(1|true|yes)$/i.test(process.env.CLOUDANA_ENCRYPTED_VOLUMES ?? "");
 /** Run images outside the curated list (announced as `any-image`; GPU endpoints need it). */
 const anyImage = anyImageOptIn();
-const instructionSigner = (process.env.CLOUDANA_INSTRUCTION_SIGNER?.trim() || DEFAULT_INSTRUCTION_SIGNER) ?? null;
+/** Comma-separated: an instruction signed by any of them is valid (lets a key rotation pin old and new side by side). */
+const instructionSigners = parseSigners(process.env.CLOUDANA_INSTRUCTION_SIGNER?.trim() || DEFAULT_INSTRUCTION_SIGNER);
 /** Storage role (docs/V4_STORAGE_PHASE1_CONTRACT.md): CLOUDANA_STORAGE_GB=<n> holds up to n GB of encrypted copies. */
 const storageGb = storageQuotaGb();
 const VERSION = agentVersion();
 
-if (!/^https:\/\//i.test(api) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(api)) {
-  log(`fatal: CLOUDANA_API must be https (got ${api}); plain http is allowed only for 127.0.0.1 / localhost`);
+let apiUrls: string[] = [];
+try {
+  apiUrls = parseApiList(apiArg);
+} catch (err) {
+  log(`fatal: ${(err as Error).message}`);
   process.exit(1);
 }
-// The zero address is what an unset/garbage key recovers to in some paths: never a valid pin.
-if (!instructionSigner || !/^0x[0-9a-fA-F]{40}$/.test(instructionSigner) || /^0x0{40}$/.test(instructionSigner)) {
-  log("fatal: no instruction signer pinned — set CLOUDANA_INSTRUCTION_SIGNER to the address shown by GET /v1/nodes/instruction-key");
+const api = new ApiPool(apiUrls, { log });
+// parseSigners refuses the zero address (what an unset/garbage key recovers to in some paths): never a valid pin.
+if (!instructionSigners) {
+  log("fatal: no instruction signer pinned — set CLOUDANA_INSTRUCTION_SIGNER to the address shown by GET /v1/nodes/instruction-key (comma-separated for several)");
   process.exit(1);
+}
+const signerList = instructionSigners.join(", ");
+
+/** Signed GET of `path` (fresh signature per URL tried); null when no URL answered. */
+async function signedGet(account: PrivateKeyAccount, path: string): Promise<Response | null> {
+  try {
+    const { res } = await api.fetch(path, async () => ({ method: "GET", headers: { ...(await signRequest(account, "GET", path, "")) }, signal: AbortSignal.timeout(60_000) }));
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+/** Learn the API's published endpoints (GET /v1/network `endpoints`); only from a configured URL (ApiPool.learn). */
+async function refreshEndpoints(): Promise<void> {
+  try {
+    const { res, base } = await api.fetch("/v1/network", () => ({ method: "GET", signal: AbortSignal.timeout(30_000) }));
+    if (!res.ok) return;
+    const json: any = await res.json();
+    if (json?.endpoints !== undefined) api.learn(base, json.endpoints);
+  } catch {}
 }
 
 async function request(account: PrivateKeyAccount, method: "POST", path: string, body: unknown, retry = true): Promise<any> {
   const bodyStr = body === undefined ? "{}" : JSON.stringify(body);
-  const headers = await signRequest(account, method, path, bodyStr);
 
   let res: Response;
   try {
-    res = await fetch(`${api}${path}`, {
+    // Signed once per URL tried (api-pool.ts): every attempt carries its own timestamp and single-use nonce.
+    ({ res } = await api.fetch(path, async () => ({
       method,
-      headers: { ...headers, "content-type": "application/json" },
+      headers: { ...(await signRequest(account, method, path, bodyStr)), "content-type": "application/json" },
       body: bodyStr,
       // Without it a request on a dead connection hangs ~5 min (undici's headers timeout): no heartbeats, node offline.
       signal: AbortSignal.timeout(30_000),
-    });
-  } catch {
-    throw new Unreachable();
+    })));
+  } catch (err) {
+    if (err instanceof AllUnreachable) throw new Unreachable();
+    throw err;
   }
 
   let json: any = null;
@@ -163,8 +194,8 @@ async function request(account: PrivateKeyAccount, method: "POST", path: string,
 async function main() {
   const account = loadOrCreateKey(name);
   const privateKey = loadOrCreatePrivateKey(name);
-  log(`cloudana node agent ${VERSION} · node address: ${account.address} · api ${api}`);
-  log(`instruction signer pinned: ${instructionSigner}`);
+  log(`cloudana node agent ${VERSION} · node address: ${account.address} · api ${apiUrls.join(", ")}`);
+  log(`instruction signer${instructionSigners!.length > 1 ? "s" : ""} pinned: ${signerList}`);
 
   let publicHost = publicHostArg;
   if (publicHost === "auto") {
@@ -342,9 +373,9 @@ async function main() {
           dir: process.env.CLOUDANA_STORAGE_DIR?.trim() || fileURLToPath(new URL("../.data/storage/", import.meta.url)),
           quotaGb: storageGb,
           download: async (copy) => {
-            const p = `/v1/nodes/storage/copies/${copy}`;
             try {
-              const res = await fetch(`${api}${p}`, { method: "GET", headers: { ...(await signRequest(account, "GET", p, "")) }, signal: AbortSignal.timeout(60_000) });
+              const res = await signedGet(account, `/v1/nodes/storage/copies/${copy}`);
+              if (!res) return null;
               if (res.status === 409 || res.status === 404) return new Uint8Array(); // refused: reported as failed (size mismatch)
               return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
             } catch {
@@ -382,6 +413,8 @@ async function main() {
     target: (id) => (id === "storage" ? storage?.target() ?? null : id === OPS_DEP ? ops.target() : deployments.localTarget(id)),
     // Byte streams reach only a port the deployment declared (never the reserved deps: they are not deployments).
     streamTarget: (id, port) => deployments.streamPort(id, port),
+    // Relay URLs the API published in GET /v1/network, tried after the ticket's own.
+    extraUrls: () => api.learnedRelays(),
     log,
   });
 
@@ -427,7 +460,8 @@ async function main() {
     try {
       // A failed fetch is retried on the next heartbeat (the assignment is re-sent until the commitment is stored).
       const input: any = await assignmentInput(a, async (p) => {
-        const res = await fetch(`${api}${p}`, { method: "GET", headers: { ...(await signRequest(account, "GET", p, "")) }, signal: AbortSignal.timeout(60_000) });
+        const res = await signedGet(account, p);
+        if (!res) throw new Error("input fetch: API unreachable");
         if (!res.ok) throw new Error(`input fetch: HTTP ${res.status}`);
         return res.text();
       });
@@ -462,6 +496,9 @@ async function main() {
       await sleep(HEARTBEAT_MS);
     }
   }
+  // Learn the API's published endpoints now and then (in memory only); never blocks the boot.
+  void refreshEndpoints();
+  setInterval(() => void refreshEndpoints(), ENDPOINTS_MS).unref();
   // The first ticket request settles relay vs legacy mode (re-announcing if needed) before any deployment starts.
   await relay.start();
 
@@ -508,13 +545,13 @@ async function main() {
         ...(Array.isArray(res.egress) ? { egress: res.egress as unknown[] } : {}),
         ...(res.agentUpdate && typeof res.agentUpdate === "object" ? { agentUpdate: res.agentUpdate as unknown } : {}),
       };
-      const verdict = await verifyInstruction(res, account.address, body, instructionSigner!, seenNonces, serverNow());
+      const verdict = await verifyInstruction(res, account.address, body, instructionSigners!, seenNonces, serverNow());
       if (!verdict.ok) {
         if (body.assignment || body.deployments.length) {
           const now = Date.now();
           if (now - lastIgnoredLog >= 60_000) {
             lastIgnoredLog = now;
-            log(`ignoring heartbeat instructions: ${verdict.reason} (signer ${instructionSigner})`);
+            log(`ignoring heartbeat instructions: ${verdict.reason} (signer ${signerList})`);
           }
         }
       } else {

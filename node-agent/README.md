@@ -17,8 +17,9 @@ exits.
 
 ## Flags
 
-- `--api <url>` — API base URL (default `$CLOUDANA_API`, else `https://api.cloudana.io`);
-  must be https except for `127.0.0.1` / `localhost`
+- `--api <url>[,<url>…]` — API base URL, or an ordered comma-separated list
+  (default `$CLOUDANA_API`, else `https://api.cloudana.io`); each must be https
+  except for `127.0.0.1` / `localhost` (see "API and relay failover")
 - `--name <name>` — key name, so multiple local nodes can run side by side
   (default `default`); key stored at `node-agent/.data/<name>.json`
 - `--site <url>` — website base URL, used for the bind link (default
@@ -31,11 +32,13 @@ exits.
 
 ## Environment
 
-- `CLOUDANA_API` — API base URL when `--api` is not given
+- `CLOUDANA_API` — API base URL, or an ordered comma-separated list, when `--api` is not given
 - `CLOUDANA_INSTRUCTION_SIGNER` — overrides the pinned production signer
   (`DEFAULT_INSTRUCTION_SIGNER` in `src/instructions.ts`, shown by
   `GET /v1/nodes/instruction-key`); only needed against a local or test API.
-  The agent exits if no valid signer is pinned.
+  Takes a comma-separated list (`0xOld…,0xNew…`): an instruction signed by any
+  of them is accepted, so a key rotation can pin both side by side. The agent
+  exits if no valid signer is pinned or any entry is not an address.
 - `CLOUDANA_FLEET_TOKEN` — datacenter fleet token (see below)
 - `CLOUDANA_PUBLIC_HOST` — as `--public-host`
 - `CLOUDANA_PORTS` — as `--ports`
@@ -54,7 +57,7 @@ exits.
 Every heartbeat response that carries work (`assignment`, `deployments`) is
 signed by the API: `sig = personal_sign(keccak256(canonicalJSON({ nodeAddress,
 ts, nonce, body })))`. The agent verifies the signer against the pinned
-address, requires `|ts − now| ≤ 60 s` and an unseen nonce, and otherwise
+address (or any address in the pinned list), requires `|ts − now| ≤ 60 s` and an unseen nonce, and otherwise
 ignores the instruction (logged at most once a minute). A compromised DNS
 entry, proxy or API cannot make this machine run anything.
 
@@ -103,6 +106,30 @@ the report says "SSH needs a node with a public IP".
 **Host network.** Run in a container, the agent must share the host's network
 (`docker run --network host`; the Kubernetes DaemonSet sets `hostNetwork`): it
 reaches tenant containers on the host's `127.0.0.1`.
+
+## API and relay failover (agents ≥ 1.21.0)
+
+`CLOUDANA_API` / `--api` take an ordered list, e.g.
+`CLOUDANA_API=https://api.cloudana.io,https://api2.example`. Requests go to the
+current URL; a network error, a 30 s timeout or a 5xx answer moves on to the
+next URL in order, and the agent sticks with whichever answered. A 4xx is an
+answer and never fails over. While on a fallback URL the agent tries the first
+URL again every 10 min. Each attempt is signed afresh (new timestamp and
+single-use nonce).
+
+The agent reads `GET /v1/network` at boot and every 15 min. When the answer
+comes from a configured URL and carries `endpoints: { api: [...], relay: [...] }`,
+the https API URLs are appended after the configured ones (configured URLs
+always come first; at most 8 in all) and the wss relay URLs are kept as extra
+relay URLs. Anything else (http, ws, credentials, an answer from a learned URL)
+is ignored. Learned endpoints live in memory only; a newer answer replaces them.
+
+Relay: the ticket answer's `urls` (ordered; each must be wss, or ws to this
+machine) is used when present, else its `url`, else
+`wss://relay.cloudana.io/connect`, followed by the learned relay URLs. A failed
+connect or an unexpected close moves to the next URL with a fresh ticket
+(tickets are single-use), after the usual 1–30 s backoff; the agent then stays
+on the URL that works. Legacy mode is unchanged.
 
 ## Hosting and containers
 
@@ -466,6 +493,7 @@ and pre-start check against a fake docker/iptables (range and mail-port rules,
 `runsc` detection, refusals when a rule or the runtime is missing); drives the relay
 client against a local hub (the `ws` package viem installs) and a local upstream:
 ticket/legacy handling, forwarding, flow control, batching, cancel, every error
-code and reconnect, plus relay-mode listeners and reports; parses conntrack events and attributes,
+code and reconnect, plus relay-mode listeners and reports; checks API and relay
+URL failover and learned endpoints; parses conntrack events and attributes,
 writes, rotates, caps and searches the egress log — no Docker or GPU
 needed.
