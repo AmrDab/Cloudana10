@@ -1,0 +1,17 @@
+# cloudana-relay on Node (relay/src/server.ts) — the self-hosted replacement for the Worker + Durable Object.
+# Build from the repo root (the relay imports ../shared):  docker build -f relay/Dockerfile.node -t cloudana-relay .
+# Env: RELAY_TICKET_SECRET, INTERNAL_API_KEY (required); RELAY_PORT (8788), RELAY_INTERNAL_PORT (unset = same port),
+# RELAY_HOST (0.0.0.0), RELAY_DB_PATH (/data/relay.sqlite: mount a volume on /data so used nonces survive restarts).
+FROM node:22-slim
+ENV NODE_ENV=production RELAY_DB_PATH=/data/relay.sqlite
+WORKDIR /app/relay
+COPY relay/package.json relay/package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY shared/*.ts /app/shared/
+COPY relay/src ./src
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 8788
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+(process.env.RELAY_PORT||8788)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+# node is PID 1 (no tsx wrapper process), so SIGTERM reaches the server's graceful shutdown.
+CMD ["node", "--import", "tsx", "src/server.ts"]

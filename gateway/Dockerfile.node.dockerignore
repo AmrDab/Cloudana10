@@ -1,0 +1,6 @@
+# Build context is the repo root; ship only what the Node gateway needs.
+*
+!gateway/package.json
+!gateway/package-lock.json
+!gateway/src
+!shared/*.ts
