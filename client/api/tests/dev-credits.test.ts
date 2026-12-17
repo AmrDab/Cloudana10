@@ -6,6 +6,7 @@ import { ASN_DAILY_CLAIM_CAP } from "../src/routes/v1/dev.js";
 import { ipBucket } from "../src/middleware/rate-limit.js";
 import { resetEnv } from "../src/config/env.js";
 import { getBalanceUcld } from "../src/services/balance.service.js";
+import { getD1 } from "../src/lib/storage.js";
 
 const wallet = "0x00000000000000000000000000000000000000d7";
 let app: ReturnType<typeof buildApp>;
@@ -61,6 +62,27 @@ describe("public testnet credits (TESTNET_CREDITS, DEV_MODE off)", () => {
     expect((await over.json()).error.message).toMatch(/network/);
     const otherAsn = await credit(await generateToken(walletN(0x2001)), "198.51.100.201", 64501);
     expect(otherAsn.status).toBe(200);
+  });
+
+  it("an invited wallet skips the IP and ASN caps but not the once-per-wallet-per-day limit", async () => {
+    const asn = 64510;
+    // Use up the IP and fill the ASN to its cap.
+    for (let i = 0; i < ASN_DAILY_CLAIM_CAP; i++) {
+      expect((await credit(await generateToken(walletN(0x4000 + i)), `192.0.2.${i + 1}`, asn)).status).toBe(200);
+    }
+    const invitee = walletN(0x40ab);
+    await getD1().prepare("INSERT INTO testnet_invites (wallet, note, added_at) VALUES (?, ?, ?)").bind(invitee, "beta", Date.now()).run();
+    const jwt = await generateToken(invitee);
+    const res = await credit(jwt, "192.0.2.1", asn); // IP already used today, ASN past its cap
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ balanceUcld: 10_000_000 });
+    // A wallet not on the list from the same IP / ASN is still refused.
+    const outsider = await credit(await generateToken(walletN(0x40ac)), "192.0.2.1", asn);
+    expect(outsider.status).toBe(429);
+    // The invitee's second claim the same day is refused.
+    const again = await credit(jwt, "192.0.2.250", 64511);
+    expect(again.status).toBe(429);
+    expect((await again.json()).error.message).toMatch(/wallet/);
   });
 
   it("ten concurrent claims by one wallet credit exactly once (atomic D1 claim, not KV check-then-set)", async () => {

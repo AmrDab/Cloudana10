@@ -71,4 +71,5 @@ All with header `x-internal-key: INTERNAL_API_KEY`.
 ## Testnet credits & faucet
 - Delete the on-chain faucet route and page (redirect `/control/faucet` → `/control/earnings`). Disable all legacy chain writes (POUW verifier recorder, mining reward, workload registry placement, CLD mint) — the API Worker holds no chain key.
 - `/v1/dev/credits`: 10 CLD per wallet per 24 h AND per IP per 24 h (CF-Connecting-IP; also cap 20/day per ASN via `request.cf.asn`).
+- Invited wallets (`testnet_invites`, managed with `scripts/testnet-invites.mjs`) skip the per-IP and per-ASN caps; still once per wallet per 24 h.
 - Payments: crypto deposit path that credits transfers to RewardContract is removed; replaced by a `Deposited`-event watcher for the v2 Settlement (cron, `SETTLEMENT_ADDRESS` + `CHAIN_RPC_URL`; inactive when unset). Stripe routes return 503 `payments_disabled` unless `STRIPE_ENABLED=true` (default false).
