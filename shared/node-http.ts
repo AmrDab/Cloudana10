@@ -4,6 +4,8 @@
 import http from "node:http";
 import https from "node:https";
 import { timingSafeEqual, createHash } from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
 import { Readable } from "node:stream";
 import type { Duplex } from "node:stream";
 
@@ -96,7 +98,8 @@ export async function writeResponse(res: http.ServerResponse, response: Response
   }
 }
 
-/** Answer on a raw socket (an upgrade that is not accepted): status, headers, a buffered body, then close. */
+/** Answer on a raw socket (an upgrade that is not accepted): status, headers, a buffered body, then close. Only for
+ * small synthetic responses (relay errors, 400/401/404): the body is read whole. */
 export async function writeRawResponse(socket: Duplex, response: Response): Promise<void> {
   const body = response.body && !NULL_BODY.has(response.status) ? Buffer.from(await response.arrayBuffer()) : Buffer.alloc(0);
   const lines = [`HTTP/1.1 ${response.status} ${http.STATUS_CODES[response.status] ?? ""}`];
@@ -114,6 +117,48 @@ export interface RawFetchInit {
   headers?: HeadersInit;
   body?: BodyInit | null;
   signal?: AbortSignal | null;
+  /** Refuse hosts that are, or resolve to, a non-public address, and single-label names (a tenant-named origin). */
+  publicOnly?: boolean;
+}
+
+const V4_PRIVATE: [number, number, number][] = [
+  // [first octet, second octet low, second octet high]; -1 = any second octet
+  [0, -1, -1], [10, -1, -1], [127, -1, -1], [100, 64, 127], [169, 254, 254], [172, 16, 31], [192, 168, 168],
+];
+
+/** Loopback, private, link-local, CGNAT, unspecified, multicast/reserved (IPv4 and IPv6, v4-mapped included). */
+export function isPrivateAddress(ip: string): boolean {
+  const a = ip.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
+  if (mapped) return isPrivateAddress(mapped[1]);
+  if (net.isIPv4(a)) {
+    const [o1, o2] = a.split(".").map(Number);
+    if (o1 >= 224) return true;
+    return V4_PRIVATE.some(([f, lo, hi]) => o1 === f && (lo < 0 || (o2 >= lo && o2 <= hi)));
+  }
+  if (net.isIPv6(a)) {
+    if (a === "::" || a === "::1") return true;
+    if (/^::ffff:/.test(a)) return true; // a mapped form we could not read as dotted v4
+    const first = parseInt(a.split(":")[0] || "0", 16);
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
+  }
+  return true; // not an address at all: refuse
+}
+
+type Resolver = (hostname: string, options: dns.LookupAllOptions, cb: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void) => void;
+
+/** A `lookup` for http.request that fails when any address a name resolves to is not public. */
+export function publicOnlyLookup(resolver: Resolver = dns.lookup as unknown as Resolver): net.LookupFunction {
+  return ((hostname: string, options: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
+    resolver(hostname, { ...options, all: true }, (err, addresses) => {
+      if (err) return cb(err);
+      if (!addresses.length || addresses.some((x) => isPrivateAddress(x.address))) {
+        return cb(Object.assign(new Error(`${hostname} does not resolve to a public address`), { code: "ENOTPUBLIC" }));
+      }
+      if (options.all) cb(null, addresses);
+      else cb(null, addresses[0].address, addresses[0].family);
+    });
+  }) as unknown as net.LookupFunction;
 }
 
 /**
@@ -128,10 +173,18 @@ export function rawFetch(input: string | URL | Request, init: RawFetchInit = {})
   const mod = url.protocol === "https:" ? https : url.protocol === "http:" ? http : null;
   if (!mod) return Promise.reject(new TypeError(`unsupported protocol ${url.protocol}`));
   const signal = init.signal ?? undefined;
+  let lookup: net.LookupFunction | undefined;
+  if (init.publicOnly) {
+    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (net.isIP(host) ? isPrivateAddress(host) : !host.includes(".")) {
+      return Promise.reject(Object.assign(new Error(`refused non-public host ${host}`), { code: "ENOTPUBLIC" }));
+    }
+    lookup = publicOnlyLookup();
+  }
   return new Promise<Response>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));
     // Headers iteration joins repeated request headers with ", " (what HTTP allows), so an object is exact here.
-    const req = mod.request(url, { method, headers: Object.fromEntries(headers), signal });
+    const req = mod.request(url, { method, headers: Object.fromEntries(headers), signal, ...(lookup && { lookup }) });
     req.on("error", reject);
     req.on("response", (res) => {
       const h = new Headers();

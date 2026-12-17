@@ -3,6 +3,7 @@
 // agent client against the same server.
 import { afterEach, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
+import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -195,5 +196,51 @@ describe("internal surface", () => {
     expect(await connect(s.internalPort, (await issueTicket(SECRET, NODE)).ticket)).toEqual({ status: 404 });
     opened(await connect(s.port, (await issueTicket(SECRET, NODE)).ticket));
     expect((await fetch(`http://127.0.0.1:${s.internalPort}/health`)).status).toBe(200);
+  });
+
+  it("a node's 1xx status is refused as upstream; the server and the node's socket stay up", async () => {
+    const s = await start();
+    const ws = opened(await connect(s.port, (await issueTicket(SECRET, NODE)).ticket));
+    ws.on("message", (d, bin) => {
+      const m = bin ? null : parseHubMessage(d.toString());
+      if (m?.t === "req") ws.send(JSON.stringify({ t: "res", s: m.s, status: 100, h: [] }));
+    });
+    const res = await internal(s.port, "/proxy", { "x-internal-key": KEY, "x-relay-dep": "dep-1" });
+    expect([res.status, res.headers.get("x-relay-error")]).toEqual([502, "upstream"]);
+    expect(s.connected()).toBe(1);
+    expect((await fetch(`http://127.0.0.1:${s.port}/health`)).status).toBe(200);
+  });
+
+  it("refuses a bad WebSocket handshake on /stream before any stream reaches the node", async () => {
+    const s = await start();
+    const ws = opened(await connect(s.port, (await issueTicket(SECRET, NODE)).ticket));
+    const frames: string[] = [];
+    ws.on("message", (d, bin) => void (bin || frames.push(d.toString())));
+    const raw = (method: string, key: string, version: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          host: "127.0.0.1", port: s.port, path: "/stream", method,
+          headers: {
+            connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": key, "sec-websocket-version": version,
+            "x-internal-key": KEY, "x-relay-node": NODE, "x-relay-dep": "dep-1", "x-relay-port": "ssh", "x-relay-mode": "raw",
+          },
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("upgrade", (_res, sock) => {
+          sock.destroy();
+          resolve(101);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    const good = randomBytes(16).toString("base64");
+    expect(await raw("GET", "not-a-key", "13")).toBe(400);
+    expect(await raw("GET", good, "8")).toBe(400);
+    expect(await raw("POST", good, "13")).toBe(400);
+    await sleep(50);
+    expect(frames.filter((f) => f.includes('"open"'))).toEqual([]);
   });
 });

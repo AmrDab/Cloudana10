@@ -66,7 +66,10 @@ gets from Cloudflare:
 | a 101 `Response` | the http `upgrade` event runs `handle()`; when it opens a relay stream, the visitor's socket is spliced to the relay's (the WebSocket handshake is end to end, visitor ↔ relay) |
 
 Bodies are passed on as sent: the Node server uses a `node:http` client, not the built-in `fetch`, which would decompress
-an app's gzip body but keep its `Content-Encoding`.
+an app's gzip body but keep its `Content-Encoding`. Legacy direct origins (a host a node reported) are fetched only when
+the name is not single-label and every address it resolves to is public (no loopback, private, link-local, CGNAT or
+unspecified address); the API and the relay are not restricted. Upgrade requests that are not spliced to the relay get
+an ordinary streamed response; malformed WebSocket handshakes get 400 before the API is asked.
 
 ```bash
 npm ci

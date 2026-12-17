@@ -34,6 +34,11 @@ let tickets = 0;
 let lastHeaders: http.IncomingHttpHeaders = {};
 let sseAborted = false;
 let wsAppHost = "";
+let flood: WebSocketServer;
+let floodPort = 0;
+let floodSent = 0;
+let floodClosed = false;
+const FLOOD_CAP = 64 * 1024 * 1024;
 
 beforeAll(async () => {
   app = http.createServer((req, res) => {
@@ -82,6 +87,21 @@ beforeAll(async () => {
     ws.on("message", (d, bin) => ws.send(d, { binary: bin }));
   });
 
+  // A WebSocket app that sends as fast as its socket takes it, until closed (or FLOOD_CAP).
+  flood = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((r) => flood.once("listening", () => r()));
+  floodPort = (flood.address() as AddressInfo).port;
+  flood.on("connection", (ws) => {
+    const chunk = Buffer.alloc(256 * 1024, 1);
+    const pump = () => {
+      if (ws.readyState !== ws.OPEN || floodSent >= FLOOD_CAP) return;
+      floodSent += chunk.length;
+      ws.send(chunk, (err) => (err ? undefined : setImmediate(pump)));
+    };
+    ws.on("close", () => (floodClosed = true));
+    pump();
+  });
+
   relay = await startRelayServer({ ticketSecret: SECRET, internalKey: KEY, dbPath: ":memory:", port: 0, host: "127.0.0.1", log: () => {} });
   client = new RelayClient({
     request: async () => {
@@ -91,7 +111,7 @@ beforeAll(async () => {
     },
     announce: async () => {},
     target: (dep: string) => (dep === "dep-1" ? { port: appPort, kind: "container" } : null),
-    streamTarget: (dep: string, port: string) => (dep === "dep-1" ? (port === "ssh" ? echoPort : wsAppPort) : dep === "dep-2" ? "refused" : null),
+    streamTarget: (dep: string, port: string) => (dep === "dep-1" ? (port === "ssh" ? echoPort : wsAppPort) : dep === "dep-flood" && port === "web" ? floodPort : dep === "dep-2" ? "refused" : null),
     log: () => {},
   });
   await client.start();
@@ -104,6 +124,7 @@ afterAll(async () => {
   app?.close();
   echo?.close();
   wsApp?.close();
+  flood?.close();
 });
 
 const proxy = (path: string, init: { method?: string; body?: Uint8Array; headers?: Record<string, string>; dep?: string; signal?: AbortSignal } = {}) =>
@@ -226,6 +247,25 @@ describe("real agent ↔ Node relay", () => {
     expect(got).toEqual(["welcome", "hi there"]);
     expect(wsAppHost).toBe("abc.cloudana.run");
     ws.close();
+  });
+
+  it("a visitor that stops reading is cut off (1013) instead of growing the relay's memory", async () => {
+    // Raw TCP: do the handshake, then never read again.
+    const sock = net.connect(relay.port, "127.0.0.1");
+    await new Promise<void>((r) => sock.once("connect", () => r()));
+    sock.write(
+      [
+        "GET /stream HTTP/1.1", `Host: 127.0.0.1:${relay.port}`, "Connection: Upgrade", "Upgrade: websocket",
+        `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`, "Sec-WebSocket-Version: 13", `x-internal-key: ${KEY}`,
+        `x-relay-node: ${NODE}`, "x-relay-dep: dep-flood", "x-relay-port: web", "x-relay-mode: ws", "x-relay-path: /", "", "",
+      ].join("\r\n"),
+    );
+    await new Promise<void>((r) => sock.once("data", () => r()));
+    sock.pause();
+    for (let i = 0; i < 600 && !floodClosed; i++) await sleep(25);
+    expect(floodClosed).toBe(true);
+    expect(floodSent).toBeLessThan(FLOOD_CAP);
+    sock.destroy();
   });
 
   it("kick drops the socket; the agent comes back with a fresh ticket", async () => {

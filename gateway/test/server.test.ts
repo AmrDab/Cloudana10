@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
+import { isPrivateAddress, publicOnlyLookup, rawFetch } from "../../shared/node-http.js";
 import { startGateway, MemoryCache, MemoryRateLimiter, KEY_LIMIT, type Gateway, type GatewayOptions } from "../src/server.js";
 
 const DOMAIN = "cloudana.run";
@@ -17,6 +18,7 @@ const CT = "22222222-2222-4222-8222-222222222222";
 const EP = "33333333-3333-4333-8333-333333333333";
 const WS_ID = "44444444-4444-4444-8444-444444444444";
 const OFF = "55555555-5555-4555-8555-555555555555";
+const LEG = "77777777-7777-4777-8777-777777777777";
 const TOKEN = "cld_sk_" + randomBytes(24).toString("hex");
 const EP_KEY = "cld_ek_" + randomBytes(24).toString("hex");
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -25,6 +27,7 @@ const routes: Record<string, unknown> = {
   [SITE]: { state: "running", kind: "static", relayed: true, targets: [{ node: NODE, dep: SITE }], endpoint: null },
   [CT]: { state: "running", kind: "container", relayed: true, streams: true, targets: [{ node: NODE, dep: CT }], endpoint: null },
   [OFF]: { state: "running", kind: "container", relayed: true, streams: true, targets: [{ node: NODE, dep: "offline" }], endpoint: null },
+  [LEG]: { state: "running", kind: "static", relayed: false, endpoint: "http://intranet:8080/" },
   [EP]: { state: "running", kind: "endpoint", relayed: true, auth: "key", keys: [sha(EP_KEY)], targets: [{ node: NODE, dep: EP }], endpoint: null },
 };
 
@@ -45,11 +48,19 @@ const api = http.createServer((req, res) => {
 
 // ── Fake relay (internal surface) ───────────────────────────────────────────────────────────────────────────
 const relayCalls: { path: string; headers: http.IncomingHttpHeaders }[] = [];
+const held: (() => void)[] = [];
 const GZ = gzipSync(Buffer.from("compressed by the app ".repeat(50)));
 const relay = http.createServer((req, res) => {
   relayCalls.push({ path: req.url ?? "", headers: req.headers });
   if (req.headers["x-internal-key"] !== KEY) return void res.writeHead(401).end();
   const path = String(req.headers["x-relay-path"]);
+  if (path === "/hold") {
+    // First bytes now, the rest only once the test releases it: a buffering gateway would send nothing until then.
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.write("first;");
+    held.push(() => res.end("last"));
+    return;
+  }
   if (path === "/gz") return void res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip", "content-length": String(GZ.length) }).end(GZ);
   const body = `relayed ${req.method} ${path}`;
   res.writeHead(200, { "content-type": "text/plain", "content-length": String(Buffer.byteLength(body)), "set-cookie": "a=1; Domain=cloudana.run" }).end(body);
@@ -283,5 +294,95 @@ describe("endpoint key rate limit", () => {
     expect((await visit(g, EP, "/v1/x", auth)).status).toBe(200);
     expect((await visit(g, EP, "/v1/x", auth)).status).toBe(429);
     expect((await visit(g, EP, "/v1/x")).status).toBe(401);
+  });
+});
+
+describe("review fixes", () => {
+  it("an Upgrade the gateway does not splice is answered as a streamed response, not buffered whole", async () => {
+    const g = await start();
+    const got = await new Promise<{ status: number; first: string; all: Promise<string> }>((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port: g.port, path: "/hold", headers: { host: `${CT}.${DOMAIN}`, connection: "Upgrade", upgrade: "h2c" } });
+      req.on("response", (res) => {
+        let all = "";
+        const done = new Promise<string>((r) => res.on("end", () => r(all)));
+        res.once("data", (c: Buffer) => {
+          all += c.toString();
+          res.on("data", (d: Buffer) => (all += d.toString()));
+          resolve({ status: res.statusCode ?? 0, first: c.toString(), all: done });
+        });
+      });
+      req.on("upgrade", () => reject(new Error("unexpected 101")));
+      req.on("error", reject);
+      req.end();
+    });
+    expect(got.status).toBe(200);
+    expect(got.first).toContain("first;"); // arrived while the relay still holds the rest
+    for (const release of held.splice(0)) release();
+    expect(await got.all).toBe("first;last");
+  });
+
+  it("a WebSocket upgrade with a bad key or version is 400 before the API or the relay is asked", async () => {
+    const g = await start();
+    const send = (key: string, version: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          host: "127.0.0.1", port: g.port, path: "/_cld/ssh",
+          headers: { host: `${WS_ID}.${DOMAIN}`, connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": key, "sec-websocket-version": version, authorization: `Bearer ${TOKEN}` },
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("upgrade", (_r, sock) => {
+          sock.destroy();
+          resolve(101);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    expect(await send("short", "13")).toBe(400);
+    expect(await send(randomBytes(16).toString("base64"), "12")).toBe(400);
+    expect(apiCalls).toHaveLength(0);
+    expect(relayCalls).toHaveLength(0);
+  });
+
+  it("isPrivateAddress: loopback, private, link-local, CGNAT, unspecified and mapped forms are refused", () => {
+    for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "100.127.255.255", "0.0.0.0", "224.0.0.1", "::", "::1", "fc00::1", "fd12::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "[::1]"]) {
+      expect(isPrivateAddress(ip), ip).toBe(true);
+    }
+    for (const ip of ["93.184.216.34", "172.32.0.1", "100.128.0.1", "8.8.8.8", "2606:4700::1111"]) expect(isPrivateAddress(ip), ip).toBe(false);
+  });
+
+  it("publicOnlyLookup refuses a name that resolves to any non-public address", async () => {
+    const resolveWith = (addrs: string[]) =>
+      new Promise<unknown>((ok) =>
+        publicOnlyLookup((_h, _o, cb) => cb(null, addrs.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }))))("x.example", {}, (err: unknown, address?: unknown) => ok(err ?? address)),
+      );
+    expect(await resolveWith(["93.184.216.34"])).toBe("93.184.216.34");
+    expect(String(await resolveWith(["127.0.0.1"]))).toContain("public");
+    expect(String(await resolveWith(["93.184.216.34", "10.0.0.1"]))).toContain("public");
+  });
+
+  it("rawFetch publicOnly never connects to loopback, mapped loopback or single-label hosts", async () => {
+    let hits = 0;
+    const local = http.createServer((_q, r) => {
+      hits++;
+      r.end("x");
+    });
+    await new Promise<void>((r) => local.listen(0, "127.0.0.1", r));
+    const port = (local.address() as AddressInfo).port;
+    for (const url of [`http://127.0.0.1:${port}/`, `http://[::ffff:127.0.0.1]:${port}/`, `http://intranet:${port}/`, `http://localhost.:${port}/`]) {
+      await expect(rawFetch(url, { publicOnly: true }), url).rejects.toThrow();
+    }
+    expect((await rawFetch(`http://127.0.0.1:${port}/`)).status).toBe(200); // internal calls are not guarded
+    expect(hits).toBe(1);
+    local.close();
+  });
+
+  it("a legacy route naming an internal host is refused (503 page), never fetched", async () => {
+    const g = await start();
+    const res = await visit(g, LEG, "/");
+    expect(res.status).toBe(503);
+    expect(res.body.toString()).toContain("did not answer");
   });
 });

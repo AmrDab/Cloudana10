@@ -39,6 +39,12 @@ const ADDRESS = /^0x[0-9a-f]{40}$/;
 const DEP = /^[A-Za-z0-9_-]{1,64}$/;
 /** Never passed on to a node or an app. */
 const INTERNAL_KEY_HEADER = "x-internal-key";
+/**
+ * Bytes queued toward one visitor socket before it counts as not reading: past this the stream is closed (1013).
+ * WebSocket passthrough acks app bytes once handed to the socket (bridge.ts), so the socket's own buffer is the bound.
+ */
+export const VISITOR_BUFFER_MAX = 4 * 1024 * 1024;
+const WS_KEY = /^[+/0-9A-Za-z]{22}==$/;
 
 // ── Single-use ticket nonces ────────────────────────────────────────────────────────────────────────────────
 
@@ -129,8 +135,19 @@ const header = (req: http.IncomingMessage, name: string): string | null => {
 const isWsUpgrade = (req: http.IncomingMessage) => header(req, "upgrade")?.toLowerCase() === "websocket";
 const text = (status: number, body: string) => new Response(body, { status, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
 
-function peerOf(ws: WebSocket): Peer {
-  return { send: (d) => ws.send(d), close: (code, reason) => ws.close(code, reason) };
+/** A visitor socket as the bridges use it; a visitor that stops reading gets 1013 and its stream is closed. */
+function peerOf(ws: WebSocket, st: { close(): void }): Peer {
+  return {
+    send: (d) => {
+      if (ws.bufferedAmount > VISITOR_BUFFER_MAX) {
+        st.close();
+        ws.close(1013, "client not reading");
+        throw new Error("visitor buffer full");
+      }
+      ws.send(d);
+    },
+    close: (code, reason) => ws.close(code, reason),
+  };
 }
 
 export async function startRelayServer(opts: RelayServerOptions): Promise<RelayServer> {
@@ -174,14 +191,16 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
     log("info", "node connected", { node, replaced: !!old, nodes: conns.size });
     ws.on("message", (data, isBinary) => {
       conn.lastSeen = Date.now();
-      if (!isBinary) {
-        const t = data.toString();
-        if (t === PING) return void ws.send(PONG);
-        if (conns.get(node) === conn) conn.hub.onMessage(t);
-        return;
-      }
+      if (!isBinary && data.toString() === PING) return void ws.send(PONG);
       // Only the newest socket speaks for the node; a replaced one's late frames are dropped.
-      if (conns.get(node) === conn) conn.hub.onMessage(toBytes(data));
+      if (conns.get(node) !== conn) return;
+      try {
+        conn.hub.onMessage(isBinary ? toBytes(data) : data.toString());
+      } catch (err) {
+        // A frame the hub cannot take is a protocol violation: never let it reach the process, drop this node only.
+        log("warn", "node protocol error, dropping", { node, error: (err as Error).message });
+        drop(node, conn, 1002, "protocol error");
+      }
     });
     ws.on("close", (code) => {
       if (conns.get(node) !== conn) return;
@@ -266,6 +285,10 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
     if (!DEP.test(dep) || !port || !PORT_CLASSES.includes(port) || (mode !== "raw" && mode !== "ws")) {
       return writeRawResponse(socket, relayError("bad_request"));
     }
+    // A handshake ws would refuse must be refused before a stream exists on the node.
+    if (req.method !== "GET" || !WS_KEY.test(header(req, "sec-websocket-key") ?? "") || header(req, "sec-websocket-version") !== "13") {
+      return writeRawResponse(socket, relayError("bad_request"));
+    }
     const st = conn.hub.openStream(dep, port);
     // The gateway went away while the node was connecting: drop the stream.
     const early = () => st.close();
@@ -277,9 +300,11 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
     if (mode === "raw") {
       const offered = (header(req, "sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
       chosen.set(req, offered.includes(TCP_SUBPROTOCOL) ? TCP_SUBPROTOCOL : null);
-      socket.off("close", early);
+      // `early` stays until the callback: if ws refuses the handshake it never calls back, and the socket's close
+      // must still free the stream.
       clientWss.handleUpgrade(req, socket, head, (ws) => {
-        const bridge = new RawBridge(st, peerOf(ws));
+        socket.off("close", early);
+        const bridge = new RawBridge(st, peerOf(ws, st));
         ws.on("message", (d, isBinary) => bridge.message(isBinary ? toBytes(d) : d.toString()));
         ws.on("close", () => bridge.closed());
         ws.on("error", () => bridge.closed());
@@ -294,10 +319,10 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
       return writeRawResponse(socket, new Response(null, { status, headers: { "x-relay-app-status": String(hs.status) } }));
     }
     if (socket.destroyed) return st.close();
-    socket.off("close", early);
     chosen.set(req, "protocol" in hs ? hs.protocol : null);
     clientWss.handleUpgrade(req, socket, head, (ws) => {
-      bridge.attach(peerOf(ws));
+      socket.off("close", early);
+      bridge.attach(peerOf(ws, st));
       ws.on("message", (d, isBinary) => bridge.message(isBinary ? toBytes(d) : d.toString()));
       ws.on("close", (code, reason) => bridge.closed(code, reason.toString()));
       ws.on("error", () => bridge.closed(1011, "error"));
@@ -432,6 +457,9 @@ async function main() {
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+  // Logged, not fatal: exiting would drop every node's socket for one bad event.
+  process.on("uncaughtException", (err) => defaultLog("error", "uncaught exception", { error: err.message, stack: err.stack }));
+  process.on("unhandledRejection", (reason) => defaultLog("error", "unhandled rejection", { error: String((reason as Error)?.message ?? reason) }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -11,11 +11,12 @@
 // else they are dropped and the scheme is the socket's (http). Run: `npm run start:node` (tsx).
 import http from "node:http";
 import https from "node:https";
+import type net from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Readable, type Duplex } from "node:stream";
 import { handle, deploymentIdFromHost, type Deps, type Env, type RateLimiter, type RelayStub } from "./index.js";
-import { log as defaultLog, rawFetch, toWebRequest, writeRawResponse, writeResponse } from "../../shared/node-http.js";
+import { log as defaultLog, rawFetch, toWebRequest, writeRawResponse, writeResponse, type RawFetchInit } from "../../shared/node-http.js";
 
 // ── Cache (caches.default stand-in) ─────────────────────────────────────────────────────────────────────────
 
@@ -144,6 +145,22 @@ const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host
 const relayOffline = () => new Response(JSON.stringify({ error: "offline" }), { status: 503, headers: { "content-type": "application/json", "x-relay-error": "offline" } });
 
 const normalizeAddress = (a: string | undefined) => (a ?? "").replace(/^::ffff:/, "");
+const WS_KEY = /^[+/0-9A-Za-z]{22}==$/;
+
+/**
+ * Answer an upgrade request that is not spliced (an error page, or an ordinary response to an `Upgrade:` the gateway
+ * does not take) as a normal streamed HTTP response on its socket, then close it: never buffered whole.
+ */
+function respondOnSocket(req: http.IncomingMessage, socket: Duplex, response: Response): Promise<void> {
+  const res = new http.ServerResponse(req);
+  res.shouldKeepAlive = false;
+  res.assignSocket(socket as net.Socket);
+  res.once("finish", () => {
+    res.detachSocket(socket as net.Socket);
+    socket.end();
+  });
+  return writeResponse(res, response, req.method);
+}
 
 interface Pending {
   res: http.IncomingMessage;
@@ -159,6 +176,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   const trusted = new Set((opts.trustedProxies ?? ["127.0.0.1", "::1"]).map(normalizeAddress));
   const relayBase = opts.relayInternalUrl?.replace(/\/$/, "") ?? null;
   const internalKey = env.INTERNAL_API_KEY ?? "";
+  const apiBase = (env.API_URL ?? "https://api.cloudana.io").replace(/\/$/, "");
   /** Responses that stand for "the relay accepted the upgrade" (handle() passes them through untouched). */
   const upgraded = new WeakSet<Response>();
 
@@ -192,7 +210,12 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         },
       };
     };
-    return { fetch: rawFetch as unknown as typeof fetch, cache: cache as unknown as Deps["cache"], waitUntil, relay };
+    // The API is ours; anything else handle() fetches is a legacy node origin a tenant reported, so it must be public.
+    const fetchFor = (input: string | URL | Request, init: RawFetchInit = {}) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return rawFetch(input, url.startsWith(`${apiBase}/`) ? init : { ...init, publicOnly: true });
+    };
+    return { fetch: fetchFor as unknown as typeof fetch, cache: cache as unknown as Deps["cache"], waitUntil, relay };
   }
 
   /** The relay's /stream upgrade with the visitor's handshake fields; a 101 is held until handle() returns. */
@@ -248,6 +271,10 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     socket.on("error", () => {});
     const abort = new AbortController();
     socket.once("close", () => abort.abort());
+    // A WebSocket handshake the relay would refuse is refused here, before the API is asked or a stream exists.
+    if (req.headers.upgrade?.toLowerCase() === "websocket" && (req.method !== "GET" || !WS_KEY.test(String(req.headers["sec-websocket-key"] ?? "")) || req.headers["sec-websocket-version"] !== "13")) {
+      return writeRawResponse(socket, new Response("bad websocket handshake", { status: 400 }));
+    }
     const o = origin(req);
     const ctx = { req, pending: null as Pending | null };
     let request: Request;
@@ -266,7 +293,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     const p = ctx.pending as Pending | null;
     if (!p || !upgraded.has(response)) {
       p?.socket.destroy();
-      return writeRawResponse(socket, response);
+      return respondOnSocket(req, socket, response);
     }
     if (socket.destroyed) return void p.socket.destroy();
     // The relay's 101 (Sec-WebSocket-Accept for the visitor's key, the chosen subprotocol) goes to the visitor as is.
@@ -346,6 +373,9 @@ async function main() {
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+  // Logged, not fatal: one bad event must not drop every visitor's connection.
+  process.on("uncaughtException", (err) => defaultLog("error", "uncaught exception", { error: err.message, stack: err.stack }));
+  process.on("unhandledRejection", (reason) => defaultLog("error", "unhandled rejection", { error: String((reason as Error)?.message ?? reason) }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

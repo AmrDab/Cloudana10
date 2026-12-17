@@ -49,6 +49,9 @@ nonces), reusing `hub.ts`, `stream.ts` and `bridge.ts` unchanged:
   as the Durable Object (`x-relay-node` names the node), plus `x-internal-key: <INTERNAL_API_KEY>`, compared in
   constant time; 401 without it. The key header is stripped before anything reaches a node or an app. On
   `RELAY_INTERNAL_PORT` when set (then 404 on the public port), else on the public port.
+- A node frame the hub cannot take closes that node's socket (1002); the process never crashes on it. A visitor
+  socket that stops reading is closed with 1013 once 4 MiB are queued for it, and its stream with it. A `/stream`
+  handshake that is not a valid WebSocket one (GET, `Sec-WebSocket-Key`, version 13) is refused before any stream opens.
 - Logs are JSON lines on stdout/stderr (node addresses, never tickets or keys). SIGTERM/SIGINT close every node socket
   with 1001 (agents reconnect with backoff) and the servers, then exit.
 
