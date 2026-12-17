@@ -26,10 +26,10 @@ function throws(fn: () => unknown, re: RegExp, msg: string) {
   check(false, `${msg} (did not throw)`);
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until(cond: () => boolean, what: string, ms = 8000) {
+async function until(cond: () => boolean, what: () => string, ms = 8000) {
   const end = Date.now() + ms;
   while (!cond()) {
-    if (Date.now() > end) check(false, `timed out waiting for ${what}`);
+    if (Date.now() > end) check(false, `timed out waiting for ${what()}`);
     await sleep(5);
   }
 }
@@ -173,7 +173,8 @@ async function main() {
   });
   try {
     await client.start();
-    await until(() => tickets.length === 1 && client.connected(), "relay fallback to the second URL");
+    // A refused connect ends in `close` on current Node; where only `error` fires it is the 15 s connect timeout.
+    await until(() => tickets.length === 1 && client.connected(), () => `relay fallback to the second URL (log: ${JSON.stringify(relayLogs)})`, 25_000);
     check(n === 2 && tickets[0] === "t2", "the second URL was opened with a fresh ticket");
     check(relayLogs.some((l) => l.includes(`connected to ${good}`)), "connected to the second URL");
   } finally {
