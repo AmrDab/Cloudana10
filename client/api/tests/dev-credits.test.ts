@@ -16,7 +16,8 @@ const walletN = (n: number) => `0x${n.toString(16).padStart(40, "0")}`;
 const credit = (jwt: string, ip = "203.0.113.70", asn?: number) => {
   const req = new Request("http://localhost/v1/dev/credits", {
     method: "POST",
-    headers: { Authorization: `Bearer ${jwt}`, "cf-connecting-ip": ip },
+    // Behind our proxy (TRUST_PROXY) the client IP is the X-Forwarded-For entry the proxy adds.
+    headers: { Authorization: `Bearer ${jwt}`, "x-forwarded-for": ip },
   });
   if (asn !== undefined) Object.defineProperty(req, "cf", { value: { asn } });
   return app.request(req);

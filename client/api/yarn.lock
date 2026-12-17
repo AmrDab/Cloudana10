@@ -269,6 +269,11 @@ magic-string@^1.4.5:
   dependencies:
     "@jridgewell/sourcemap-codec" "^1.6.0"
 
+mmdb-lib@^3.0.5:
+  version "3.0.5"
+  resolved "https://registry.npmjs.org/mmdb-lib/-/mmdb-lib-3.0.5.tgz"
+  integrity sha512-fBhq5SQHKXwL4dPwF4/Xesw6Ai5nsPlft7RWQwBOm5fhfrQs0r1dR7FbLCaaKH9pkub2s4BKrHAeZUjq+KrX7g==
+
 nanoid@^3.3.18:
   version "3.3.19"
   resolved "https://registry.npmjs.org/nanoid/-/nanoid-3.3.19.tgz"

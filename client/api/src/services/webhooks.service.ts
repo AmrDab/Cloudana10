@@ -17,7 +17,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { getD1 } from "../lib/storage.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
-import { masterKey } from "./storage.service.js";
+import { masterKey, oldMasterKey } from "./storage.service.js";
 
 export type WebhookEventType = "spend_cap.80" | "spend_cap.100" | "key_cap.80" | "key_cap.100" | "deployment.stopped" | "webhook.test";
 
@@ -40,8 +40,7 @@ const PRIVATE_SUFFIXES = ["localhost", "localdomain", "local", "internal", "intr
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64url");
 
-async function sealingKey(): Promise<CryptoKey | null> {
-  const master = await masterKey();
+async function sealingKey(master: Uint8Array | null): Promise<CryptoKey | null> {
   if (!master) return null;
   const ikm = await crypto.subtle.importKey("raw", master, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
@@ -55,17 +54,17 @@ async function sealingKey(): Promise<CryptoKey | null> {
 
 /** "v1.<iv>.<ciphertext>" (base64url), bound to the owner; null without a key-encryption key. */
 async function sealSecret(owner: string, secret: string): Promise<string | null> {
-  const key = await sealingKey();
+  const key = await sealingKey(await masterKey());
   if (!key) return null;
   const iv = randomBytes(12);
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8(owner) }, key, utf8(secret)));
   return `v1.${b64(iv)}.${b64(ct)}`;
 }
 
-/** The secret sealSecret sealed, or null when it cannot be opened (no key, another key, another owner). */
-async function openSecret(owner: string, sealed: string): Promise<string | null> {
+/** Opens `sealed` under one key-encryption key; null when that key does not open it. */
+async function openWith(master: Uint8Array | null, owner: string, sealed: string): Promise<string | null> {
   const [v, iv, ct] = sealed.split(".");
-  const key = v === "v1" && iv && ct ? await sealingKey() : null;
+  const key = v === "v1" && iv && ct ? await sealingKey(master) : null;
   if (!key) return null;
   try {
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: Buffer.from(iv, "base64url"), additionalData: utf8(owner) }, key, Buffer.from(ct, "base64url"));
@@ -76,9 +75,59 @@ async function openSecret(owner: string, sealed: string): Promise<string | null>
 }
 
 /**
+ * The secret sealSecret sealed, or null when it cannot be opened (no key, another key, another owner). Tries STORAGE_KEK,
+ * then STORAGE_KEK_OLD during a rotation.
+ */
+async function openSecret(owner: string, sealed: string): Promise<string | null> {
+  return (await openWith(await masterKey(), owner, sealed)) ?? (await openWith(oldMasterKey(), owner, sealed));
+}
+
+export interface SecretRekeyCounts {
+  /** Already sealed under STORAGE_KEK. */
+  current: number;
+  /** Opened with STORAGE_KEK_OLD and sealed again under STORAGE_KEK. */
+  rekeyed: number;
+  /** Opened by neither key: the owner must register the webhook again. */
+  unopenable: number;
+}
+
+/** KEK rotation: every webhook secret not sealed under STORAGE_KEK is opened with STORAGE_KEK_OLD and sealed again. Idempotent. */
+export async function rekeyWebhookSecrets(batch = 100): Promise<SecretRekeyCounts> {
+  const counts: SecretRekeyCounts = { current: 0, rekeyed: 0, unopenable: 0 };
+  const master = await masterKey();
+  if (!master) return counts;
+  const old = oldMasterKey();
+  const db = getD1();
+  let after = "";
+  for (;;) {
+    const rows =
+      (await db.prepare("SELECT owner, secret FROM account_webhooks WHERE owner > ? ORDER BY owner LIMIT ?").bind(after, batch).all<{ owner: string; secret: string }>())
+        .results ?? [];
+    if (rows.length === 0) break;
+    after = rows[rows.length - 1].owner;
+    for (const r of rows) {
+      if ((await openWith(master, r.owner, r.secret)) !== null) {
+        counts.current++;
+        continue;
+      }
+      const secret = await openWith(old, r.owner, r.secret);
+      const sealed = secret === null ? null : await sealSecret(r.owner, secret);
+      if (sealed === null) {
+        counts.unopenable++;
+        continue;
+      }
+      // Guarded on the value read, so a webhook replaced meanwhile keeps its new secret.
+      const res = await db.prepare("UPDATE account_webhooks SET secret = ? WHERE owner = ? AND secret = ?").bind(sealed, r.owner, r.secret).run();
+      if ((res.meta?.changes ?? 0) > 0) counts.rekeyed++;
+    }
+  }
+  return counts;
+}
+
+/**
  * Null when `raw` may be a webhook URL; otherwise why not. The name is not resolved here, so a public name whose DNS
- * points at a private address is not caught: the Worker's fetch cannot reach private networks, and the Node runtime
- * (the only one that could) is for local development only.
+ * points at a private address is not caught: the Worker's fetch cannot reach private networks. The Node runtime's can, so
+ * a self-hosted API must not be able to reach private services it should not call (docs/SPEND_CAPS.md "Webhooks").
  */
 export function webhookUrlProblem(raw: string): string | null {
   if (raw.length > WEBHOOK_URL_MAX) return `url: at most ${WEBHOOK_URL_MAX} characters`;

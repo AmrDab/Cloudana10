@@ -37,12 +37,14 @@ import { nodesStorageRouter } from "./routes/v1/nodes-storage.js";
 import { adminTemplatesRouter } from "./routes/v1/admin-templates.js";
 import { adminNodesRouter } from "./routes/v1/admin-nodes.js";
 import { adminTrustRouter } from "./routes/v1/admin-trust.js";
+import { adminOpsRouter } from "./routes/v1/admin-ops.js";
 import { egressLogRouter } from "./routes/v1/egress-log.js";
 import { oauthRouter } from "./routes/v1/oauth.js";
 import { mountOAuth } from "./routes/oauth.js";
 import { schemaGate } from "./lib/schema.js";
 import { fail } from "./lib/http.js";
 import { mcpHandler } from "./mcp/server.js";
+import { maintenanceGate, maintenanceOn } from "./lib/maintenance.js";
 
 export const API_VERSION = "1.1.0";
 
@@ -101,6 +103,8 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   };
   app.use("/v1/*", schema);
   app.use("/oauth/*", schema);
+  // Read-only switch for a cutover (lib/maintenance.ts): writes get 503 maintenance while it is on.
+  app.use("*", maintenanceGate);
 
   app.openAPIRegistry.registerComponent("securitySchemes", "BearerAuth", {
     type: "http",
@@ -122,6 +126,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
         runtime: opts.runtime,
         timestamp: new Date().toISOString(),
         services,
+        maintenance: await maintenanceOn(),
       },
       degraded ? 503 : 200,
     );
@@ -169,6 +174,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
   app.route("/v1", adminTemplatesRouter);
   app.route("/v1", adminNodesRouter);
   app.route("/v1", adminTrustRouter);
+  app.route("/v1", adminOpsRouter);
   app.route("/v1", egressLogRouter);
   app.route("/v1", oauthRouter);
 

@@ -86,6 +86,11 @@ async function scheduled(_event: ScheduledController, env: Bindings, ctx: Execut
     console.error(`[cron] skipped: this Worker's database ${gate === "mismatch" ? "belongs to another network (CHAIN_ID vs schema_meta.chain_id)" : "is not verified yet (mainnet)"}`);
     return;
   }
+  // Maintenance mode (lib/maintenance.ts): every job below writes, so none runs while the database is frozen.
+  if (await (await import("./lib/maintenance.js")).maintenanceOn({ fresh: true })) {
+    console.warn("[cron] skipped: maintenance mode");
+    return;
+  }
   setRelay(env.RELAY ? relayFromBinding(env.RELAY) : null);
   setArtifactStore(env.ARTIFACTS ? r2Artifacts(env.ARTIFACTS) : null);
   const [{ runDutiesCron }, { runPriceControllerCron }, { runDepositWatcherCron }, { moveJobArtifacts, sweepChallenges }, { runStorageCron }, { deliverWebhooks }] = await Promise.all([

@@ -66,7 +66,10 @@ An owner can register one https URL that hears about spend.
 All four need the wallet session; no API key reaches them, whatever its scopes. The URL must be https on the default
 port (443), at most 2048 characters, with a public host name: no IP address, no `localhost`, `.local`, `.internal`
 or similar names, no user name or password. The name is not resolved, so DNS that points at a private address is not
-caught; the Worker cannot reach private networks, and the Node runtime is for local development only.
+caught; the Worker cannot reach private networks. The Node runtime (local development and self-hosted servers,
+`client/api/README.md` "Run without Cloudflare") can: a self-hosted API must run where its outbound traffic cannot reach
+private services (its own relay, databases, cloud metadata), e.g. a container network whose egress firewall drops
+private ranges, until delivery checks the resolved address itself.
 
 **Events.**
 

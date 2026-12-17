@@ -73,7 +73,35 @@ export function setRateLimiters(env: Record<string, unknown>): void {
 
 const memory = new Map<string, { count: number; resetAt: number }>();
 
+const onWorker = (c: Context) => (c.req.raw as Request & { cf?: unknown }).cf !== undefined;
+
+/** The TCP peer on the Node runtime (@hono/node-server's c.env.incoming), else null. */
+function socketIp(c: Context): string | null {
+  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
+  return socket?.replace(/^::ffff:/, "") || null;
+}
+
+/**
+ * Node behind our proxy (TRUST_PROXY): the last X-Forwarded-For entry, the one the proxy added for the peer it saw
+ * (Caddy's reverse_proxy sets it; entries before it are whatever the client sent). CF-Connecting-IP is client-sent here
+ * (there is no Cloudflare edge) and never read. No header (a call from inside the network) → the socket.
+ */
+function proxiedIp(c: Context): string | null {
+  const last = c.req.header("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean).pop();
+  return last?.replace(/^::ffff:/, "") || socketIp(c);
+}
+
+/** TRUST_PROXY; false when the configuration cannot be read (the request log must still name the caller). */
+function trustProxy(): boolean {
+  try {
+    return getEnv().TRUST_PROXY;
+  } catch {
+    return false;
+  }
+}
+
 export function clientIp(c: Context): string {
+  if (!onWorker(c) && trustProxy()) return proxiedIp(c) ?? "unknown";
   return (
     c.req.header("cf-connecting-ip") ??
     c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
@@ -83,14 +111,12 @@ export function clientIp(c: Context): string {
 
 /**
  * Client IP for checks that must not be spoofable (credit caps, a node's announced host). On the Worker every
- * request carries `request.cf`, and Cloudflare sets CF-Connecting-IP itself. On Node the headers are trusted only
- * with TRUST_PROXY (a proxy in front strips client-supplied copies); otherwise the socket address, else "unknown".
+ * request carries `request.cf`, and Cloudflare sets CF-Connecting-IP itself. On Node the proxy's X-Forwarded-For entry
+ * is trusted only with TRUST_PROXY (proxiedIp); otherwise the socket address, else "unknown".
  */
 export function trustedClientIp(c: Context): string {
-  const onWorker = (c.req.raw as Request & { cf?: unknown }).cf !== undefined;
-  if (onWorker || getEnv().TRUST_PROXY) return clientIp(c);
-  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
-  return socket?.replace(/^::ffff:/, "") || "unknown";
+  if (onWorker(c) || getEnv().TRUST_PROXY) return clientIp(c);
+  return socketIp(c) ?? "unknown";
 }
 
 function bumpMemory(key: string, ttl: number): number {

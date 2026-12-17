@@ -270,7 +270,7 @@ describe("placement gating", () => {
       resetEnv();
       const fromIp = async (n: PrivateKeyAccount, host: string, ip: string) => {
         const req = await signedRequest(n, "/v1/nodes/announce", announceBody(n, ["matmul", "hosting"], { publicHost: host }));
-        return app.request("/v1/nodes/announce", { ...req, headers: { ...req.headers, "cf-connecting-ip": ip } });
+        return app.request("/v1/nodes/announce", { ...req, headers: { ...req.headers, "x-forwarded-for": ip } });
       };
       const e = privateKeyToAccount(generatePrivateKey());
       expect((await fromIp(e, "203.0.113.77", "203.0.113.77")).status).toBe(200);

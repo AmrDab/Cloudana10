@@ -10,6 +10,7 @@
  * Global duties (dead-node requeue, preemption, matmul assignment) run from the cron, not here.
  */
 import { createRoute, z } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { ok, fail } from "../../lib/http.js";
 import { requireNode, type NodeVariables } from "../../middleware/node-auth.js";
 import { rateLimit, trustedClientIp, verifiedNodeKey } from "../../middleware/rate-limit.js";
@@ -26,7 +27,7 @@ import { AUTO_UPDATE_CAPABILITY, agentUpdateFor, agentVersionAllowed, instructio
 import { STORAGE_CAPABILITY, recordNodeNetwork, storageCapable, storageInstructions } from "../../services/storage.service.js";
 import { EGRESS_CAPABILITY, egressInstructions } from "../../services/egress-log.service.js";
 import { EgressQueryOpSchema } from "./egress-log.js";
-import { requestRegion } from "../../services/regions.js";
+import { requestAsn, requestRegion } from "../../services/regions.js";
 import { getEnv, isMainnet, MAINNET_HEARTBEAT_SECONDS } from "../../config/env.js";
 import { issueTicket } from "../../../../../shared/relay-ticket.js";
 import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
@@ -50,8 +51,8 @@ const NODE_SIGNED =
   "X-Node-Signature = personal_sign(\"<METHOD> <path> <timestamp> <sha256(body) hex> <nonce>\").";
 const HOST = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*)$/;
 const SEMVER = /^\d+\.\d+\.\d+$/;
-/** Cloudflare's ASN for the request (Workers only). */
-const cfAsn = (c: { req: { raw: Request } }) => (c.req.raw as Request & { cf?: { asn?: number } }).cf?.asn;
+/** The request's ASN: request.cf.asn on the Worker; off Cloudflare, the GeoIP lookup of the trusted client IP (GEOIP_DB_PATH). */
+const cfAsn = (c: Context) => requestAsn(c.req.raw, trustedClientIp(c));
 /** Per-node limits, after requireNode so they key on the verified address (see middleware/security.ts). */
 // Signed node traffic is limited per isolate, not in KV: every node heartbeats every 15 s, and two KV operations per
 // heartbeat would spend the Worker's KV write quota in minutes (rate-limit.ts).
@@ -169,10 +170,10 @@ nodesRouter.openapi(announceRoute, async (c) => {
     agentVersion: body.agentVersion,
   });
   const quotaMb = workTypes.includes(STORAGE_CAPABILITY) ? Math.floor((body.storageGb ?? 0) * 1024) : 0;
-  // The region Cloudflare places the request in (docs/REGIONS.md); kept as it was off Cloudflare (no request.cf).
+  // The region Cloudflare (or the GeoIP file, off Cloudflare) places the request in (docs/REGIONS.md); else kept as it was.
   await getD1()
     .prepare("UPDATE nodes SET storage_quota_mb = ?, region = COALESCE(?, region) WHERE address = ?")
-    .bind(quotaMb, requestRegion(c.req.raw), node.address)
+    .bind(quotaMb, requestRegion(c.req.raw, trustedClientIp(c)), node.address)
     .run();
   await recordNodeNetwork(node.address, trustedClientIp(c), cfAsn(c));
   // The owner's event log, for bound nodes only: an unbound agent re-announces every few beats and no one reads its log.
@@ -335,7 +336,7 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   const row = before && { ...before, last_seen: now, relay_at: body.relay === true ? now : before.relay_at, agent_version: reported ?? before.agent_version };
   if (row) await recordNodeNetwork(node, trustedClientIp(c), cfAsn(c), row);
   // A node that moved (or announced before regions existed) gets its region here; written only when it changed.
-  const region = requestRegion(c.req.raw);
+  const region = requestRegion(c.req.raw, trustedClientIp(c));
   if (row && region && region !== row.region) await getD1().prepare("UPDATE nodes SET region = ? WHERE address = ?").bind(region, node).run();
   const version = reported ?? row?.agent_version ?? null;
   const allowed = agentVersionAllowed(version);
@@ -406,7 +407,18 @@ const ticketRoute = createRoute({
     "(docs/V4_RELAY_CONTRACT.md). 503 not_configured when this API runs no relay — the agent stays in legacy mode.",
   middleware: [requireNode, ticketLimit] as const,
   responses: responses(
-    { 200: json(z.object({ status: z.literal("success"), ticket: z.string(), url: z.string(), expiresAt: z.number() }), "Ticket") },
+    {
+      200: json(
+        z.object({
+          status: z.literal("success"),
+          ticket: z.string(),
+          url: z.string(),
+          urls: z.array(z.string()).optional().openapi({ description: "Every relay the ticket opens, in order of preference (RELAY_URLS; url is the first). Absent when only url is set." }),
+          expiresAt: z.number(),
+        }),
+        "Ticket",
+      ),
+    },
     401,
     403,
     429,
@@ -423,7 +435,8 @@ nodesRouter.openapi(ticketRoute, async (c) => {
   if (!row?.payout) return fail(c, "forbidden", "announce and bind this node before opening the relay");
   if (row.state === "suspended") return fail(c, "forbidden", "this node is suspended; contact support");
   const { ticket, expiresAt } = await issueTicket(env.RELAY_TICKET_SECRET, c.get("node"));
-  return ok(c, { ticket, url: env.RELAY_URL, expiresAt });
+  const urls = env.RELAY_URLS;
+  return ok(c, { ticket, url: urls?.[0] ?? env.RELAY_URL, ...(urls && { urls }), expiresAt });
 });
 
 const instructionKeyRoute = createRoute({

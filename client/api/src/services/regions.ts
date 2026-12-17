@@ -4,7 +4,8 @@
  * A node's region is derived at announce and heartbeat from Cloudflare's view of the request (request.cf: country,
  * regionCode, continent) — regionFromCf, a pure function. An admin may set a region on a fleet
  * (POST /v1/admin/fleets/{id}/region); it wins for every node of that fleet (effectiveRegionSql). A node behind a VPN
- * gets the VPN exit's country, so verified fleets should carry an override.
+ * gets the VPN exit's country, so verified fleets should carry an override. Off Cloudflare (Node runtime) the same fields
+ * come from an offline GeoIP database (GEOIP_DB_PATH, lib/geoip.ts) looked up by the trusted client IP.
  */
 
 /** The fixed list, in the order the console and GET /v1/network show it. Labels name the area, never a provider. */
@@ -72,10 +73,44 @@ export function regionFromCf(cf: CfGeo | null | undefined): RegionId {
   }
 }
 
-/** The request's region, or null off Cloudflare (no request.cf: local stacks, tests) so a stored region is kept. */
-export function requestRegion(raw: Request): RegionId | null {
-  const cf = (raw as Request & { cf?: CfGeo }).cf;
-  return cf ? regionFromCf(cf) : null;
+/** What an offline GeoIP database says about an address: request.cf's fields plus the ASN. */
+export type GeoInfo = CfGeo & { asn?: number | null };
+export type GeoLookup = (ip: string) => GeoInfo | null;
+
+let geoLookup: GeoLookup | null = null;
+
+/** Node start-up (GEOIP_DB_PATH): where requests carry no request.cf, region and ASN come from this lookup. */
+export function setGeoLookup(fn: GeoLookup | null): void {
+  geoLookup = fn;
+}
+
+/** request.cf when present (the Worker); else the GeoIP lookup of `ip` (Node with GEOIP_DB_PATH); else null. */
+function requestGeo(raw: Request, ip?: string): { geo: GeoInfo; fromCf: boolean } | null {
+  const cf = (raw as Request & { cf?: GeoInfo }).cf;
+  if (cf) return { geo: cf, fromCf: true };
+  if (!geoLookup || !ip || ip === "unknown") return null;
+  try {
+    const geo = geoLookup(ip);
+    return geo ? { geo, fromCf: false } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The request's region, or null when nothing places it (no request.cf and no GeoIP answer with a country or continent:
+ * local stacks, tests, private addresses) so a stored region is kept. `ip`: the trusted client IP, for the GeoIP lookup.
+ */
+export function requestRegion(raw: Request, ip?: string): RegionId | null {
+  const r = requestGeo(raw, ip);
+  if (!r || (!r.fromCf && !r.geo.country && !r.geo.continent)) return null;
+  return regionFromCf(r.geo);
+}
+
+/** The request's ASN (request.cf.asn, else the GeoIP lookup of `ip`), or undefined. */
+export function requestAsn(raw: Request, ip?: string): number | undefined {
+  const asn = requestGeo(raw, ip)?.geo.asn;
+  return typeof asn === "number" ? asn : undefined;
 }
 
 /** SQL for a node's effective region: its fleet's admin override when set, else the region derived from its requests. */

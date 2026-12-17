@@ -22,6 +22,27 @@ const flag = (def: boolean) =>
 const int = (def: number) => z.coerce.number().int().default(def);
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "expected a 0x address");
 const hex32 = z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/, "expected a 32-byte hex key");
+/** A comma list of URLs with one of `protocols` ("https:", "wss:", …); empty or unset → undefined. */
+const urlList = (protocols: string[]) =>
+  z
+    .string()
+    .optional()
+    .transform((raw, ctx) => {
+      const list = (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      for (const u of list) {
+        let protocol: string | null = null;
+        try {
+          protocol = new URL(u).protocol;
+        } catch {
+          /* not a URL */
+        }
+        if (!protocol || !protocols.includes(protocol)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${u}: expected a ${protocols.join(" or ")} URL` });
+          return z.NEVER;
+        }
+      }
+      return list.length ? list : undefined;
+    });
 
 export const envSchema = z.object({
   // ── Runtime ──────────────────────────────────────────────────────────────
@@ -64,6 +85,21 @@ export const envSchema = z.object({
   // ── Node runtime (src/index.ts) ──────────────────────────────────────────
   /** Run the Worker's cron duties on a 60 s timer (dead-node requeue, start timeouts, assignment, price, deposits). */
   NODE_CRON_ENABLED: flag(true),
+  /** Job artifacts on disk under this directory (lib/artifacts.ts fsArtifacts); unset → matrices stay in SQLite. */
+  ARTIFACTS_DIR: z.string().min(1).optional(),
+  /**
+   * The Node relay's internal origin (e.g. http://relay:8788): probes and status go to {RELAY_INTERNAL_URL}/proxy|/status|/kick
+   * with the x-relay-* headers and X-Internal-Key (lib/relay.ts relayOverHttp). Needs INTERNAL_API_KEY. Unset → no relay.
+   */
+  RELAY_INTERNAL_URL: z.string().url().optional(),
+  /**
+   * Offline GeoIP for node region/ASN where requests carry no request.cf: one MMDB file or a comma list (e.g. DB-IP Lite
+   * city + ASN, or MaxMind GeoLite2 City + ASN; lib/geoip.ts). Unset → region and ASN stay as stored.
+   */
+  GEOIP_DB_PATH: z.string().min(1).optional(),
+  /** Public API and relay endpoints, in order of preference (comma lists): GET /v1/network endpoints, the relay ticket's urls. */
+  API_URLS: urlList(["https:", "http:"]),
+  RELAY_URLS: urlList(["wss:", "ws:"]),
 
   // ── v1 work pipeline (docs/BUILD_SPEC_V1.md) ────────────────────────────
   /** Enables POST /v1/dev/credits. Never set in production. */
@@ -120,8 +156,9 @@ export const envSchema = z.object({
   /** Blocks behind the chain head the deposit watcher stays, so a reorged Deposited log is never credited. */
   DEPOSIT_CONFIRMATIONS: int(10),
   /**
-   * Node runtime only: trust CF-Connecting-IP / X-Forwarded-For for the client IP (set when a trusted proxy fronts
-   * the orchestrator). Off: the socket address is used. The Worker always trusts CF-Connecting-IP (Cloudflare sets it).
+   * Node runtime only: a trusted proxy (Caddy) fronts the API and sets X-Forwarded-For; the client IP is its last entry (the
+   * address the proxy saw) and a client-sent CF-Connecting-IP is ignored. Off: the socket address is used. The Worker always
+   * trusts CF-Connecting-IP (Cloudflare sets it).
    */
   TRUST_PROXY: flag(false),
   /** Card payments (Stripe) are off unless explicitly enabled. */
@@ -141,6 +178,8 @@ export const envSchema = z.object({
   // Storage phase 1 (docs/V4_STORAGE_PHASE1_CONTRACT.md): key-encryption key (Worker secret, base64 of 32 bytes; unset
   // → no provider copies, artifacts stay R2-only; DEV_MODE uses a fixed dev key), copies per object, copy retention.
   STORAGE_KEK: z.string().optional(),
+  /** During a KEK rotation: the previous key, still tried when opening values (POST /v1/admin/rekey moves them to STORAGE_KEK). */
+  STORAGE_KEK_OLD: z.string().optional(),
   STORAGE_COPIES: int(2),
   STORAGE_RETENTION_DAYS: int(30),
   IMAGE_ALLOWLIST: z.string().optional(),

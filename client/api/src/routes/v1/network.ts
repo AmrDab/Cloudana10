@@ -67,6 +67,14 @@ const networkRoute = createRoute({
               "Regions with at least one bound node (docs/REGIONS.md), in list order; an id is what spec.placement.region takes. " +
               "threadsFree (threads − 1-min load) and memFreeMb sum the online nodes' last usage reports; absent when none reported.",
           }),
+        endpoints: z
+          .object({ api: z.array(z.string()), relay: z.array(z.string()) })
+          .optional()
+          .openapi({
+            description:
+              "Public API and relay URLs in order of preference (API_URLS, RELAY_URLS); nodes and clients fail over along them. " +
+              "Absent when the operator publishes none.",
+          }),
         signature: SignatureSchema,
       }),
       "Network stats",
@@ -158,6 +166,8 @@ networkRouter.openapi(networkRoute, async (c) => {
     gpusOnline: row?.gpusOnline ?? 0,
     workstationsRunning: row?.workstationsRunning ?? 0,
     regions: regionsOf(regionRows.results ?? []),
+    // Signed with the rest, so a node can trust endpoints it learns from a mirror.
+    ...((env.API_URLS || env.RELAY_URLS) && { endpoints: { api: env.API_URLS ?? [], relay: env.RELAY_URLS ?? [] } }),
   };
   // Signed so mirrors and dashboards can prove what the orchestrator claimed at signedAt.
   return ok(c, { ...stats, signature: await signPublic(stats, now) });
