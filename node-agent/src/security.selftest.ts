@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { canonicalJSON, instructionDigest, NonceLru, verifyInstruction } from "./instructions.ts";
+import { canonicalJSON, DEFAULT_INSTRUCTION_SIGNER, instructionDigest, NonceLru, parseSigners, verifyInstruction } from "./instructions.ts";
 import { BLOCKED_RANGES, BLOCKED_TCP_PORTS, egressRules, hardeningSelfCheck, preStartCheck, runscAvailable, storageQuotaSupported, type Exec } from "./hardening.ts";
 import { DEFAULT_USER, IMAGE_USER_CAPS, dockerRunArgs, SANDBOX_RESOLV_CONF, SANDBOX_RESOLV_PATH, writeSandboxResolvConf, imageAllowed, imageAllowedLocally, PIDS_LIMIT, sanitizeTenantEnv, TENANT_NETWORK, type DockerOps } from "./container.ts";
 import { workstationRunArgs, type WorkstationSpec } from "./workstation.ts";
@@ -67,6 +67,24 @@ async function main() {
   check(!r.ok && r.reason === "unsigned", "unsigned response ignored");
   r = await verifyInstruction({ ...good, sig: "0xdead" }, node.address, body, signer.address, seen, now);
   check(!r.ok && r.reason === "malformed signature", "malformed signature");
+  // Signer list (key rotation: old and new pinned side by side).
+  const rotated = privateKeyToAccount(generatePrivateKey());
+  const pair = [signer.address, rotated.address];
+  check((await verifyInstruction(await sign(now, "3".repeat(32)), node.address, body, pair, seen, now)).ok, "signer list: first signer accepted");
+  check((await verifyInstruction(await sign(now, "4".repeat(32), body, rotated), node.address, body, pair, seen, now)).ok, "signer list: second signer accepted");
+  r = await verifyInstruction(await sign(now, "5".repeat(32), body, node), node.address, body, pair, seen, now);
+  check(!r.ok && r.reason === "wrong signer", "signer list: a key outside the list refused");
+  r = await verifyInstruction(await sign(now, "4".repeat(32), body, rotated), node.address, body, pair, seen, now);
+  check(!r.ok && r.reason === "replayed nonce", "signer list: replay still refused");
+  r = await verifyInstruction(await sign(now - 61_000, "6".repeat(32), body, rotated), node.address, body, pair, seen, now);
+  check(!r.ok && r.reason === "stale timestamp", "signer list: ±60 s still enforced");
+  check((await verifyInstruction(await sign(now, "8".repeat(32), body, rotated), node.address, body, [rotated.address.toLowerCase()], seen, now)).ok, "signer list: case-insensitive");
+  check(parseSigners(DEFAULT_INSTRUCTION_SIGNER)?.join() === DEFAULT_INSTRUCTION_SIGNER, "parseSigners: default is the single pinned signer");
+  check(parseSigners(` ${pair[0]} , ${pair[1]} ,`)?.join() === pair.join(), "parseSigners: comma list, spaces and empty entries ignored");
+  check(parseSigners(`${pair[0]},${pair[0].toLowerCase()}`)?.length === 1, "parseSigners: duplicates collapse");
+  check(parseSigners("") === null && parseSigners(" , ") === null && parseSigners(undefined) === null, "parseSigners: empty → no signer");
+  check(parseSigners(`${pair[0]},0x1234`) === null, "parseSigners: one malformed entry refuses the list");
+  check(parseSigners(`${pair[0]},0x${"0".repeat(40)}`) === null, "parseSigners: zero address refused");
   const lru = new NonceLru(2);
   check(lru.add("1") && lru.add("2") && lru.add("3") && !lru.add("3") && lru.add("1"), "LRU evicts the oldest");
 
