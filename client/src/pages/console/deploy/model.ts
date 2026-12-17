@@ -19,6 +19,10 @@ export function kindOf(t: Template): Kind {
   return /^\s*image:\s*\S+/m.test(t.deploy ?? "") ? "container" : "static";
 }
 
+/** The template's SDL asks for a GPU (`gpu: units: N`, N > 0, in any profile): imported awesome-akash entries. */
+export const needsGpu = (t: Template) =>
+  [...(t.deploy ?? "").matchAll(/^\s*gpu:\s*\n\s*units:\s*["']?(\d+)/gm)].some((m) => Number(m[1]) > 0);
+
 export const isCurated = (t: Template, category?: string) =>
   t.curated === true || /cloudana|starter/i.test(category ?? "") || t.id.startsWith("cloudana-");
 

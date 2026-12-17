@@ -53,6 +53,8 @@ once; the API stores its SHA-256. `GET …/keys` lists `{ id, name, prefix, crea
 `GET /v1/deployments/{id}/route` → `{ id, state, kind: "static"|"container"|"endpoint", workstation, relayed,
 targets: [{ node, dep }], endpoint, auth?, keys?: [sha256 hex] }`. `targets` are the running replicas (the gateway
 sends `x-relay-dep: dep` to node `node`). Cached 5 s (2 s when not running): a revoked key can work for up to 5 s more.
+A well-formed key missing from a cached route makes the gateway look the route up again, at most once per 5 s per
+endpoint (per isolate), so a key works on its first request after creation.
 
 ## Gateway behaviour for endpoints
 - `auth: "key"`: no/unknown bearer → `401 {"error":{"code":"unauthorized"}}` with `WWW-Authenticate: Bearer`. The

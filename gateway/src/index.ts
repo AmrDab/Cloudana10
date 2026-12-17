@@ -162,11 +162,12 @@ export function isPublicHttpEndpoint(url: string): boolean {
   return true;
 }
 
-async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
+/** `fresh`: skip the cached answer (the new one is cached in its place). `cached`: the route came from the cache. */
+async function lookupRoute(id: string, env: Env, deps: Deps, fresh = false): Promise<{ route: Route; cached: boolean }> {
   const api = (env.API_URL ?? DEFAULT_API).replace(/\/$/, "");
   const key = new Request(`${api}/v1/deployments/${id}/route`);
-  const hit = await deps.cache?.match(key).catch(() => undefined);
-  if (hit) return (await hit.json()) as Route;
+  const hit = fresh ? undefined : await deps.cache?.match(key).catch(() => undefined);
+  if (hit) return { route: (await hit.json()) as Route, cached: true };
 
   let route: Route;
   try {
@@ -205,7 +206,25 @@ async function lookupRoute(id: string, env: Env, deps: Deps): Promise<Route> {
     const put = deps.cache.put(key, stored).catch(() => undefined);
     deps.waitUntil ? deps.waitUntil(put) : await put;
   }
-  return route;
+  return { route, cached: false };
+}
+
+/**
+ * A key created after its endpoint's route was cached is not in the cached key list yet. On a key miss against a
+ * cached route the gateway asks the API once more, but at most once per KEY_REFETCH_WINDOW_MS per deployment (per
+ * isolate), so random wrong keys add at most one route lookup per window. Revocation is unchanged: a known key never
+ * triggers a refetch, so a revoked one is refused once the cached route expires (ROUTE_TTL_SECONDS), as before.
+ */
+export const KEY_REFETCH_WINDOW_MS = ROUTE_TTL_SECONDS * 1000;
+const keyRefetchAt = new Map<string, number>();
+
+function mayRefetchKeys(id: string): boolean {
+  const now = Date.now();
+  const last = keyRefetchAt.get(id);
+  if (last !== undefined && now - last < KEY_REFETCH_WINDOW_MS) return false;
+  if (keyRefetchAt.size >= 1000) for (const [k, t] of keyRefetchAt) if (now - t >= KEY_REFETCH_WINDOW_MS) keyRefetchAt.delete(k);
+  keyRefetchAt.set(id, now);
+  return true;
 }
 
 class ApiUnavailable extends Error {}
@@ -231,9 +250,11 @@ const notRunning = (id: string, state: RouteState | undefined, endpoint: boolean
 export const sha256Hex = async (text: string) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+const ENDPOINT_KEY = /^Bearer\s+(cld_ek_[0-9a-f]{48})$/i;
+
 /** The sha256 of a `Bearer cld_ek_…` key when it is one of `keys`; null otherwise. */
 export async function authorizedKey(request: Request, keys: string[]): Promise<string | null> {
-  const m = /^Bearer\s+(cld_ek_[0-9a-f]{48})$/i.exec(request.headers.get("authorization") ?? "");
+  const m = ENDPOINT_KEY.exec(request.headers.get("authorization") ?? "");
   if (!m) return null;
   const hash = await sha256Hex(m[1]);
   return keys.includes(hash) ? hash : null;
@@ -247,8 +268,9 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   if (url.pathname === SSH_PATH && !port) return ssh(request, id, env, deps);
 
   let route: Route;
+  let cached: boolean;
   try {
-    route = await lookupRoute(id, env, deps);
+    ({ route, cached } = await lookupRoute(id, env, deps));
   } catch {
     return errorPage(503, "Temporarily unavailable", "The site directory did not answer. Try again shortly.", id, { "retry-after": "15" });
   }
@@ -267,7 +289,15 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   // A stopped or failed endpoint says so before the key check: there is nothing behind it to protect.
   if (endpoint && (route.state === "stopped" || route.state === "failed")) return notRunning(id, route.state, true);
   if (endpoint && route.auth === "key") {
-    const key = await authorizedKey(request, route.keys ?? []);
+    let key = await authorizedKey(request, route.keys ?? []);
+    // Maybe a key newer than the cached route: ask the API once (see mayRefetchKeys).
+    if (!key && cached && ENDPOINT_KEY.test(request.headers.get("authorization") ?? "") && mayRefetchKeys(id)) {
+      const fresh = await lookupRoute(id, env, deps, true).then((r) => r.route, () => null);
+      if (fresh?.found && fresh.kind === "endpoint" && fresh.auth === "key") {
+        key = await authorizedKey(request, fresh.keys ?? []);
+        if (key) route = fresh;
+      }
+    }
     if (!key) return jsonError(401, "unauthorized", "This endpoint needs a valid key: Authorization: Bearer cld_ek_…", {}, { "www-authenticate": 'Bearer realm="cloudana"' });
     if (env.KEY_LIMIT && !(await env.KEY_LIMIT.limit({ key }).then((r) => r.success, () => true))) {
       return jsonError(429, "rate_limited", "Too many requests for this key; slow down.", {}, { "retry-after": "10" });

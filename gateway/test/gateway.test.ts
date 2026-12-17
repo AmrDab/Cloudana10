@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeAll } from "vitest";
-import { handle, deploymentIdFromHost, portNameFromHost, isPublicHttpEndpoint, ORIGIN_TIMEOUT_MS, RETRY_BODY_MAX, sha256Hex, STATIC_CACHE_MAX_BYTES, STATIC_CACHE_ORIGIN, STATIC_CACHE_TTL_SECONDS, type Deps, type Env } from "../src/index.js";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
+import { handle, KEY_REFETCH_WINDOW_MS, deploymentIdFromHost, portNameFromHost, isPublicHttpEndpoint, ORIGIN_TIMEOUT_MS, RETRY_BODY_MAX, sha256Hex, STATIC_CACHE_MAX_BYTES, STATIC_CACHE_ORIGIN, STATIC_CACHE_TTL_SECONDS, type Deps, type Env } from "../src/index.js";
 
 const ID = "6f1c2a3e-1111-4222-8333-444455556666";
 const ENV: Env = { API_URL: "https://api.example.test", SITES_DOMAIN: "sites.example.test" };
@@ -430,6 +430,71 @@ describe("relay", () => {
       expect(((await res.json()) as Json).auth).toBeNull();
       // A revoked key (gone from the route) is refused.
       expect((await ask(post({ authorization: `Bearer ${KEY}` }), endpoint({ keys: [] })).run()).status).toBe(401);
+    });
+
+    describe("keys newer than the cached route", () => {
+      const NEW_KEY = "cld_ek_" + "cd".repeat(24);
+      /** An API whose live keys can change between requests; a shared route cache; counts route lookups. */
+      const setup = (id: string, keys: string[]) => {
+        const api = { keys, lookups: 0 };
+        const f = (async (input: RequestInfo | URL) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          expect(url).toBe(`${ENV.API_URL}/v1/deployments/${id}/route`);
+          api.lookups++;
+          const body = { ...endpoint().body, id, targets: [{ node: NODE_A, dep: id }], keys: api.keys };
+          return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        const cache = memCache();
+        const r = relays(() => new Response("ok"));
+        const call = (key: string) =>
+          handle(req("/v1/chat/completions", post({ authorization: `Bearer ${key}` }), `${id}.example.run`), RUN_ENV, { fetch: f, cache, relay: r.relay });
+        return { api, cache, call };
+      };
+      let now = 1_000_000;
+      beforeEach(() => void vi.spyOn(Date, "now").mockImplementation(() => now));
+      afterEach(() => vi.restoreAllMocks());
+
+      it("takes a key created after the route was cached on its first request, and re-caches the route", async () => {
+        const id = "6f1c2a3e-1111-4222-8333-000000000001";
+        const t = setup(id, [hash(KEY)]);
+        expect((await t.call(KEY)).status).toBe(200);
+        expect(t.api.lookups).toBe(1);
+        t.api.keys = [hash(KEY), await sha256Hex(NEW_KEY)];
+        expect((await t.call(NEW_KEY)).status).toBe(200);
+        expect(t.api.lookups).toBe(2);
+        // The fresh route was cached: the new key works from the cache.
+        expect((await t.call(NEW_KEY)).status).toBe(200);
+        expect(t.api.lookups).toBe(2);
+      });
+
+      it("asks the API at most once per window for wrong keys", async () => {
+        const id = "6f1c2a3e-1111-4222-8333-000000000002";
+        const t = setup(id, [hash(KEY)]);
+        expect((await t.call(KEY)).status).toBe(200);
+        for (let i = 0; i < 5; i++) expect((await t.call(NEW_KEY)).status).toBe(401);
+        expect(t.api.lookups).toBe(2);
+        // A malformed bearer never refetches.
+        now += KEY_REFETCH_WINDOW_MS;
+        expect((await t.call("not-a-key")).status).toBe(401);
+        expect(t.api.lookups).toBe(2);
+        // Next window: one more.
+        for (let i = 0; i < 5; i++) expect((await t.call(NEW_KEY)).status).toBe(401);
+        expect(t.api.lookups).toBe(3);
+      });
+
+      it("still refuses a revoked key", async () => {
+        const id = "6f1c2a3e-1111-4222-8333-000000000003";
+        const t = setup(id, [hash(KEY)]);
+        expect((await t.call(KEY)).status).toBe(200);
+        t.api.keys = [];
+        // The cached route expires (ROUTE_TTL_SECONDS): the next lookup no longer lists the key.
+        t.cache.store.clear();
+        expect((await t.call(KEY)).status).toBe(401);
+        // Refused on the refetch path too (a fresh window, the route cached again without the key).
+        now += KEY_REFETCH_WINDOW_MS;
+        expect((await t.call(KEY)).status).toBe(401);
+        expect(t.api.lookups).toBe(3);
+      });
     });
 
     it("says a stopped or failed endpoint is gone before asking for a key", async () => {
