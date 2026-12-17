@@ -23,12 +23,15 @@ KEEPER_DOMAIN="$(envval KEEPER_DOMAIN keeper.cloudana.io)"
 SITES_DOMAIN="$(envval SITES_DOMAIN cloudana.run)"
 PRIMARY_IP="$(envval PRIMARY_IP)"
 
-# 1. Is the primary still alive? Asked at its own address when PRIMARY_IP is set (DNS may already point here).
+# 1. Is the primary still alive? Asked at its own address when PRIMARY_IP is set (DNS may already point here). Any
+# HTTP answer, an error status included, means a process is still running there; only no connection or a timeout
+# counts as down.
 resolve=()
 [ -n "$PRIMARY_IP" ] && resolve=(--resolve "$API_DOMAIN:443:$PRIMARY_IP")
-if curl -fsS -m 10 "${resolve[@]}" "https://$API_DOMAIN/health" >/dev/null 2>&1; then
+code="$(curl -sS -o /dev/null -m 10 -w '%{http_code}' "${resolve[@]}" "https://$API_DOMAIN/health" 2>/dev/null || true)"
+if [ -n "$code" ] && [ "$code" != 000 ]; then
   if [ "$FORCE" != 1 ]; then
-    echo "REFUSED: the primary still answers https://$API_DOMAIN/health${PRIMARY_IP:+ at $PRIMARY_IP}." >&2
+    echo "REFUSED: the primary still answers https://$API_DOMAIN/health${PRIMARY_IP:+ at $PRIMARY_IP} (HTTP $code)." >&2
     echo "Stop it first (on A: docker compose -f deploy/selfhost/compose.yaml down), or cut it off and use --force." >&2
     exit 1
   fi

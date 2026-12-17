@@ -24,7 +24,8 @@ standby: it holds the database replica and an artifacts copy, and becomes primar
 | `backup-drill.sh` | restore the latest replica into a temp dir and check it |
 | `artifacts-sync.sh` | rsync of the artifacts to B (cron) |
 | `geoip-update.sh` | monthly DB-IP Lite City + ASN download (cron) |
-| `egress-firewall.sh` | keeps the API container away from private and metadata ranges |
+| `egress-firewall.sh` | limits what the API container can reach (relay, DNS, public internet) |
+| `split-secrets.sh` | one secrets file into per-service files |
 | `scripts/db-check.mjs` | integrity, schema tables, row counts (used by the two scripts above) |
 
 Images: `client/api/Dockerfile.node`, `relay/Dockerfile.node`, `gateway/Dockerfile.node`, `keeper/Dockerfile.node`
@@ -70,10 +71,11 @@ are open anyway; every other service uses `expose` (the internal network only). 
 in the provider's own firewall (Hetzner Cloud Firewall, OVH Edge Network Firewall) as a second layer that Docker cannot
 bypass. On B, also allow SSH from A (Litestream SFTP and rsync).
 
-**Outbound from the API.** The API calls user-supplied URLs (webhooks, probes). `egress-firewall.sh` rejects
-traffic from the api container (fixed at 172.30.80.20) to private, link-local, CGNAT and cloud-metadata ranges;
-the compose network (172.30.80.0/24) and the internet stay reachable. This is defence in depth: the API checks URLs too.
-Apply it at every boot, after Docker:
+**Outbound from the API.** The API calls user-supplied URLs (webhooks, probes). `egress-firewall.sh` lets the api
+container (fixed at 172.30.80.20) open connections only to the relay's internal port (172.30.80.30:8790), DNS and
+public addresses. It rejects the rest of the stack, private, link-local, CGNAT and cloud-metadata ranges (FORWARD via
+`DOCKER-USER`), and the host itself: bridge gateway, public IPs, anything listening there (INPUT). The compose network
+is IPv4 only. This is defence in depth on top of the API's own URL checks. Apply it at every boot, after Docker:
 
 ```ini
 # /etc/systemd/system/cloudana-egress.service
@@ -87,8 +89,14 @@ ExecStart=/opt/cloudana/deploy/selfhost/egress-firewall.sh
 [Install]
 WantedBy=multi-user.target
 ```
-`systemctl daemon-reload && systemctl enable --now cloudana-egress`. Run it again after `docker compose up` re-creates
-the network (`DOCKER-USER` survives; the jump rule is re-added only when missing).
+`systemctl daemon-reload && systemctl enable --now cloudana-egress`. Re-running it is safe (the chains are rebuilt,
+the jumps added only when missing). Check once the stack runs:
+
+```sh
+sudo docker compose exec api node -e "fetch('http://keeper:8790/health').then(()=>console.log('OPEN: fix the rules'),()=>console.log('blocked: ok'))"
+sudo docker compose exec api node -e "fetch('http://169.254.169.254/').then(()=>console.log('OPEN: fix the rules'),()=>console.log('blocked: ok'))"
+sudo docker compose exec api node -e "fetch('https://example.com').then(r=>console.log('internet', r.status))"
+```
 
 ### DDoS
 
@@ -100,18 +108,24 @@ the same ingress, so abuse reports for them arrive at this provider: answer them
 
 ## 2. Secrets (root-only, never in git, never printed)
 
-All in `CLOUDANA_SECRETS_DIR` (default `/etc/cloudana`, mode 700, files 600, owner root):
+All in `CLOUDANA_SECRETS_DIR` (default `/etc/cloudana`, mode 700, files 600, owner root). Each container gets
+only its own file(s):
 
-| File | Contents | Who makes it |
-|---|---|---|
-| `secrets.env` | `INTERNAL_API_KEY JWT_SECRET INSTRUCTION_SIGNING_KEY STORAGE_KEK RELAY_TICKET_SECRET` (+ `STORAGE_KEK_OLD` during the KEK rotation, Stripe/Pinata when used) | `node scripts/selfhost/gen-secrets.mjs` on the server (Phase 0 of the plan); `node scripts/set-api-secrets.mjs --from-file` pushes the same values to the Worker |
-| `keeper.env` | `POSTER_PRIVATE_KEY` (+ `VETOER_PRIVATE_KEY` on Base mainnet) | owner, by hand; only the keeper container reads it |
-| `litestream.env` | `LITESTREAM_ACCESS_KEY_ID LITESTREAM_SECRET_ACCESS_KEY` (S3), or empty for SFTP | owner |
-| `caddy.env` | `DNS_API_TOKEN` (deSEC token, or Hetzner DNS API token) | owner |
-| `litestream/id_ed25519` | SSH key for the SFTP replica on B (dir 700 and key 600, owned by uid 1000) | `ssh-keygen -t ed25519 -N "" -f …` |
-| `artifacts-sync/id_ed25519` | SSH key for rsync to B (root) | `ssh-keygen` |
+| File | Contents | Read by | Who makes it |
+|---|---|---|---|
+| `secrets.env` | every generated secret (source for the split; no container reads it) | none | `node scripts/selfhost/gen-secrets.mjs` on the server (Phase 0 of the plan); `node scripts/set-api-secrets.mjs --from-file` pushes the same values to the Worker |
+| `api.env` | `INSTRUCTION_SIGNING_KEY JWT_SECRET STORAGE_KEK RELAY_TICKET_SECRET INTERNAL_API_KEY` (+ `STORAGE_KEK_OLD`, `JWT_SECRET_PREVIOUS*`, Stripe, Pinata when present) | api | `sudo ./split-secrets.sh` |
+| `relay.env` | `RELAY_TICKET_SECRET INTERNAL_API_KEY` | relay | `sudo ./split-secrets.sh` |
+| `internal.env` | `INTERNAL_API_KEY` | gateway, keeper | `sudo ./split-secrets.sh` |
+| `keeper.env` | `POSTER_PRIVATE_KEY` (+ `VETOER_PRIVATE_KEY` on Base mainnet) | keeper | owner, by hand |
+| `litestream.env` | `LITESTREAM_ACCESS_KEY_ID LITESTREAM_SECRET_ACCESS_KEY` (S3), or empty for SFTP | litestream | owner |
+| `caddy.env` | `DNS_API_TOKEN` (deSEC token, or Hetzner DNS API token) | caddy | owner |
+| `litestream/id_ed25519` | SSH key for the SFTP replica on B (dir 700 and key 600, owned by uid 1000) | litestream | `ssh-keygen -t ed25519 -N "" -f …` |
+| `artifacts-sync/id_ed25519` | SSH key for rsync to B (root) | artifacts-sync.sh | `ssh-keygen` |
 
-B needs the same `secrets.env` and `keeper.env` (copy over SSH, never through chat or mail). Write a file
+After generating or rotating: `sudo ./split-secrets.sh` (prints names only), then `sudo docker compose up -d`.
+
+B needs the same `secrets.env` (then `split-secrets.sh` there) and `keeper.env` (copy over SSH, never through chat or mail). Write a file
 without echoing its contents, e.g. `install -m 600 /dev/null /etc/cloudana/caddy.env && nano /etc/cloudana/caddy.env`.
 Run compose as root (`sudo`), since it reads these files.
 
@@ -220,7 +234,7 @@ Rehearse everything once on A under staging names, then repeat it in an announce
 
 1. **Maintenance on.** The Worker API goes read-only:
    ```sh
-   KEY="$(sed -n 's/^INTERNAL_API_KEY=//p' /etc/cloudana/secrets.env)"   # the same value as the Worker's (Phase 0)
+   KEY="$(sed -n 's/^INTERNAL_API_KEY=//p' /etc/cloudana/internal.env)"   # the same value as the Worker's (Phase 0)
    curl -fsS -X POST -H "x-internal-key: $KEY" -H "content-type: application/json" \
      -d '{"on":true}' https://api.cloudana.io/v1/admin/maintenance
    sleep 5   # the switch is cached for 5 s: wait before the final export

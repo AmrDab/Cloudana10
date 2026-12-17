@@ -9,9 +9,11 @@
 #   litestream continuous copy of the API's SQLite to server B or an S3-compatible bucket
 #
 # Configuration: deploy/selfhost/.env (names in .env.example, non-secret) plus root-only files in CLOUDANA_SECRETS_DIR
-# (default /etc/cloudana):
-#   secrets.env     INTERNAL_API_KEY, JWT_SECRET, INSTRUCTION_SIGNING_KEY, STORAGE_KEK(_OLD), RELAY_TICKET_SECRET, ...
-#                   (written by scripts/selfhost/gen-secrets.mjs)
+# (default /etc/cloudana), one per service so each container sees only its own secrets:
+#   api.env         INSTRUCTION_SIGNING_KEY, JWT_SECRET, STORAGE_KEK(_OLD), RELAY_TICKET_SECRET, INTERNAL_API_KEY, ...
+#   relay.env       RELAY_TICKET_SECRET, INTERNAL_API_KEY
+#   internal.env    INTERNAL_API_KEY (gateway, keeper)
+#                   (these three: split-secrets.sh from the file scripts/selfhost/gen-secrets.mjs writes)
 #   keeper.env      POSTER_PRIVATE_KEY (+ VETOER_PRIVATE_KEY on Base mainnet): only the keeper sees chain keys
 #   litestream.env  replica credentials (LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY for S3)
 #   caddy.env       DNS_API_TOKEN for the ACME DNS-01 provider
@@ -24,8 +26,8 @@ name: cloudana
 x-config: &config
   path: .env
   required: true
-x-secrets: &secrets
-  path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/secrets.env
+x-internal: &internal
+  path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/internal.env
   required: true
 x-logging: &logging
   driver: json-file
@@ -76,7 +78,10 @@ services:
       context: ../..
       dockerfile: client/api/Dockerfile.node
     restart: unless-stopped
-    env_file: [*config, *secrets]
+    env_file:
+      - *config
+      - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/api.env
+        required: true
     environment:
       PORT: "7002"
       CLOUDANA_DB_PATH: /data/cloudana.sqlite
@@ -100,12 +105,18 @@ services:
       context: ../..
       dockerfile: relay/Dockerfile.node
     restart: unless-stopped
-    env_file: [*config, *secrets]
+    env_file:
+      - *config
+      - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/relay.env
+        required: true
     environment:
       RELAY_PORT: "8788"
       # /proxy /stream /status /kick on their own port; Caddy proxies only 8788 (/connect, /health)
       RELAY_INTERNAL_PORT: "8790"
       RELAY_DB_PATH: /data/relay.sqlite
+    networks:
+      default:
+        ipv4_address: 172.30.80.30
     volumes:
       - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/relay:/data
     expose: ["8788", "8790"]
@@ -116,7 +127,7 @@ services:
       context: ../..
       dockerfile: gateway/Dockerfile.node
     restart: unless-stopped
-    env_file: [*config, *secrets]
+    env_file: [*config, *internal]
     environment:
       GATEWAY_PORT: "8789"
       RELAY_INTERNAL_URL: http://relay:8790
@@ -136,7 +147,7 @@ services:
     restart: unless-stopped
     env_file:
       - *config
-      - *secrets
+      - *internal
       - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/keeper.env
         required: true
     environment:
@@ -168,6 +179,8 @@ services:
 # A fixed subnet, so the gateway can trust exactly Caddy's address and egress-firewall.sh can name the API's. Change both if it collides with a host network.
 networks:
   default:
+    # IPv4 only: egress-firewall.sh then has no IPv6 path to cover
+    enable_ipv6: false
     ipam:
       config:
         - subnet: 172.30.80.0/24

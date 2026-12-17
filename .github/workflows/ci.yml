@@ -121,7 +121,7 @@ jobs:
       - name: Placeholder configuration
         run: |
           mkdir -p "$RUNNER_TEMP/secrets"
-          for f in secrets keeper litestream caddy; do : > "$RUNNER_TEMP/secrets/$f.env"; done
+          for f in api relay internal keeper litestream caddy; do : > "$RUNNER_TEMP/secrets/$f.env"; done
           cp deploy/selfhost/.env.example deploy/selfhost/.env
           printf 'CLOUDANA_SECRETS_DIR=%s\nACME_EMAIL=ci@example.invalid\n' "$RUNNER_TEMP/secrets" >> deploy/selfhost/.env
       - name: docker compose config
