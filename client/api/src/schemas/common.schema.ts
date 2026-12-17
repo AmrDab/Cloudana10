@@ -19,6 +19,7 @@ export const ErrorCodeSchema = z.enum([
   "upstream_failed",
   "not_configured",
   "contract_paused",
+  "maintenance",
   "internal",
 ]);
 

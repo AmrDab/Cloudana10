@@ -2,7 +2,7 @@
  * POST /v1/dev/credits — test credits for the signed-in wallet.
  * - DEV_MODE (local): +10 CLD on every call.
  * - TESTNET_CREDITS (public testnet): +10 CLD once per wallet per 24 h AND once per IP (IPv6: per /64)
- *   per 24 h, capped at 20 claims per 24 h per ASN (request.cf.asn; skipped where the runtime has no cf data).
+ *   per 24 h, capped at 20 claims per 24 h per ASN (request.cf.asn, else GEOIP_DB_PATH; skipped where neither is there).
  *   Caps are rows in D1 `testnet_claims` taken with atomic upserts, so concurrent claims cannot all pass
  *   (KV is eventually consistent). A claim whose credit fails is released again. Credits have no monetary value.
  * 404 when neither flag is on, so the route does not exist on a value-bearing deployment.
@@ -13,6 +13,7 @@ import { ok, fail } from "../../lib/http.js";
 import { getD1 } from "../../lib/storage.js";
 import { ipBucket, trustedClientIp } from "../../middleware/rate-limit.js";
 import { creditUcld } from "../../services/balance.service.js";
+import { requestAsn } from "../../services/regions.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 
 export const DEV_CREDITS_UCLD = 10_000_000;
@@ -59,7 +60,7 @@ devRouter.openapi(creditsRoute, async (c) => {
   if (!env.DEV_MODE) {
     const ip = trustedClientIp(c);
     if (ip === "unknown") return fail(c, "bad_request", "Test credits need a known client IP address.");
-    const asn = (c.req.raw as Request & { cf?: { asn?: number } }).cf?.asn;
+    const asn = requestAsn(c.req.raw, ip);
     const now = Date.now();
     const walletKey = `wallet:${wallet}`;
     const ipKey = `ip:${ipBucket(ip)}`;

@@ -7,8 +7,8 @@ One Hono app (`src/app.ts`), two runtimes:
   the price controller, artifacts, storage checks and the deposit watcher.
 - **Node runtime** (`src/index.ts`) — the same app on plain Node with embedded SQLite (`node:sqlite`,
   `src/lib/sqlite-d1.ts`, same `schema.sql`) behind the same D1/KV-shaped interface, and the same cron duties on a
-  60 s timer. For local development without Cloudflare, for the test suite, and for an independently operated
-  orchestrator. Relay and R2 are Cloudflare-only: relayed deployments are not probed here and artifacts stay in SQLite.
+  60 s timer. For local development, for the test suite, and for running Cloudana on its own servers without
+  Cloudflare (see "Run without Cloudflare"): what the Worker gets from bindings comes from environment variables here.
 
 `app.ts` wires middleware, security policy, every router and the OpenAPI document once, so the two runtimes cannot
 drift. The Akash / k3s / ssh2 orchestration that used to be mounted only on Node was removed on 2026-10-19: it was
@@ -56,8 +56,8 @@ End-to-end scripts (not run by CI): `scripts/dev/e2e-auth.mjs` (nonce → sign �
 
 ## API surface
 
-- `GET /health` — `{ status: "ok"|"degraded", version, runtime, services }`. `services` reports the DB probe
-  (`d1` on the Worker, `sqlite` on Node).
+- `GET /health` — `{ status: "ok"|"degraded", version, runtime, services, maintenance }`. `services` reports the DB
+  probe (`d1` on the Worker, `sqlite` on Node); `maintenance` is true while the API is read-only (below).
 - `GET /v1/doc` — OpenAPI 3.0 JSON, generated from the route definitions. `GET /v1/swagger` — Swagger UI.
 - `GET /metrics` — Prometheus text format (Node only).
 
@@ -115,6 +115,54 @@ every invalid variable. `.env.example` lists every key with its default or a pla
 `scripts/set-relay-secrets.mjs` generate and upload them). The Worker holds **no chain key**. `JWT_SECRET_PREVIOUS`
 is set only during a rotation (sessions signed with it keep verifying until `JWT_TTL_SECONDS`, default 24 h, has
 passed), then removed.
+
+## Run without Cloudflare
+
+The Node runtime does everything the Worker does when these are set (each unset → that feature is off, as on a Worker
+without the binding). Everything else (`JWT_SECRET`, `INTERNAL_API_KEY`, `INSTRUCTION_SIGNING_KEY`,
+`RELAY_TICKET_SECRET`, `STORAGE_KEK`, chain settings, prices) is the same as on the Worker.
+
+| Variable | Instead of | What it does |
+|---|---|---|
+| `CLOUDANA_DB_PATH` | D1 | SQLite file (WAL), default `./data/cloudana.sqlite`; one API process writes it |
+| `ARTIFACTS_DIR` | R2 `ARTIFACTS` | Job artifacts as files under this directory (`src/lib/artifacts.ts` `fsArtifacts`: safe keys only, atomic writes). The `artifacts` and `storage` cron jobs run with it |
+| `RELAY_INTERNAL_URL` | Durable Object `RELAY` | The Node relay's internal origin, e.g. `http://relay:8788`: probes call `{url}/proxy`, `/status`, `/kick` with the same `x-relay-*` headers plus `X-Internal-Key: INTERNAL_API_KEY` (required with it) |
+| `GEOIP_DB_PATH` | `request.cf` country, state, continent, ASN | One MMDB file or a comma list (DB-IP Lite city + ASN, CC BY 4.0, or MaxMind GeoLite2 City + ASN), looked up by the trusted client IP for a node's region and ASN. A country-only file has no US state (US nodes become `other`) |
+| `TRUST_PROXY=true` | Cloudflare's `CF-Connecting-IP` | The client IP is the **last** `X-Forwarded-For` entry, the one our proxy adds; a client-sent `CF-Connecting-IP` is ignored. Caddy's `reverse_proxy` sets `X-Forwarded-For` to the peer it saw (without `trusted_proxies` it discards what the client sent). Set it only when every request comes through that proxy |
+| `API_URLS` | — | Comma list of public API URLs (https), published in `GET /v1/network` as `endpoints.api` (absent when unset) |
+| `RELAY_URLS` | `RELAY_URL` | Comma list of relay URLs (wss), published as `endpoints.relay`; the relay ticket answers `urls` (this list) and `url` (its first entry) |
+| `STORAGE_KEK_OLD` | — | During a KEK rotation only: the previous key, still tried when opening sealed values; `POST /v1/admin/rekey` moves them to `STORAGE_KEK`, then unset it |
+| — | Workers' private-network isolation | Spend webhooks are always delivered through `src/lib/public-https.ts` (public addresses only, checked at connect time; docs/SPEND_CAPS.md) |
+| `NODE_CRON_ENABLED` | wrangler `[triggers]` | The Worker's cron jobs on a 60 s timer (default on) |
+| `PORT` | — | Listen port (default 7002) |
+
+Operator routes (both runtimes, `X-Internal-Key`):
+
+- `POST /v1/admin/maintenance {"on": true|false}` — read-only mode for a cutover. While on, every non-GET/HEAD request
+  except admin routes (and other `X-Internal-Key` calls) and node heartbeats answers 503 `maintenance`; a heartbeat
+  writes liveness only (the node's `last_seen`, plus the `node_nonces` row every signed node request writes) and hands
+  out an empty signed body (no duties, draws, assignments, storage or egress work), so nodes stay online and keep running
+  what they have. The keeper's ledger writes (`epochs/close`, `epochs/{id}/posted`, `epochs/{id}/settled`) are refused,
+  so the keeper retries them against the new API; the cron runs no job. Admin writes that stay allowed, for an operator
+  to run by hand (run none after the final export): `rekey`, `epochs/{id}/vetoed`, `epochs/{id}/entries/{entryId}/claw`,
+  `claws/{jobId}/reverse`, `refunds/{id}/cancel`, node and account `suspend`, fleet `verified`/`region`, deployment
+  `abuse`/`stop`, `templates/refresh`, egress queries and `waitlist`. Stored in `schema_meta`; each isolate sees a change
+  within 5 s. After switching it on, wait about 60 s (one cron pass, so a job already running finishes) before the final
+  export.
+- Cutover rollback: if the new API is abandoned, switch maintenance off on the Worker's D1 (`POST /v1/admin/maintenance
+  {"on": false}` against the Worker, or `UPDATE schema_meta SET value = 'off' WHERE key = 'maintenance'`), otherwise the
+  Worker stays read-only and its cron stays idle.
+- `POST /v1/admin/rekey` — after setting a new `STORAGE_KEK` with the old one as `STORAGE_KEK_OLD`: seals every webhook
+  secret again under the new key and moves never-downloaded pending storage copies to it. Idempotent; it reports
+  counts. When `unopenable` and `inFlight` are 0 (copies in flight settle within an hour), unset `STORAGE_KEK_OLD`.
+  On large tables run it on the Node API: a Worker request has a subrequest limit, and each row is one or more queries.
+
+Known limit: relay tickets are single-use per relay (each relay keeps its own nonces), so with several relays behind
+`RELAY_URLS` a ticket could open one socket at each. Acceptable while one relay is live at a time.
+
+Secrets for the servers: `node scripts/selfhost/gen-secrets.mjs <new file>` (owner, on the server) writes the five
+secrets to a new mode-0600 file and prints only the instruction signer address; `node scripts/set-api-secrets.mjs
+--from-file <file> --rotate <NAME…>` sends the same values to the Worker without printing them.
 
 ## CI
 

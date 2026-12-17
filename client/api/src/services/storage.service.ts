@@ -57,16 +57,26 @@ const utf8 = (s: string) => new TextEncoder().encode(s);
  */
 export async function masterKey(): Promise<Uint8Array | null> {
   const env = getEnv();
-  const raw = env.STORAGE_KEK?.trim();
-  if (raw) {
-    try {
-      const b = Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0));
-      return b.length === 32 ? b : null;
-    } catch {
-      return null;
-    }
-  }
+  if (env.STORAGE_KEK?.trim()) return parseKek(env.STORAGE_KEK);
   return env.DEV_MODE ? new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(DEV_KEK_SEED))) : null;
+}
+
+function parseKek(raw: string): Uint8Array | null {
+  try {
+    const b = Uint8Array.from(atob(raw.trim()), (ch) => ch.charCodeAt(0));
+    return b.length === 32 ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The previous key-encryption key during a rotation (STORAGE_KEK_OLD, same format), else null. Opening a value tries
+ * masterKey first, then this; POST /v1/admin/rekey moves every stored value to masterKey, after which it can be unset.
+ */
+export function oldMasterKey(): Uint8Array | null {
+  const raw = getEnv().STORAGE_KEK_OLD?.trim();
+  return raw ? parseKek(raw) : null;
 }
 
 /** Copies are placed only when they can be encrypted and the node can verify its instructions. */
@@ -397,7 +407,81 @@ export async function downloadCopy(node: string, id: string): Promise<DownloadRe
     await db.prepare("UPDATE storage_copies SET state = 'dropping' WHERE id = ?").bind(id).run();
     return { ok: false, code: "conflict", message: "the object is gone" };
   }
-  return { ok: true, body: await encryptCopy(plain, c, master), root: c.root };
+  const body = await encryptCopy(plain, c, master);
+  // A copy placed before a KEK rotation has its root under the old key: hand out the ciphertext that root describes.
+  const old = oldMasterKey();
+  if (old && (await merkleRoot(body)) !== c.root) {
+    const prev = await encryptCopy(plain, c, old);
+    if ((await merkleRoot(prev)) === c.root) return { ok: true, body: prev, root: c.root };
+  }
+  return { ok: true, body, root: c.root };
+}
+
+export interface CopyRekeyCounts {
+  /** Pending copies whose root is already under STORAGE_KEK. */
+  current: number;
+  /** Pending, never downloaded copies moved to STORAGE_KEK (new root). */
+  rekeyed: number;
+  /** Downloaded under the old key and not reported held yet: left alone (they settle within an hour); run again later. */
+  inFlight: number;
+  /** Under neither key, or the object is gone: left for the normal pending timeout. */
+  unopenable: number;
+}
+
+/**
+ * KEK rotation for provider copies: only a pending copy's root depends on the key (a held copy is checked against the
+ * root it was stored with, which needs no key). Each never-downloaded pending copy whose root is under STORAGE_KEK_OLD
+ * gets the root of its ciphertext under STORAGE_KEK, guarded so a download racing the update keeps the old root.
+ * Idempotent; pages of `batch`.
+ */
+export async function rekeyPendingCopies(batch = 100): Promise<CopyRekeyCounts> {
+  const counts: CopyRekeyCounts = { current: 0, rekeyed: 0, inFlight: 0, unopenable: 0 };
+  const master = await masterKey();
+  const store = getArtifactStore();
+  if (!master || !store) return counts;
+  const old = oldMasterKey();
+  const db = getD1();
+  let after = "";
+  for (;;) {
+    const rows =
+      (
+        await db
+          .prepare("SELECT id, object_id, copy_idx, nonce, root, fetches FROM storage_copies WHERE state = 'pending' AND id > ? ORDER BY id LIMIT ?")
+          .bind(after, batch)
+          .all<CopyKeyRef & { root: string; fetches: number }>()
+      ).results ?? [];
+    if (rows.length === 0) break;
+    after = rows[rows.length - 1].id;
+    const plains = new Map<string, Uint8Array | null>();
+    for (const c of rows) {
+      if (!plains.has(c.object_id)) plains.set(c.object_id, await store.get(c.object_id));
+      const plain = plains.get(c.object_id);
+      if (!plain) {
+        counts.unopenable++;
+        continue;
+      }
+      const root = await merkleRoot(await encryptCopy(plain, c, master));
+      if (root === c.root) {
+        counts.current++;
+        continue;
+      }
+      if (!old || (await merkleRoot(await encryptCopy(plain, c, old))) !== c.root) {
+        counts.unopenable++;
+        continue;
+      }
+      if (c.fetches > 0) {
+        counts.inFlight++;
+        continue;
+      }
+      const res = await db
+        .prepare("UPDATE storage_copies SET root = ? WHERE id = ? AND state = 'pending' AND fetches = 0 AND root = ?")
+        .bind(root, c.id, c.root)
+        .run();
+      if ((res.meta?.changes ?? 0) > 0) counts.rekeyed++;
+      else counts.inFlight++;
+    }
+  }
+  return counts;
 }
 
 export interface CopyReport {
