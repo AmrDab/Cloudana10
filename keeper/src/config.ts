@@ -59,6 +59,9 @@ const MISSING_FILE =
   "the file was added after this keeper was built (commit it, run `npm run sync-addresses` in keeper/, redeploy). " +
   "Refusing to start on Base mainnet.";
 
+/** Wallets (MetaMask) export keys without the 0x prefix that viem needs. */
+const hexKey = (k: string): Hex => (k.trim().startsWith("0x") ? k.trim() : `0x${k.trim()}`) as Hex;
+
 export function loadConfig(env: Env, addresses: unknown = baseAddresses): KeeperConfig {
   for (const k of ["API_URL", "CHAIN_ID", "POSTER_PRIVATE_KEY", "INTERNAL_API_KEY"] as const) {
     if (!env[k]) throw new Error(`missing binding ${k}`);
@@ -68,7 +71,7 @@ export function loadConfig(env: Env, addresses: unknown = baseAddresses): Keeper
   const kind = settlementKindFor(chainId);
   const claimChunk = env.CLAIM_CHUNK ? Number(env.CLAIM_CHUNK) : undefined;
   const minBalanceWei = parseEther(env.POSTER_MIN_BALANCE_ETH || DEFAULT_MIN_BALANCE_ETH);
-  const posterKey = env.POSTER_PRIVATE_KEY as Hex;
+  const posterKey = hexKey(env.POSTER_PRIVATE_KEY);
   const perChainRpc = (env as unknown as Record<string, string | undefined>)[`RPC_URL_${chainId}`];
 
   if (kind === "v2") {
@@ -96,7 +99,7 @@ export function loadConfig(env: Env, addresses: unknown = baseAddresses): Keeper
   }
   if (!perChainRpc) throw new Error(`missing binding RPC_URL_${chainId} (the Base mainnet RPC; RPC_URL is not used on mainnet)`);
   if (!env.VETOER_PRIVATE_KEY) throw new Error("missing secret VETOER_PRIVATE_KEY (the watcher's VETOER_ROLE key)");
-  const vetoerKey = env.VETOER_PRIVATE_KEY as Hex;
+  const vetoerKey = hexKey(env.VETOER_PRIVATE_KEY);
   const posterAddr = privateKeyToAccount(posterKey).address;
   const vetoerAddr = privateKeyToAccount(vetoerKey).address;
   if (posterAddr !== getAddress(poster)) {
