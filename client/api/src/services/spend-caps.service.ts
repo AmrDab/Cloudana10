@@ -130,6 +130,57 @@ export async function keysMonthToDate(owner: string, now = Date.now()): Promise<
   return out;
 }
 
+export interface Charge {
+  kind: "hosting" | "job";
+  id: string;
+  deploymentId?: string;
+  jobId?: string;
+  /** The deployment's name, or the job's work type. */
+  name: string;
+  amountUcld: number;
+  at: string;
+  /** The API key that created the deployment; null for a wallet session (jobs do not record a key). */
+  apiKeyId: string | null;
+}
+
+/**
+ * The owner's charges, newest first: each hosting bill (the deployment_bills rows month-to-date spend sums) and each
+ * compute job whose fee was captured (work_jobs.fee_captured_at, set in the same batch as the capture). Holds are not
+ * charges and are not listed.
+ */
+export async function listCharges(owner: string, limit: number, offset: number): Promise<{ charges: Charge[]; total: number }> {
+  const who = normalizeAddress(owner);
+  const db = getD1();
+  const [rows, count] = await Promise.all([
+    db
+      .prepare(
+        "SELECT 'hosting' AS kind, b.id AS id, b.deployment_id AS ref, d.name AS name, b.fee_ucld AS amount, b.billed_at AS at, d.created_by_key AS key_id " +
+          "FROM deployment_bills b LEFT JOIN deployments d ON d.id = b.deployment_id WHERE b.owner = ?1 " +
+          "UNION ALL SELECT 'job', id, id, work_type, price_ucld, fee_captured_at, NULL FROM work_jobs WHERE owner = ?1 AND fee_captured_at IS NOT NULL " +
+          "ORDER BY at DESC, id DESC LIMIT ?2 OFFSET ?3",
+      )
+      .bind(who, limit, offset)
+      .all<{ kind: "hosting" | "job"; id: string; ref: string; name: string | null; amount: number; at: number; key_id: string | null }>(),
+    db
+      .prepare(
+        "SELECT (SELECT COUNT(*) FROM deployment_bills WHERE owner = ?1) + " +
+          "(SELECT COUNT(*) FROM work_jobs WHERE owner = ?1 AND fee_captured_at IS NOT NULL) AS n",
+      )
+      .bind(who)
+      .first<{ n: number }>(),
+  ]);
+  const charges = (rows.results ?? []).map((r) => ({
+    kind: r.kind,
+    id: r.id,
+    ...(r.kind === "hosting" ? { deploymentId: r.ref } : { jobId: r.ref }),
+    name: r.name ?? "",
+    amountUcld: Number(r.amount),
+    at: new Date(Number(r.at)).toISOString(),
+    apiKeyId: r.key_id ?? null,
+  }));
+  return { charges, total: Number(count?.n ?? 0) };
+}
+
 export async function spendStatus(owner: string, now = Date.now()): Promise<SpendStatus> {
   const [cap, mtd] = await Promise.all([getSpendCap(owner), monthToDateUcld(owner, now)]);
   return { cap, monthToDateUcld: mtd, monthStartedAt: monthStart(now) };

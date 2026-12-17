@@ -19,7 +19,7 @@ const L = log.api;
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type TransactionSource = "stripe" | "crypto" | "promo";
+export type TransactionSource = "stripe" | "crypto" | "promo" | "test";
 
 export interface Transaction {
   id: string;
@@ -129,7 +129,7 @@ export function creditBalanceStatements(
     amount,
     source,
     timestamp: now,
-    description: `${source} deposit: +${amount} CLD`,
+    description: source === "test" ? `Test credits: +${amount} CLD` : `${source} deposit: +${amount} CLD`,
     metadata,
   };
   const db = getD1();

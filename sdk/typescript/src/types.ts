@@ -25,6 +25,27 @@ export interface SpendCap {
   updatedAt: number | null;
 }
 
+export interface Charge {
+  kind: "hosting" | "job";
+  /** The bill id (hosting) or the job id (job). */
+  id: string;
+  deploymentId?: string;
+  jobId?: string;
+  /** The deployment's name, or the job's work type. */
+  name: string;
+  amountUcld: number;
+  /** When it was charged (ISO 8601). */
+  at: string;
+  /** The API key that created the deployment; null for a wallet session or a job. */
+  apiKeyId: string | null;
+}
+
+export interface ChargeList {
+  /** Newest first. */
+  charges: Charge[];
+  pagination: { total: number; limit: number; offset: number; hasMore: boolean };
+}
+
 // ─── Network ───────────────────────────────────────────────────────────────────
 
 export interface NetworkRegion {
