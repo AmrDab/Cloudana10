@@ -62,6 +62,45 @@ Owner deploys with the fresh key → verify on Basescan → Safe and timelock ta
 on-chain) → seed the pool → switch the API and keeper to mainnet → one canary epoch with Cloudana's own jobs →
 open deposits.
 
+# Cloudflare independence (owner 2026-12-16: stay on Cloudflare for now; plan the exit as a milestone)
+
+Goal: Cloudana keeps running if Cloudflare suspends the account, has an outage or changes prices. Full plan:
+`deploy/selfhost/README.md` (runbook) and the design notes in #197–#200.
+
+## CF1 Code (done 2026-12-16, all off by default; production unchanged)
+- [x] Node agent: list of trusted instruction signers, API and relay URL failover, endpoint learning (#197, agent 1.21.0)
+- [x] Node relay and `*.cloudana.run` gateway, incl. SSH/WebSocket passthrough and SSRF guards (#198)
+- [x] API on Node + SQLite with nothing missing: disk artifacts, HTTP relay, GeoIP regions, maintenance mode,
+      webhook SSRF guard, secrets scripts, storage-key rotation (#200)
+- [x] Keeper on Node; `deploy/selfhost/` compose + Caddy (DNS-01 wildcard) + Litestream + promote/backup/firewall
+      scripts; CLI/SDK URL lists; CI builds and smoke-tests the stack (#199)
+- [ ] Small follow-ups: API SIGTERM handler; add 192.0.0/24 and 198.18/15 to `shared/node-http.ts`; DB-IP
+      attribution in the site footer (site change, shown before publishing)
+
+## CF2 Owner choices (when we start)
+- [ ] Servers: one server + off-site backups, or two servers at two providers (Computus R440 stays compute only)
+- [ ] S3-compatible bucket at a third provider for the database replica (not Cloudflare R2)
+- [ ] DNS provider with an API for DNS-01 (deSEC or Hetzner DNS)
+
+## CF3 Keys (before cutover)
+- [ ] Owner runs `scripts/selfhost/gen-secrets.mjs` on the server (keys never leave it) and pushes the same values to
+      the Worker with `scripts/set-api-secrets.mjs --from-file`
+- [ ] Agent release whose default signer list is [old, new]; wait until every node runs it
+- [ ] `POST /v1/admin/rekey` re-encrypts webhook secrets and pending copies under the new storage key
+
+## CF4 Rehearsal and cutover
+- [ ] Rehearsal on staging names: D1 export → SQLite, R2 → disk, e2e + local network sim + replay check, SSH/web via
+      the Node gateway, home node and R440 through the Node relay, backup drill, promote drill
+- [ ] Cutover (~30 min, announced): maintenance on → wait 60 s → final export + R2 sync → import → DNS to the
+      server → nodes reconnect → checks → maintenance off. Cloudflare kept idle 14 days as rollback, then deleted
+
+## CF5 DNS and registrar (owner)
+- [ ] Move the `cloudana.io` zone off Cloudflare (copy Microsoft 365 mail records exactly); transfer `cloudana.run`
+      out of Cloudflare Registrar (it forces Cloudflare nameservers)
+
+Tradeoff to accept when we go: no Cloudflare DDoS shield or global edge; the server provider's DDoS filtering and
+our rate limits replace it.
+
 # Hosting foundations: host any workload, anywhere (plan 2026-12-14; owner approved "go with your recommendations, start phase A")
 
 First user: Notcho's per-user desktop computers, moving off Fly Machines. Every item is generic.
