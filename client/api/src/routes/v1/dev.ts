@@ -5,6 +5,8 @@
  *   per 24 h, capped at 20 claims per 24 h per ASN (request.cf.asn, else GEOIP_DB_PATH; skipped where neither is there).
  *   Caps are rows in D1 `testnet_claims` taken with atomic upserts, so concurrent claims cannot all pass
  *   (KV is eventually consistent). A claim whose credit fails is released again. Credits have no monetary value.
+ *   Invited wallets (D1 `testnet_invites`, scripts/testnet-invites.mjs) skip the IP and ASN caps, so a beta group on one
+ *   office network or ISP can all claim; the once-per-wallet-per-day limit still applies to them.
  * 404 when neither flag is on, so the route does not exist on a value-bearing deployment.
  */
 import { createRoute, z } from "@hono/zod-openapi";
@@ -27,7 +29,7 @@ const creditsRoute = createRoute({
   path: "/dev/credits",
   tags: ["Dev"],
   description:
-    "Test credits: 10 CLD (no monetary value). Unlimited locally; on the public testnet once per wallet and once per IP per day, 20 per network (ASN) per day.",
+    "Test credits: 10 CLD (no monetary value). Unlimited locally; on the public testnet once per wallet and once per IP per day, 20 per network (ASN) per day. Invited wallets skip the IP and network caps (still once per wallet per day).",
   security: BEARER_AUTH,
   responses: responses({ 200: json(z.object({ status: z.literal("success"), balanceUcld: z.number().int() }), "Credited") }, 400, 401, 404, 429),
 });
@@ -76,17 +78,21 @@ devRouter.openapi(creditsRoute, async (c) => {
     };
     if (!(await claimDaily(walletKey, now))) return fail(c, "rate_limited", "Test credits are limited to once per day per wallet.");
     dailyTaken.push(walletKey);
-    if (!(await claimDaily(ipKey, now))) {
-      await release();
-      return fail(c, "rate_limited", "Test credits are limited to once per day per IP address.");
-    }
-    dailyTaken.push(ipKey);
-    if (asnKey) {
-      if (!(await claimCounted(asnKey, now, ASN_DAILY_CLAIM_CAP))) {
+    // Invited wallets (beta testers sharing an office network or ISP) skip the IP and ASN caps.
+    const invited = await db.prepare("SELECT 1 FROM testnet_invites WHERE wallet = ?").bind(wallet).first();
+    if (!invited) {
+      if (!(await claimDaily(ipKey, now))) {
         await release();
-        return fail(c, "rate_limited", "Test credits for this network are exhausted for today.");
+        return fail(c, "rate_limited", "Test credits are limited to once per day per IP address.");
       }
-      asnTaken = true;
+      dailyTaken.push(ipKey);
+      if (asnKey) {
+        if (!(await claimCounted(asnKey, now, ASN_DAILY_CLAIM_CAP))) {
+          await release();
+          return fail(c, "rate_limited", "Test credits for this network are exhausted for today.");
+        }
+        asnTaken = true;
+      }
     }
     try {
       const balanceUcld = await creditUcld(wallet, DEV_CREDITS_UCLD);

@@ -278,6 +278,8 @@ CREATE TABLE IF NOT EXISTS price_state (
 
 -- Testnet credit caps (routes/v1/dev.ts): one row per wallet / IP bucket / ASN-day, claimed with an atomic upsert.
 CREATE TABLE IF NOT EXISTS testnet_claims (key TEXT PRIMARY KEY, at INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 1);
+-- Testnet invite list (scripts/testnet-invites.mjs): lowercase wallets that skip the per-IP and per-ASN credit caps.
+CREATE TABLE IF NOT EXISTS testnet_invites (wallet TEXT PRIMARY KEY, note TEXT, added_at INTEGER NOT NULL);
 -- Node request nonces (middleware/node-auth.ts): INSERT … ON CONFLICT DO NOTHING makes the replay check atomic.
 CREATE TABLE IF NOT EXISTS node_nonces (key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_node_nonces_expires ON node_nonces(expires_at);
