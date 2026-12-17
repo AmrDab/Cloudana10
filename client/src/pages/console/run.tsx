@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { BrainCircuit, Check, ChevronDown, ChevronsUpDown, Coins, Cpu, Download, FlaskConical, Inbox, Loader2, MonitorPlay, Play, Rocket, Server, ShieldCheck, Wallet, X } from "lucide-react";
+import { BrainCircuit, Check, ChevronDown, ChevronsUpDown, Coins, Cpu, Download, FlaskConical, Inbox, Loader2, MonitorPlay, Play, Receipt, Rocket, Server, ShieldCheck, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api, ApiError, cld, int, jobPriceUcld } from "@/lib/cld";
 import { useNetwork } from "@/hooks/useNetwork";
@@ -15,7 +15,7 @@ import {
   btn, Bone, Empty, Hash, JobChip, MonoLabel, PageHeader, Panel, PanelHeader, RelTime, Updated, Unavailable,
   freshRow, useDelayed, useFreshIds,
 } from "@/components/console/primitives";
-import { isUnavailable, useAccount, useJob, useJobs, useSession, type JobSummary } from "@/components/console/data";
+import { isUnavailable, useAccount, useCharges, useJob, useJobs, useSession, type JobSummary } from "@/components/console/data";
 import { errText, signInWithToast } from "@/components/console/actions";
 import { downloadJson, freivalds, loadInputs, randMatrix, saveInputs } from "@/components/console/matmul";
 import DeployTab from "@/pages/console/deploy";
@@ -102,6 +102,7 @@ function ComputeTab() {
         <Balance />
       </div>
       <MyJobs />
+      <Charges />
     </>
   );
 }
@@ -416,6 +417,48 @@ function MyJobs() {
             ))}
           </ul>
         </>
+      )}
+    </Panel>
+  );
+}
+
+// ── Charges ────────────────────────────────────────────────────────────────
+function Charges() {
+  const session = useSession();
+  const q = useCharges();
+  const charges = q.data ?? [];
+  const bone = useDelayed(q.isLoading);
+
+  return (
+    <Panel className="mt-6 overflow-hidden">
+      <PanelHeader title="Charges" kicker="Spend" right={session && <Updated at={q.dataUpdatedAt || null} offline={q.isError} />} />
+      {!session ? (
+        <Empty icon={Inbox} title="Sign in to see what your deployments and jobs cost." action={<button className={btn.ghost} onClick={() => signInWithToast()}>Sign in</button>} />
+      ) : q.isError && !q.data ? (
+        isUnavailable(q.error) ? <Unavailable what="Your charges" /> : <Empty icon={X} title={errText(q.error)} />
+      ) : q.isLoading ? (
+        bone ? <JobBones /> : <div className="h-[230px]" />
+      ) : charges.length === 0 ? (
+        <Empty icon={Receipt} title="No charges yet." />
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-line text-left">
+              {["Date", "What", "Amount"].map((h, i) => (
+                <th key={h} className={cn("px-5 py-2.5 font-mono text-[11px] font-normal uppercase tracking-[.08em] text-faint", i === 2 && "text-right")}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {charges.map((c) => (
+              <tr key={`${c.kind}:${c.id}`} className="border-b border-line last:border-0">
+                <td className="px-5 py-2.5"><RelTime ms={Date.parse(c.at)} /></td>
+                <td className="px-5 py-2.5 text-muted-foreground">{c.kind === "hosting" ? "Hosting" : "Job"} · <span className="text-text">{c.name}</span></td>
+                <td className="px-5 py-2.5 text-right font-mono text-[13px] tabular-nums text-muted-foreground">{cld(c.amountUcld)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
     </Panel>
   );

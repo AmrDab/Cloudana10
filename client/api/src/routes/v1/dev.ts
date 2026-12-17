@@ -12,7 +12,7 @@ import { getEnv } from "../../config/env.js";
 import { ok, fail } from "../../lib/http.js";
 import { getD1 } from "../../lib/storage.js";
 import { ipBucket, trustedClientIp } from "../../middleware/rate-limit.js";
-import { creditUcld } from "../../services/balance.service.js";
+import { creditBalanceStatements, getBalanceUcld, UCLD_PER_CLD } from "../../services/balance.service.js";
 import { requestAsn } from "../../services/regions.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 
@@ -53,6 +53,12 @@ async function claimCounted(key: string, now: number, cap: number): Promise<bool
   return (r.meta?.changes ?? 0) > 0;
 }
 
+/** Credit the test credits with their row in the payments history, in one batch (as a deposit is). */
+async function creditTest(wallet: string): Promise<number> {
+  await getD1().batch(creditBalanceStatements(wallet, DEV_CREDITS_UCLD / UCLD_PER_CLD, "test").statements);
+  return (await getBalanceUcld(wallet)).balanceUcld;
+}
+
 devRouter.openapi(creditsRoute, async (c) => {
   const env = getEnv();
   if (!env.DEV_MODE && !env.TESTNET_CREDITS) return fail(c, "not_found", "Not found");
@@ -89,13 +95,13 @@ devRouter.openapi(creditsRoute, async (c) => {
       asnTaken = true;
     }
     try {
-      const balanceUcld = await creditUcld(wallet, DEV_CREDITS_UCLD);
+      const balanceUcld = await creditTest(wallet);
       return ok(c, { balanceUcld });
     } catch (err) {
       await release();
       throw err;
     }
   }
-  const balanceUcld = await creditUcld(wallet, DEV_CREDITS_UCLD);
+  const balanceUcld = await creditTest(wallet);
   return ok(c, { balanceUcld });
 });

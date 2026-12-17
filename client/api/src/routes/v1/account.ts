@@ -1,11 +1,12 @@
 /**
- * GET /v1/account — the signed-in wallet's credits in µCLD; GET/PUT/DELETE /v1/account/spend-cap — its monthly hosting
+ * GET /v1/account — the signed-in wallet's credits in µCLD; GET /v1/account/charges — what it has been charged, item by
+ * item; GET/PUT/DELETE /v1/account/spend-cap — its monthly hosting
  * cap; GET/PUT/DELETE /v1/account/webhook and POST /v1/account/webhook/test — its spend webhook (wallet session only).
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { fail, ok } from "../../lib/http.js";
 import { getBalanceUcld } from "../../services/balance.service.js";
-import { clearSpendCap, monthStart, monthToDateUcld, setSpendCap, spendStatus } from "../../services/spend-caps.service.js";
+import { clearSpendCap, listCharges, monthStart, monthToDateUcld, setSpendCap, spendStatus } from "../../services/spend-caps.service.js";
 import { usdToUcld } from "../../services/deployment-spec.js";
 import { deleteWebhook, getWebhook, sendTestEvent, setWebhook, WEBHOOK_URL_MAX, webhookUrlProblem } from "../../services/webhooks.service.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
@@ -32,6 +33,57 @@ accountRouter.openapi(accountRoute, async (c) => {
   const address = c.get("jwtPayload").sub;
   const { balanceUcld, heldUcld } = await getBalanceUcld(address);
   return ok(c, { address, balanceUcld, heldUcld });
+});
+
+// ── Charges ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// Wallet session or a read key (scopeFor: GET under /v1/account is "read").
+
+const chargesRoute = createRoute({
+  method: "get",
+  path: "/account/charges",
+  tags: ["Account"],
+  description:
+    "What you have been charged, newest first: each hosting bill of your deployments and each compute job whose fee was " +
+    "captured. Credits held for running work are not charges until billed. Page with `limit` (≤ 200, default 50) and `offset`.",
+  security: BEARER_AUTH,
+  request: {
+    query: z.object({
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+      offset: z.coerce.number().int().min(0).optional(),
+    }),
+  },
+  responses: responses(
+    {
+      200: json(
+        z.object({
+          status: z.literal("success"),
+          charges: z.array(
+            z.object({
+              kind: z.enum(["hosting", "job"]),
+              id: z.string().openapi({ description: "The bill id (hosting) or the job id (job)" }),
+              deploymentId: z.string().optional(),
+              jobId: z.string().optional(),
+              name: z.string().openapi({ description: "The deployment's name, or the job's work type" }),
+              amountUcld: z.number().int(),
+              at: z.string().openapi({ description: "When it was charged (ISO 8601)" }),
+              apiKeyId: z.string().nullable().openapi({ description: "The API key that created the deployment; null for a wallet session or a job" }),
+            }),
+          ),
+          pagination: z.object({ total: z.number().int(), limit: z.number().int(), offset: z.number().int(), hasMore: z.boolean() }),
+        }),
+        "Charges, newest first",
+      ),
+    },
+    400,
+    401,
+    403,
+  ),
+});
+
+accountRouter.openapi(chargesRoute, async (c) => {
+  const { limit = 50, offset = 0 } = c.req.valid("query");
+  const { charges, total } = await listCharges(c.get("jwtPayload").sub, limit, offset);
+  return ok(c, { charges, pagination: { total, limit, offset, hasMore: offset + charges.length < total } });
 });
 
 // ── Monthly hosting spend cap (docs/SPEND_CAPS.md) ────────────────────────────────────────────────────────────────

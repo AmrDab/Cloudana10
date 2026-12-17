@@ -71,6 +71,13 @@ describe("request building", () => {
     expect(m.calls[0]!.url).toBe("http://127.0.0.1:7002/v1/account/spend-cap");
   });
 
+  it("pages the account's charges with limit and offset", async () => {
+    const m = mockFetch(success({ charges: [], pagination: { total: 0, limit: 10, offset: 20, hasMore: false } }));
+    const r = await new Cloudana({ apiKey: apiKey(), fetch: m.fetch }).account.charges({ limit: 10, offset: 20 });
+    expect(r.pagination.total).toBe(0);
+    expect(m.calls[0]).toMatchObject({ url: "https://api.cloudana.io/v1/account/charges?limit=10&offset=20", method: "GET" });
+  });
+
   it("builds each typed method's method, path, query and body", async () => {
     const m = mockFetch(
       success({ nodesOnline: 1 }),

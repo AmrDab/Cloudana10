@@ -56,6 +56,7 @@ answered; a 4xx is never sent elsewhere. https only; plain http just for localho
 |---|---|
 | `account.get()` | `GET /v1/account` — balance and held credits (µCLD) |
 | `account.spendCap()` | `GET /v1/account/spend-cap` |
+| `account.charges({ limit?, offset? })` | `GET /v1/account/charges` — hosting bills and job fees, newest first |
 | `network.get()` | `GET /v1/network` — nodes, regions, prices (public) |
 | `templates.list()` | `GET /v1/templates` (public) |
 | `deployments.quote(body)` | `POST /v1/quote` |

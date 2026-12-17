@@ -2,6 +2,7 @@ import { CloudanaError } from "./errors.js";
 import { webhooks } from "./webhooks.js";
 import type {
   Account,
+  ChargeList,
   CreateDeploymentBody,
   CreateJobBody,
   CreatedDeployment,
@@ -337,6 +338,11 @@ class AccountResource extends Resource {
   /** The account's monthly hosting cap and month-to-date spend (needs `read`). A key can read it, never change it. */
   spendCap(opts?: RequestOptions): Promise<SpendCap> {
     return this.c.request("GET", "/v1/account/spend-cap", undefined, opts);
+  }
+
+  /** What the account was charged, newest first: hosting bills and job fees (needs `read`). `limit` ≤ 200, default 50. */
+  charges(params: { limit?: number; offset?: number } = {}, opts: RequestOptions = {}): Promise<ChargeList> {
+    return this.c.request("GET", "/v1/account/charges", undefined, { ...opts, query: { ...opts.query, limit: params.limit, offset: params.offset } });
   }
 }
 

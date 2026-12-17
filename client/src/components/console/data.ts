@@ -69,6 +69,18 @@ export function useJobs() {
   });
 }
 
+export type Charge = { kind: "hosting" | "job"; id: string; name: string; amountUcld: number; at: string };
+/** The newest 50 charges: hosting bills and job fees. */
+export function useCharges() {
+  const s = useSession();
+  return useQuery({
+    queryKey: ["cld", "charges", s?.address],
+    queryFn: () => api<{ charges: Charge[] }>("/account/charges", { auth: true }).then((r) => r.charges),
+    enabled: !!s,
+    ...poll(30_000),
+  });
+}
+
 export function useJob(id: string | null, status?: string) {
   const s = useSession();
   return useQuery({
