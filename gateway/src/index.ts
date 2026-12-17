@@ -59,7 +59,13 @@ export type RelayStub = { fetch(input: string, init?: RequestInit): Promise<Resp
 
 /** Test seams: fetch and the route cache (caches.default on Workers). */
 export interface Deps {
+  /** The Cloudana API (route, SSH lookups): trusted. */
   fetch: typeof fetch;
+  /**
+   * A legacy direct node origin (an address a node reported): untrusted. The Node server passes a fetch that refuses
+   * non-public addresses; absent (the Worker, where Cloudflare cannot reach private ranges) → `fetch`.
+   */
+  originFetch?: typeof fetch;
   cache: Pick<Cache, "match" | "put"> | null;
   waitUntil?: (p: Promise<unknown>) => void;
   /** The relay object of `node`; null when no relay is bound. */
@@ -316,7 +322,8 @@ async function serve(request: Request, url: URL, id: string, route: Route, endpo
     return viaRelay(request, url, { id, site, endpoint, keyed: route.auth === "key" }, route.targets, deps, isolatedContentDomain(env));
   }
   if (route.state !== "running" || !route.endpoint) return notRunning(id, route.state, false);
-  if (!isPublicHttpEndpoint(route.endpoint)) {
+  // Never the API's own origin either: the gateway's requests there carry its standing.
+  if (!isPublicHttpEndpoint(route.endpoint) || new URL(route.endpoint).origin === new URL(env.API_URL ?? DEFAULT_API).origin) {
     return errorPage(502, "Bad origin", "The node reported an address this gateway will not reach.", id);
   }
 
@@ -342,7 +349,7 @@ async function serve(request: Request, url: URL, id: string, route: Route, endpo
   const timer = setTimeout(() => abort.abort(), ORIGIN_TIMEOUT_MS);
   let upstream: Response;
   try {
-    upstream = await deps.fetch(target.toString(), { method: request.method, headers, redirect: "manual", signal: abort.signal, cf: { cacheTtl: 0 } });
+    upstream = await (deps.originFetch ?? deps.fetch)(target.toString(), { method: request.method, headers, redirect: "manual", signal: abort.signal, cf: { cacheTtl: 0 } });
   } catch {
     return errorPage(503, "Site unreachable", "The node serving this site did not answer in time.", id, { "retry-after": "30" });
   } finally {

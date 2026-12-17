@@ -176,7 +176,6 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
   const trusted = new Set((opts.trustedProxies ?? ["127.0.0.1", "::1"]).map(normalizeAddress));
   const relayBase = opts.relayInternalUrl?.replace(/\/$/, "") ?? null;
   const internalKey = env.INTERNAL_API_KEY ?? "";
-  const apiBase = (env.API_URL ?? "https://api.cloudana.io").replace(/\/$/, "");
   /** Responses that stand for "the relay accepted the upgrade" (handle() passes them through untouched). */
   const upgraded = new WeakSet<Response>();
 
@@ -210,12 +209,15 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
         },
       };
     };
-    // The API is ours; anything else handle() fetches is a legacy node origin a tenant reported, so it must be public.
-    const fetchFor = (input: string | URL | Request, init: RawFetchInit = {}) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      return rawFetch(input, url.startsWith(`${apiBase}/`) ? init : { ...init, publicOnly: true });
+    // The API is trusted; a legacy node origin (an address a node reported) must always be public.
+    const originFetch = (input: string | URL | Request, init: RawFetchInit = {}) => rawFetch(input, { ...init, publicOnly: true });
+    return {
+      fetch: rawFetch as unknown as typeof fetch,
+      originFetch: originFetch as unknown as typeof fetch,
+      cache: cache as unknown as Deps["cache"],
+      waitUntil,
+      relay,
     };
-    return { fetch: fetchFor as unknown as typeof fetch, cache: cache as unknown as Deps["cache"], waitUntil, relay };
   }
 
   /** The relay's /stream upgrade with the visitor's handshake fields; a 101 is held until handle() returns. */

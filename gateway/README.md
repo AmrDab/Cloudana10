@@ -67,8 +67,9 @@ gets from Cloudflare:
 
 Bodies are passed on as sent: the Node server uses a `node:http` client, not the built-in `fetch`, which would decompress
 an app's gzip body but keep its `Content-Encoding`. Legacy direct origins (a host a node reported) are fetched only when
-the name is not single-label and every address it resolves to is public (no loopback, private, link-local, CGNAT or
-unspecified address); the API and the relay are not restricted. Upgrade requests that are not spliced to the relay get
+the name is not single-label and every address it resolves to is public (IPv4: no loopback, private, link-local, CGNAT,
+unspecified or reserved; IPv6: global unicast only, without NAT64, 6to4, Teredo or documentation ranges) and is not the
+API's own origin. They go through a separate `originFetch` dep; the API and the relay use the unguarded one. Upgrade requests that are not spliced to the relay get
 an ordinary streamed response; malformed WebSocket handshakes get 400 before the API is asked.
 
 ```bash

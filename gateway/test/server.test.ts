@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
-import { isPrivateAddress, publicOnlyLookup, rawFetch } from "../../shared/node-http.js";
+import { ipv6Bytes, isPrivateAddress, publicOnlyLookup, rawFetch } from "../../shared/node-http.js";
 import { startGateway, MemoryCache, MemoryRateLimiter, KEY_LIMIT, type Gateway, type GatewayOptions } from "../src/server.js";
 
 const DOMAIN = "cloudana.run";
@@ -19,6 +19,7 @@ const EP = "33333333-3333-4333-8333-333333333333";
 const WS_ID = "44444444-4444-4444-8444-444444444444";
 const OFF = "55555555-5555-4555-8555-555555555555";
 const LEG = "77777777-7777-4777-8777-777777777777";
+const LEG_API = "88888888-8888-4888-8888-888888888888";
 const TOKEN = "cld_sk_" + randomBytes(24).toString("hex");
 const EP_KEY = "cld_ek_" + randomBytes(24).toString("hex");
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -353,6 +354,28 @@ describe("review fixes", () => {
     for (const ip of ["93.184.216.34", "172.32.0.1", "100.128.0.1", "8.8.8.8", "2606:4700::1111"]) expect(isPrivateAddress(ip), ip).toBe(false);
   });
 
+  it("isPrivateAddress (IPv6): only global unicast 2000::/3 minus the special ranges; mapped IPv4 judged by its IPv4", () => {
+    const refused = {
+      "unspecified": "::", "loopback": "::1", "IPv4-compatible dotted": "::1.2.3.4", "IPv4-compatible hex": "::a00:1",
+      "mapped private dotted": "::ffff:10.0.0.1", "mapped loopback hex": "::ffff:7f00:1", "NAT64": "64:ff9b::808:808",
+      "NAT64 dotted": "64:ff9b::8.8.8.8", "local NAT64": "64:ff9b:1::1", "6to4": "2002:c000:204::1", "Teredo": "2001::1",
+      "Teredo full": "2001:0:4136:e378:8000:63bf:3fff:fdd2", "IETF special": "2001:1::1", "documentation": "2001:db8::1",
+      "documentation 3fff": "3fff::1", "ULA": "fd12:3456::1", "ULA fc": "fc00::1", "link-local": "fe80::1",
+      "multicast": "ff02::1", "bracketed loopback": "[::1]", "zone id": "fe80::1%eth0", "garbage": "not-an-ip",
+    };
+    for (const [what, ip] of Object.entries(refused)) expect(isPrivateAddress(ip), what).toBe(true);
+    for (const ip of ["2606:4700::1111", "2a00:1450:4001::1", "2001:4860:4860::8888", "2c0f:fb50::1", "::ffff:8.8.8.8", "::ffff:808:808"]) {
+      expect(isPrivateAddress(ip), ip).toBe(false);
+    }
+  });
+
+  it("ipv6Bytes expands :: and dotted tails", () => {
+    expect([...ipv6Bytes("::1")!]).toEqual([...Array(15).fill(0), 1]);
+    expect([...ipv6Bytes("::ffff:1.2.3.4")!].slice(10)).toEqual([0xff, 0xff, 1, 2, 3, 4]);
+    expect([...ipv6Bytes("2001:db8::")!].slice(0, 4)).toEqual([0x20, 0x01, 0x0d, 0xb8]);
+    expect(ipv6Bytes("1.2.3.4")).toBeNull();
+  });
+
   it("publicOnlyLookup refuses a name that resolves to any non-public address", async () => {
     const resolveWith = (addrs: string[]) =>
       new Promise<unknown>((ok) =>
@@ -377,6 +400,15 @@ describe("review fixes", () => {
     expect((await rawFetch(`http://127.0.0.1:${port}/`)).status).toBe(200); // internal calls are not guarded
     expect(hits).toBe(1);
     local.close();
+  });
+
+  it("a legacy route on the API's own origin is refused (502), never fetched", async () => {
+    const before = apiCalls.length;
+    routes[LEG_API] = { state: "running", kind: "static", relayed: false, endpoint: `${apiUrl}/v1/deployments/${CT}/route` };
+    const g = await start();
+    const res = await visit(g, LEG_API, "/");
+    expect(res.status).toBe(502);
+    expect(apiCalls.slice(before).map((c) => c.path)).toEqual([`/v1/deployments/${LEG_API}/route`]);
   });
 
   it("a legacy route naming an internal host is refused (503 page), never fetched", async () => {

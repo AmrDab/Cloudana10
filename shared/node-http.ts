@@ -126,23 +126,54 @@ const V4_PRIVATE: [number, number, number][] = [
   [0, -1, -1], [10, -1, -1], [127, -1, -1], [100, 64, 127], [169, 254, 254], [172, 16, 31], [192, 168, 168],
 ];
 
-/** Loopback, private, link-local, CGNAT, unspecified, multicast/reserved (IPv4 and IPv6, v4-mapped included). */
+/** An IPv6 address as its 16 bytes (embedded dotted IPv4 tails included); null if it is not one. */
+export function ipv6Bytes(addr: string): Uint8Array | null {
+  if (!net.isIPv6(addr)) return null;
+  let s = addr;
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(s);
+  if (v4) {
+    const [p0, p1, p2, p3] = v4.slice(1).map(Number);
+    s = s.slice(0, v4.index) + `${((p0 << 8) | p1).toString(16)}:${((p2 << 8) | p3).toString(16)}`;
+  }
+  const [head, rest] = s.split("::");
+  const h = head ? head.split(":") : [];
+  const r = rest === undefined ? null : rest ? rest.split(":") : [];
+  const groups = r === null ? h : [...h, ...Array<string>(8 - h.length - r.length).fill("0"), ...r];
+  if (groups.length !== 8) return null;
+  const out = new Uint8Array(16);
+  groups.forEach((g, i) => {
+    const v = parseInt(g, 16);
+    out[2 * i] = v >> 8;
+    out[2 * i + 1] = v & 0xff;
+  });
+  return out;
+}
+
+function isPrivateV4(a: string): boolean {
+  const [o1, o2] = a.split(".").map(Number);
+  if (o1 >= 224) return true;
+  return V4_PRIVATE.some(([f, lo, hi]) => o1 === f && (lo < 0 || (o2 >= lo && o2 <= hi)));
+}
+
+/**
+ * true unless `ip` is a public unicast address. IPv4: loopback, private, link-local, CGNAT, unspecified and
+ * multicast/reserved are refused. IPv6: an IPv4-mapped address (::ffff:0:0/96) is judged by its IPv4; otherwise only
+ * global unicast 2000::/3 is allowed, minus 2001::/23 (IETF special purpose, Teredo included), 2001:db8::/32 and
+ * 3fff::/20 (documentation) and 2002::/16 (6to4). That refuses ::, ::1, ::/96, 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64),
+ * fc00::/7, fe80::/10 and ff00::/8. Anything that is not an address is refused.
+ */
 export function isPrivateAddress(ip: string): boolean {
   const a = ip.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
-  if (mapped) return isPrivateAddress(mapped[1]);
-  if (net.isIPv4(a)) {
-    const [o1, o2] = a.split(".").map(Number);
-    if (o1 >= 224) return true;
-    return V4_PRIVATE.some(([f, lo, hi]) => o1 === f && (lo < 0 || (o2 >= lo && o2 <= hi)));
-  }
-  if (net.isIPv6(a)) {
-    if (a === "::" || a === "::1") return true;
-    if (/^::ffff:/.test(a)) return true; // a mapped form we could not read as dotted v4
-    const first = parseInt(a.split(":")[0] || "0", 16);
-    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
-  }
-  return true; // not an address at all: refuse
+  if (net.isIPv4(a)) return isPrivateV4(a);
+  const b = ipv6Bytes(a);
+  if (!b) return true;
+  if (b.subarray(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff) return isPrivateV4(b.subarray(12).join("."));
+  if ((b[0] & 0xe0) !== 0x20) return true;
+  if (b[0] === 0x20 && b[1] === 0x01 && (b[2] & 0xfe) === 0) return true;
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) return true;
+  if (b[0] === 0x20 && b[1] === 0x02) return true;
+  if (b[0] === 0x3f && b[1] === 0xff && (b[2] & 0xf0) === 0) return true;
+  return false;
 }
 
 type Resolver = (hostname: string, options: dns.LookupAllOptions, cb: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void) => void;
