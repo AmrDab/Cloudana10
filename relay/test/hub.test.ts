@@ -71,6 +71,20 @@ describe("StreamHub", () => {
     expect(hub.open).toBe(0);
   });
 
+  it("refuses an informational (1xx) status from the node as upstream instead of throwing", async () => {
+    for (const status of [100, 101, 103]) {
+      const { hub, ctl, node } = setup();
+      const p = hub.proxy({ dep: "d1", cls: "site", method: "GET", path: "/", headers: [], body: null });
+      await tick();
+      const s = (ctl()[0] as { s: number }).s;
+      expect(() => node({ t: "res", s, status, h: [] })).not.toThrow();
+      const res = await p;
+      expect([res.status, res.headers.get("x-relay-error")]).toEqual([502, "upstream"]);
+      expect(ctl().some((m) => m.t === "cancel" && m.s === s)).toBe(true);
+      expect(hub.open).toBe(0);
+    }
+  });
+
   it("maps a node error before the head to a relay error the gateway can act on", async () => {
     const { hub, node } = setup();
     const p = hub.proxy({ dep: "d1", cls: "site", method: "GET", path: "/", headers: [], body: null });

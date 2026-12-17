@@ -2,7 +2,7 @@
 // (raw for SSH, WebSocket passthrough) against a scripted node.
 import { describe, it, expect, vi } from "vitest";
 import { StreamHub, STREAM_BUFFER_BYTES } from "../src/hub.js";
-import { FrameReader, RawBridge, WsBridge, acceptKey, closeCode, encodeFrame, type Peer } from "../src/bridge.js";
+import { FrameReader, RawBridge, WsBridge, acceptKey, closeCode, encodeFrame, utf8Prefix, type Peer } from "../src/bridge.js";
 import {
   LINGER_MS,
   MAX_STREAMS,
@@ -358,5 +358,31 @@ describe("WsBridge (web passthrough)", () => {
     expect(f.opcode).toBe(8);
     expect(new DataView(f.payload.buffer, f.payload.byteOffset).getUint16(0)).toBe(1001);
     expect(ctl().at(-1)).toEqual({ t: "end", s: 1 });
+  });
+});
+
+describe("close reasons", () => {
+  const bytes = (t: string) => new TextEncoder().encode(t).byteLength;
+  it("are cut to at most 123 UTF-8 bytes, never inside a character", () => {
+    expect(utf8Prefix("short", 123)).toBe("short");
+    const cut = utf8Prefix("é".repeat(100), 123);
+    expect([cut.length, bytes(cut)]).toEqual([61, 122]);
+    const emoji = utf8Prefix("x" + "\u{1F600}".repeat(40), 123);
+    expect(bytes(emoji)).toBeLessThanOrEqual(123);
+    expect(emoji.endsWith("\u{1F600}")).toBe(true);
+  });
+
+  it("a long multi-byte reason still closes the client with a valid reason", async () => {
+    const hub = new StreamHub(() => {});
+    const st = hub.openStream("d", "ssh");
+    st.control({ t: "opened", s: st.s });
+    let closed: { code: number; reason: string } | null = null;
+    new RawBridge(st, { send: () => {}, close: (code, reason) => {
+      if (bytes(reason) > 123) throw new Error("ws would throw");
+      closed = { code, reason };
+    } });
+    st.onClose("é".repeat(200) as never);
+    expect(closed).not.toBeNull();
+    expect(bytes(closed!.reason)).toBeLessThanOrEqual(123);
   });
 });

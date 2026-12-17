@@ -1,0 +1,6 @@
+# Build context is the repo root; ship only what the Node relay needs.
+*
+!relay/package.json
+!relay/package-lock.json
+!relay/src
+!shared/*.ts

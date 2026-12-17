@@ -10,7 +10,8 @@
       "ES2022"
     ],
     "types": [
-      "@cloudflare/workers-types"
+      "@cloudflare/workers-types",
+      "node"
     ]
   },
   "include": [
@@ -19,6 +20,7 @@
   ],
   "exclude": [
     "test/workerd.e2e.ts",
-    "test/workerd.streams.e2e.ts"
+    "test/workerd.streams.e2e.ts",
+    "test/server.agent.test.ts"
   ]
 }
