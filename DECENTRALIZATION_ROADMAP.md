@@ -54,6 +54,7 @@ The states are **FAIL** (the network stops), **PARTIAL** (new work stops but eve
 - **Verifier quorum.** Browser and node verifiers sign attestations; an epoch needs a quorum of independent attestations before finalize, moving verification out of the orchestrator alone.
 - **Pull-based assignment.** Nodes pull from a published, seeded queue instead of being told what to run; the draw is verifiable by the node before it starts, so the orchestrator can no longer steer work.
 - **Groth16 verifier on-chain** for PoUW certificates; the orchestrator leaves the verification path.
+- **No single hosting provider.** The API, relay, gateway and keeper run today on Cloudflare. Each also runs from plain containers on servers we control (`deploy/selfhost/`), and nodes, the CLI and the SDKs fail over between endpoints; moving off Cloudflare is a planned cutover, not a rewrite.
 
 **Litmus: PARTIAL → PASS.** Posting, verification and assignment each survive the loss of any single party.
 **Exit:** an epoch posted and finalized with the team's poster offline; a challenge slashes a wrong poster on mainnet; team-operated nodes under 20 % of capacity.
