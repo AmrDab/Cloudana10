@@ -65,11 +65,15 @@ An owner can register one https URL that hears about spend.
 
 All four need the wallet session; no API key reaches them, whatever its scopes. The URL must be https on the default
 port (443), at most 2048 characters, with a public host name: no IP address, no `localhost`, `.local`, `.internal`
-or similar names, no user name or password. The name is not resolved, so DNS that points at a private address is not
-caught; the Worker cannot reach private networks. The Node runtime (local development and self-hosted servers,
-`client/api/README.md` "Run without Cloudflare") can: a self-hosted API must run where its outbound traffic cannot reach
-private services (its own relay, databases, cloud metadata), e.g. a container network whose egress firewall drops
-private ranges, until delivery checks the resolved address itself.
+or similar names, no user name or password. These checks run when the URL is set; the name is not resolved then. At
+delivery: the Worker's fetch cannot reach private networks. The Node runtime (local development and self-hosted
+servers, `client/api/README.md` "Run without Cloudflare") delivers through `src/lib/public-https.ts`: an IP literal or a
+single-label name is refused, and every address the name resolves to is checked inside the connection's own DNS lookup,
+which hands the socket exactly the addresses it checked (so DNS rebinding cannot swap in another one). A name that
+resolves to any loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10), CGNAT
+(100.64/10), unspecified, multicast or reserved address, also in IPv4-mapped or NAT64 form, is not contacted; the
+delivery fails as "does not resolve to a public address". Redirects are never followed on either runtime: a 3xx answer
+is a failed delivery.
 
 **Events.**
 

@@ -132,18 +132,24 @@ without the binding). Everything else (`JWT_SECRET`, `INTERNAL_API_KEY`, `INSTRU
 | `API_URLS` | — | Comma list of public API URLs (https), published in `GET /v1/network` as `endpoints.api` (absent when unset) |
 | `RELAY_URLS` | `RELAY_URL` | Comma list of relay URLs (wss), published as `endpoints.relay`; the relay ticket answers `urls` (this list) and `url` (its first entry) |
 | `STORAGE_KEK_OLD` | — | During a KEK rotation only: the previous key, still tried when opening sealed values; `POST /v1/admin/rekey` moves them to `STORAGE_KEK`, then unset it |
+| — | Workers' private-network isolation | Spend webhooks are always delivered through `src/lib/public-https.ts` (public addresses only, checked at connect time; docs/SPEND_CAPS.md) |
 | `NODE_CRON_ENABLED` | wrangler `[triggers]` | The Worker's cron jobs on a 60 s timer (default on) |
 | `PORT` | — | Listen port (default 7002) |
 
 Operator routes (both runtimes, `X-Internal-Key`):
 
 - `POST /v1/admin/maintenance {"on": true|false}` — read-only mode for a cutover. While on, every non-GET/HEAD request
-  except admin routes (and other `X-Internal-Key` calls) and node heartbeats answers 503 `maintenance`; the keeper's
-  epoch close is refused; the cron runs no job. Stored in `schema_meta`; each isolate sees a change within 5 s, so wait
+  except admin routes (and other `X-Internal-Key` calls) and node heartbeats answers 503 `maintenance`; a heartbeat
+  updates the node's `last_seen` only and hands out an empty signed body (no duties, draws, assignments, storage or
+  egress work), so nodes stay online and keep running what they have; the keeper's epoch close is refused; the cron runs
+  no job. Stored in `schema_meta`; each isolate sees a change within 5 s, so wait
   that long before treating the database as frozen.
 - `POST /v1/admin/rekey` — after setting a new `STORAGE_KEK` with the old one as `STORAGE_KEK_OLD`: seals every webhook
   secret again under the new key and moves never-downloaded pending storage copies to it. Idempotent; it reports
   counts. When `unopenable` and `inFlight` are 0 (copies in flight settle within an hour), unset `STORAGE_KEK_OLD`.
+
+Known limit: relay tickets are single-use per relay (each relay keeps its own nonces), so with several relays behind
+`RELAY_URLS` a ticket could open one socket at each. Acceptable while one relay is live at a time.
 
 Secrets for the servers: `node scripts/selfhost/gen-secrets.mjs <new file>` (owner, on the server) writes the five
 secrets to a new mode-0600 file and prints only the instruction signer address; `node scripts/set-api-secrets.mjs

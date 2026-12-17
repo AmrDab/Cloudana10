@@ -1,7 +1,8 @@
 /**
  * Maintenance mode (read-only switch for a cutover): POST /v1/admin/maintenance {on} stores schema_meta('maintenance').
  * While on, the API answers every write (non-GET/HEAD) with 503 `maintenance`, except admin routes (X-Internal-Key) and
- * node heartbeats; the keeper's epoch close is refused too, and the cron runs no job (every one of them writes). GET
+ * node heartbeats (which then write last_seen only: routes/v1/nodes.ts); the keeper's epoch close is refused too, and
+ * the cron runs no job (every one of them writes). GET
  * /health reports it. Works on both runtimes: each isolate re-reads the flag at most every MAINTENANCE_CACHE_MS (5 s),
  * so on the Worker wait that long after switching it on before treating the database as frozen.
  */

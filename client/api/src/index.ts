@@ -25,6 +25,8 @@ import { fsArtifacts, setArtifactStore } from "./lib/artifacts.js";
 import { relayOverHttp, setRelay } from "./lib/relay.js";
 import { setGeoLookup } from "./services/regions.js";
 import { maintenanceOn } from "./lib/maintenance.js";
+import { publicHttpsTransport } from "./lib/public-https.js";
+import { setWebhookTransport } from "./services/webhooks.service.js";
 import { metricsMiddleware, serializeMetrics } from "./middleware/metrics.js";
 import { log } from "./lib/logger.js";
 
@@ -46,6 +48,8 @@ if (env.RELAY_INTERNAL_URL) {
   setRelay(relayOverHttp(env.RELAY_INTERNAL_URL, env.INTERNAL_API_KEY));
   L.dim(`Relay: ${env.RELAY_INTERNAL_URL}`);
 }
+// Spend webhooks reach public addresses only (the Worker's fetch cannot reach private networks; Node's could).
+setWebhookTransport(publicHttpsTransport());
 if (env.GEOIP_DB_PATH) {
   // Loaded only here: the GeoIP reader (mmdb-lib) never reaches the Worker bundle.
   const { openGeoLookup } = await import("./lib/geoip.js");

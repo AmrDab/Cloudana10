@@ -10,6 +10,11 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { MAINTENANCE_CACHE_MS, maintenanceOn, resetMaintenanceCache } from "../src/lib/maintenance.js";
+import { privateKeyToAccount, generatePrivateKey, type PrivateKeyAccount } from "viem/accounts";
+import { nodeSigningMessage } from "../src/middleware/node-auth.js";
+import { creditUcld } from "../src/services/balance.service.js";
+import { announceNode, bindNode, bindingMessage } from "../src/services/nodes.service.js";
+import { enqueueWorkJob } from "../src/services/jobs.service.js";
 
 const KEY = randomBytes(32).toString("hex");
 let app: ReturnType<typeof buildApp>;
@@ -96,5 +101,68 @@ describe("while maintenance is on", () => {
     const visitor = { Authorization: `Bearer ${await generateToken("0x" + "c2".repeat(20))}` };
     expect((await admin("/v1/deployments/none/ssh", {}, KEY, visitor)).status).not.toBe(503);
     expect((await admin("/v1/deployments/none/ssh", {}, "x".repeat(32), visitor)).status).toBe(503);
+  });
+});
+
+async function beat(node: PrivateKeyAccount, payload: unknown) {
+  const path = "/v1/nodes/heartbeat";
+  const body = JSON.stringify(payload);
+  const ts = String(Date.now());
+  const nonce = crypto.randomUUID().replace(/-/g, "");
+  const signature = await node.signMessage({ message: nodeSigningMessage("POST", path, ts, body, nonce) });
+  return call(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Node": node.address, "X-Node-Timestamp": ts, "X-Nonce": nonce, "X-Node-Signature": signature }, body });
+}
+
+/** Everything a heartbeat may write, except the node's last_seen. */
+async function stateOf(addr: string) {
+  const db = getD1();
+  const all = async (sql: string, ...args: unknown[]) => (await db.prepare(sql).bind(...args).all()).results;
+  const node = (await db.prepare("SELECT * FROM nodes WHERE address = ?").bind(addr).first<Record<string, unknown>>())!;
+  const { last_seen, ...rest } = node;
+  return {
+    lastSeen: last_seen as number,
+    node: rest,
+    uptime: await all("SELECT * FROM node_uptime WHERE address = ?", addr),
+    events: await all("SELECT * FROM node_events WHERE address = ?", addr),
+    jobs: await all("SELECT id, status, node, assigned_at, delivered_at FROM work_jobs ORDER BY id"),
+    deployments: await all("SELECT id, status, node FROM deployments ORDER BY id"),
+  };
+}
+
+describe("heartbeats during maintenance", () => {
+  it("update last_seen only: no draw, no assignment, no usage, uptime, region or event; after it, work flows again", async () => {
+    const node = privateKeyToAccount(generatePrivateKey());
+    const payout = privateKeyToAccount(generatePrivateKey());
+    const addr = node.address.toLowerCase();
+    const announced = await announceNode(addr, { cpuThreads: 8, ramGB: 16, gpus: [], os: "test" }, 100, ["matmul"]);
+    const message = bindingMessage(addr, payout.address, new Date().toISOString());
+    expect(await bindNode(addr, payout.address, message, await payout.signMessage({ message }), announced.bind_code!)).toEqual({ ok: true });
+    const owner = "0x" + "c3".repeat(20);
+    await creditUcld(owner, 1_000_000);
+    const n = 16;
+    const q = await enqueueWorkJob({ owner, workType: "matmul", n, matrixA: Array.from({ length: n * n }, (_, i) => i % 7), matrixB: Array.from({ length: n * n }, (_, i) => i % 5) });
+    expect(q.ok).toBe(true);
+    // Long offline: a normal beat would also log a "back online" event.
+    await getD1().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(Date.now() - 3_600_000, addr).run();
+
+    await setMode(true);
+    const before = await stateOf(addr);
+    const payload = { agentVersion: "9.9.9", relay: true, usage: { load1: 1, threads: 8, memUsedMb: 100, memTotalMb: 1000 } };
+    const res = await beat(node, payload);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ status: "success", assignment: null, deployments: [], bound: true });
+    expect(body).not.toHaveProperty("storage");
+    const after = await stateOf(addr);
+    expect(after.lastSeen).toBeGreaterThan(before.lastSeen);
+    expect({ ...after, lastSeen: 0 }).toEqual({ ...before, lastSeen: 0 });
+
+    // Maintenance off: the same beat draws the queued job for this node and records the rest.
+    await setMode(false);
+    const live = await (await beat(node, payload)).json();
+    expect(live.assignment).toMatchObject({ jobId: q.ok ? q.jobId : "" });
+    const later = await stateOf(addr);
+    expect(later.node).toMatchObject({ agent_version: "9.9.9" });
+    expect(later.uptime.length).toBe(1);
   });
 });

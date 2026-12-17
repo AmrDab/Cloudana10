@@ -18,6 +18,7 @@ import { getD1 } from "../lib/storage.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { masterKey, oldMasterKey } from "./storage.service.js";
+import type { WebhookTransport } from "../lib/public-https.js";
 
 export type WebhookEventType = "spend_cap.80" | "spend_cap.100" | "key_cap.80" | "key_cap.100" | "deployment.stopped" | "webhook.test";
 
@@ -126,8 +127,8 @@ export async function rekeyWebhookSecrets(batch = 100): Promise<SecretRekeyCount
 
 /**
  * Null when `raw` may be a webhook URL; otherwise why not. The name is not resolved here, so a public name whose DNS
- * points at a private address is not caught: the Worker's fetch cannot reach private networks. The Node runtime's can, so
- * a self-hosted API must not be able to reach private services it should not call (docs/SPEND_CAPS.md "Webhooks").
+ * points at a private address is not caught here: the Worker's fetch cannot reach private networks, and the Node runtime
+ * delivers through lib/public-https.ts, which checks every resolved address at connect time.
  */
 export function webhookUrlProblem(raw: string): string | null {
   if (raw.length > WEBHOOK_URL_MAX) return `url: at most ${WEBHOOK_URL_MAX} characters`;
@@ -216,20 +217,29 @@ export type DeliveryResult = { ok: boolean; status?: number; error?: string };
 
 async function post(url: string, secret: string, event: { id: string; type: string; createdAt: number; data: unknown }): Promise<DeliveryResult> {
   const body = JSON.stringify(event);
+  const headers = { "Content-Type": "application/json", "User-Agent": "Cloudana-Webhooks/1", "Cloudana-Signature": signatureHeader(secret, Math.floor(Date.now() / 1000), body) };
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { "Content-Type": "application/json", "User-Agent": "Cloudana-Webhooks/1", "Cloudana-Signature": signatureHeader(secret, Math.floor(Date.now() / 1000), body) },
-      body,
-    });
+    if (transport) {
+      const { status } = await transport(url, { headers, body, signal });
+      return { ok: status >= 200 && status < 300, status };
+    }
+    const res = await fetch(url, { method: "POST", redirect: "manual", signal, headers, body });
     await res.body?.cancel().catch(() => undefined);
     return { ok: res.status >= 200 && res.status < 300, status: res.status };
   } catch (err) {
     const name = err instanceof Error ? err.name : "";
+    if (name === "BlockedDestination") return { ok: false, error: "the URL does not resolve to a public address" };
     return { ok: false, error: name === "TimeoutError" || name === "AbortError" ? `no answer within ${TIMEOUT_MS / 1000} s` : "could not connect" };
   }
+}
+
+/** How deliveries are sent; unset → fetch (the Worker, which cannot reach private networks). */
+let transport: WebhookTransport | null = null;
+
+/** Node start-up: deliveries go through lib/public-https.ts (public addresses only, checked at connect time). */
+export function setWebhookTransport(t: WebhookTransport | null): void {
+  transport = t;
 }
 
 /** POST /v1/account/webhook/test: one `webhook.test` event, sent now (not queued). Null when no webhook is set. */

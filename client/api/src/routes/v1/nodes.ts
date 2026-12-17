@@ -34,6 +34,7 @@ import { STREAMS_CAPABILITY } from "../../../../../shared/relay-protocol.js";
 import { pubkeyMatchesAddress } from "../../lib/eth.js";
 import { log } from "../../lib/logger.js";
 import { getD1 } from "../../lib/storage.js";
+import { maintenanceOn } from "../../lib/maintenance.js";
 import { BEARER_AUTH, createRouter, json, responses } from "./_openapi.js";
 
 export const nodesRouter = createRouter<AuthVariables & NodeVariables>();
@@ -316,6 +317,22 @@ const heartbeatRoute = createRoute({
 nodesRouter.openapi(heartbeatRoute, async (c) => {
   const node = c.get("node");
   const now = Date.now();
+  // Maintenance (lib/maintenance.ts): the database is being exported, and anything written now is lost at the cutover.
+  // The beat keeps the node online (last_seen only) and hands out nothing: no duties, draws, assignments or storage and
+  // egress work, and an empty signed body, so the agent keeps running what it has.
+  if (await maintenanceOn()) {
+    await getD1().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(now, node.toLowerCase()).run();
+    const row = await getNode(node);
+    const instructions = { assignment: null, deployments: [] };
+    return ok(c, {
+      ...instructions,
+      ...((await signInstruction(node, instructions)) ?? {}),
+      minAgentVersion: minAgentVersion(),
+      upgradeRequired: !agentVersionAllowed(row?.agent_version ?? null),
+      bound: !!row?.payout,
+      ...(isMainnet() && { heartbeatSeconds: MAINNET_HEARTBEAT_SECONDS }),
+    });
+  }
   const body = (c.get("nodeBody") ?? {}) as { agentVersion?: unknown; relay?: unknown; usage?: unknown };
   const reported = typeof body.agentVersion === "string" && SEMVER.test(body.agentVersion) ? body.agentVersion : null;
   // An invalid report is ignored (the beat itself still counts); a valid one is stored as parsed (unknown keys dropped).
