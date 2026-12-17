@@ -1,0 +1,23 @@
+# Litestream: continuous copy of the API's SQLite database (compose service `litestream`, README.md "Backups").
+# Litestream expands ${VAR} from its environment: deploy/selfhost/.env (target) and the root-only litestream.env
+# (credentials: LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY for S3).
+#
+# LITESTREAM_REPLICA_URL:
+#   s3://<bucket>/cloudana      DEFAULT. Any S3-compatible store over TLS (LITESTREAM_S3_ENDPOINT must be https://,
+#                               plus LITESTREAM_S3_REGION unless it is AWS); never Cloudflare R2. The scripts
+#                               (lib.sh check_replica) refuse a plain-http endpoint.
+#   sftp://replica@<B's WireGuard address>:22/var/lib/cloudana-replica/cloudana
+#                               ONLY over the private WireGuard link between A and B (README.md "Backups"): this
+#                               Litestream release does not verify the SFTP server's host key, so the tunnel is what
+#                               authenticates B. The scripts refuse an sftp:// host outside private ranges.
+#                               LITESTREAM_SFTP_KEY_PATH=/litestream-ssh/id_ed25519
+dbs:
+  - path: /data/cloudana.sqlite
+    replicas:
+      - url: ${LITESTREAM_REPLICA_URL}
+        endpoint: ${LITESTREAM_S3_ENDPOINT}
+        region: ${LITESTREAM_S3_REGION}
+        key-path: ${LITESTREAM_SFTP_KEY_PATH}
+        sync-interval: 1s
+        snapshot-interval: 24h
+        retention: 168h

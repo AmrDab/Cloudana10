@@ -48,6 +48,10 @@ stop) and [`examples/verify-webhook.ts`](examples/verify-webhook.ts) (an HTTP re
 
 `new Cloudana({ apiKey?, baseUrl?, maxRetries?, maxRetryAfterSec?, timeoutMs?, fetch? })`
 
+`baseUrl` may list several origins (an array or a comma list): a network error or a 5xx sends the request to the next
+one (a POST only with an Idempotency-Key, unless the connection never opened) and the client stays on the origin that
+answered; a 4xx is never sent elsewhere. https only; plain http just for localhost.
+
 | Method | Route |
 |---|---|
 | `account.get()` | `GET /v1/account` — balance and held credits (µCLD) |

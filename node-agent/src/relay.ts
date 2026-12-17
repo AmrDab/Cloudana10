@@ -8,12 +8,6 @@
  * for again every 5 min. Each mode change re-announces the node first, so the API places work the way the node
  * will serve it.
  *
- * Relay URLs: the ticket answer's `urls` (ordered; each must pass socketUrlAllowed), else its `url`, else DEFAULT_URL,
- * then the relay endpoints the API published (extraUrls). A connect failure or an unexpected close moves to the next URL
- * (with a fresh ticket: tickets are single-use); the client then sticks with whichever URL works. While on a fallback it
- * goes back to the first URL every RETRY_FIRST_MS: at the next reconnect, or by closing the socket once no stream is
- * open (if the first URL still fails, it moves on again as usual).
- *
  * Streams (both directions at most WINDOW_BYTES unacked): `req` â†’ http.request to 127.0.0.1:<port> (never fetch:
  * undici would decompress), request body from binary frames, acked once written upstream; the response goes back as
  * `res`, binary frames batched for up to 50 ms / 64 KiB, then `end`. The upstream response is paused while the
@@ -59,10 +53,6 @@ const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 /** A socket that stayed up this long resets the backoff. */
 const STABLE_MS = 60_000;
-/** While connected to a fallback relay URL, the first one is tried again this often. */
-export const RETRY_FIRST_MS = 10 * 60_000;
-/** A due retry waits for an idle socket (no open streams); checked this often. */
-const IDLE_CHECK_MS = 30_000;
 /** connected() needs a pong at most this old. */
 const PONG_FRESH_MS = 45_000;
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -86,10 +76,6 @@ export interface RelayOptions {
    * deployment runs here but declared no such port (or is not relayed); null when it does not run here.
    */
   streamTarget?: (dep: string, port: PortClass) => number | "refused" | null;
-  /** More relay URLs to try after the ticket's own (learned from GET /v1/network; wss only). */
-  extraUrls?: () => string[];
-  /** RETRY_FIRST_MS unless set (selftests). */
-  retryFirstMs?: number;
   log: (msg: string) => void;
 }
 
@@ -127,14 +113,6 @@ export class RelayClient {
   /** The boot announce carries "relay" (contract): relay mode until the API says it has none. */
   private state: "relay" | "legacy" = "relay";
   private ws?: WebSocket;
-  /** The URL `ws` was opened to, the list it came from, and the URL the next connect tries first. */
-  private wsUrl = "";
-  private urls: string[] = [];
-  private sticky = "";
-  /** When the client first connected to a fallback URL since it last tried the first one (0: on the first URL). */
-  private fallbackSince = 0;
-  private retryingFirst = false;
-  private firstTimer?: NodeJS.Timeout;
   private openedAt = 0;
   private lastPong = 0;
   private attempt = 0;
@@ -188,49 +166,13 @@ export class RelayClient {
       this.noise(`relay: ticket request failed: ${(err as Error).message || "API unreachable"}`);
       return this.later(this.backoff());
     }
-    const urls = relayUrls(res, this.o.extraUrls?.() ?? []);
-    if (typeof res?.ticket !== "string" || !res.ticket || urls.length === 0) {
-      this.noise(`relay: unusable ticket response (url ${JSON.stringify(res?.urls ?? res?.url ?? DEFAULT_URL)})`);
+    const url = typeof res?.url === "string" && res.url ? res.url : DEFAULT_URL;
+    if (typeof res?.ticket !== "string" || !res.ticket || !socketUrlAllowed(url)) {
+      this.noise(`relay: unusable ticket response (url ${url})`);
       return this.later(this.backoff());
     }
     if (!(await this.switchTo("relay", "the API runs a relay"))) return this.later(this.backoff());
-    this.urls = urls;
-    let url = urls.includes(this.sticky) ? this.sticky : urls[0];
-    if (url !== urls[0] && this.firstDue()) {
-      url = urls[0];
-      this.fallbackSince = Date.now(); // the next try of the first URL is another period away
-    }
     this.connect(url, res.ticket);
-  }
-
-  private retryFirstMs(): number {
-    return this.o.retryFirstMs ?? RETRY_FIRST_MS;
-  }
-
-  private firstDue(): boolean {
-    return this.fallbackSince > 0 && Date.now() - this.fallbackSince >= this.retryFirstMs();
-  }
-
-  /** Connected to a fallback URL: once the first URL is due and no stream is open, close and reconnect to it. */
-  private scheduleFirstRetry() {
-    clearTimeout(this.firstTimer);
-    if (this.fallbackSince === 0) return;
-    const wait = Math.max(0, this.fallbackSince + this.retryFirstMs() - Date.now());
-    this.firstTimer = setTimeout(() => {
-      if (!this.ws || this.stopped) return;
-      if (this.streams.size > 0 || this.tcp.size > 0) {
-        this.firstTimer = setTimeout(() => this.scheduleFirstRetry(), Math.min(IDLE_CHECK_MS, this.retryFirstMs()));
-        return;
-      }
-      this.retryingFirst = true;
-      this.drop("trying the first relay URL again");
-    }, wait);
-  }
-
-  /** After a failure on `url`: the next connect starts at the URL after it (wrapping). */
-  private advance(url: string) {
-    const i = this.urls.indexOf(url);
-    this.sticky = this.urls[(i + 1) % this.urls.length] ?? "";
   }
 
   /** Re-announce for `mode` before acting in it. false: the announce failed, mode unchanged (retry later). */
@@ -253,18 +195,15 @@ export class RelayClient {
 
   private connect(url: string, ticket: string) {
     if (this.stopped) return;
-    this.sticky = url;
     let ws: WebSocket;
     try {
       ws = new WebSocket(`${url}?ticket=${encodeURIComponent(ticket)}`);
     } catch (err) {
       this.noise(`relay: cannot open ${url}: ${(err as Error).message}`);
-      this.advance(url);
       return this.later(this.backoff());
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    this.wsUrl = url;
     this.openedAt = 0;
     this.connectTimer = setTimeout(() => this.drop("connect timeout"), CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
@@ -272,9 +211,6 @@ export class RelayClient {
       clearTimeout(this.connectTimer);
       this.openedAt = Date.now();
       this.o.log(`relay: connected to ${url}`);
-      if (url === this.urls[0]) this.fallbackSince = 0;
-      else if (this.fallbackSince === 0) this.fallbackSince = Date.now();
-      this.scheduleFirstRetry();
       this.ping();
       this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
     };
@@ -303,15 +239,11 @@ export class RelayClient {
     } catch {}
     clearTimeout(this.connectTimer);
     clearInterval(this.pingTimer);
-    clearTimeout(this.firstTimer);
     clearTimeout(this.pongTimer);
     this.pongTimer = undefined;
     for (const st of [...this.streams.values()]) this.close(st);
     for (const t of [...this.tcp.values()]) this.closeTcp(t);
     if (this.stopped) return;
-    // A deliberate close to try the first URL is no failure of this one (cycle() picks the first URL: it is due).
-    if (!this.retryingFirst) this.advance(this.wsUrl);
-    this.retryingFirst = false;
     const wasUp = this.openedAt > 0;
     if (wasUp && Date.now() - this.openedAt >= STABLE_MS) this.attempt = 0;
     const delay = this.backoff();
@@ -603,19 +535,6 @@ export class RelayClient {
     if (code) this.fail(st.s, code, message);
     st.up.destroy();
   }
-}
-
-/**
- * The URLs to try, in order: the ticket's `urls` (when it is a non-empty array; entries that fail socketUrlAllowed are
- * dropped), else its `url`, else DEFAULT_URL; then `extra` (learned). Empty when the ticket named no usable URL.
- */
-export function relayUrls(res: any, extra: readonly string[]): string[] {
-  const named: unknown[] = Array.isArray(res?.urls) && res.urls.length > 0 ? res.urls : [typeof res?.url === "string" && res.url ? res.url : DEFAULT_URL];
-  const out: string[] = [];
-  for (const u of named) if (typeof u === "string" && socketUrlAllowed(u) && !out.includes(u)) out.push(u);
-  if (out.length === 0) return out;
-  for (const u of extra) if (socketUrlAllowed(u) && !out.includes(u)) out.push(u);
-  return out;
 }
 
 /** Only TLS, except to this machine (local development), like the API URL rule in index.ts. */

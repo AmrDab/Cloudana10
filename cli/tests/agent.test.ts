@@ -10,7 +10,7 @@ import { ApiError, client, retryDelayMs } from "../src/api.js";
 
 // Generated at runtime: no secret-looking literal in the source.
 const KEY = "cld_sk_" + randomBytes(20).toString("hex");
-const API = "http://api.test";
+const API = "https://api.test";
 const ID = "6f1c2a3e-1111-4222-8333-444455556666";
 
 interface Call {
@@ -339,5 +339,62 @@ describe("spec deploys, quote, list --label, labels, logs", () => {
     let args: string[] = [];
     expect(await run(["ssh", ID, "--yes"], { ...t.io, runSsh: async (a: string[]) => ((args = a), 0) })).toBe(0);
     expect(args).toContain("BatchMode=yes");
+  });
+});
+
+describe("several API origins (CLOUDANA_API comma list)", () => {
+  const A = "https://api-a.test";
+  const B = "https://api-b.test";
+  const refused = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+
+  it("a network error or a 5xx moves to the next origin, and later calls stay there", async () => {
+    const t = harness((c) => (c.url.startsWith(A) ? refused() : ok({ deployments: [] })), { env: { CLOUDANA_API: `${A}, ${B}/` } });
+    expect(await run(["list", "--json"], t.io)).toBe(0);
+    expect(t.calls.map((c) => c.url)).toEqual([`${A}/v1/deployments`, `${B}/v1/deployments`]);
+    expect(t.slept).toEqual([]);
+
+    const f = fakeFetch((c, n) => (n === 1 ? err(502, "bad_gateway", "upstream down") : c.url.startsWith(B) ? ok({ deployments: [] }) : err(500, "x", "x")));
+    const c = client([A, B], KEY, { fetch: f.fn, sleep: async () => undefined });
+    await c.list();
+    await c.list();
+    expect(f.calls.map((x) => x.url)).toEqual([`${A}/v1/deployments`, `${B}/v1/deployments`, `${B}/v1/deployments`]);
+  });
+
+  it("a 4xx is an answer: never sent to another origin", async () => {
+    const t = harness(() => err(404, "not_found", "no such deployment"), { env: { CLOUDANA_API: `${A},${B}` } });
+    expect(await run(["get", ID, "--json"], t.io)).toBe(4);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("a write the first origin may have processed is not resent elsewhere; one that never left is", async () => {
+    const hung = fakeFetch(() => new TypeError("socket hang up"));
+    await expect(client(`${A},${B}`, KEY, { fetch: hung.fn, sleep: async () => undefined }).stop(ID)).rejects.toThrow(/socket hang up/);
+    expect(hung.calls).toHaveLength(1);
+
+    const fiveHundred = fakeFetch(() => err(500, "internal", "boom"));
+    await expect(client(`${A},${B}`, KEY, { fetch: fiveHundred.fn }).stop(ID)).rejects.toThrow(/boom/);
+    expect(fiveHundred.calls).toHaveLength(1);
+
+    const never = fakeFetch((c) => (c.url.startsWith(A) ? refused() : ok({ deploymentStatus: "stopping" })));
+    expect(await client(`${A},${B}`, KEY, { fetch: never.fn }).stop(ID)).toEqual({ deploymentStatus: "stopping" });
+    expect(never.calls.map((x) => x.url)).toEqual([`${A}/v1/deployments/${ID}`, `${B}/v1/deployments/${ID}`]);
+  });
+
+  it("when every origin fails, the usual retries run and the last error is thrown", async () => {
+    const t = harness(() => refused(), { env: { CLOUDANA_API: `${A},${B}` } });
+    expect(await run(["list", "--json"], t.io)).toBe(1);
+    // A, B, then the two retries on B
+    expect(t.calls.map((c) => c.url.slice(0, A.length))).toEqual([A, B, B, B]);
+    expect(t.doc().error.code).toBe("network_error");
+  });
+
+  it("https only, plain http just for localhost (the key is in every request)", async () => {
+    const { parseApiUrls } = await import("../src/config.js");
+    expect(parseApiUrls(" https://a.test/ ,http://127.0.0.1:7002,, http://localhost")).toEqual(["https://a.test", "http://127.0.0.1:7002", "http://localhost"]);
+    expect(() => parseApiUrls("https://a.test,http://b.test")).toThrow(/must be https/);
+    expect(() => parseApiUrls(" , ")).toThrow(/no API URL/);
+    const t = harness(() => ok({}), { env: { CLOUDANA_API: "http://api.example.com" } });
+    expect(await run(["list", "--json"], t.io)).toBe(1);
+    expect(t.calls).toHaveLength(0);
   });
 });

@@ -3,8 +3,11 @@
  * error: { code, message } }) turned into values (the data without the envelope's `status`) and thrown errors.
  * 429 and 503 are retried when the API says when (Retry-After); a request that got no answer is sent again only when
  * it is a read or carries an Idempotency-Key.
+ * Several API origins fail over in order (client()).
  * shortcut: responses hand-typed for these calls, generate from GET /v1/doc when the surface grows (B-22).
  */
+import { parseApiUrls } from "./config.js";
+
 export class ApiError extends Error {
   /** Set by `deploy` on a failed create: the key a retry should send again. */
   idempotencyKey?: string;
@@ -145,16 +148,42 @@ export function retryDelayMs(res: Response, attempt: number, keyed: boolean, now
   return Math.max(0, Math.ceil(sec * 1000));
 }
 
-export function client(api: string, apiKey: string, opts: ClientOptions = {}): Client {
+/** Errors where the connection never carried the request (no DNS, refused, unreachable, TLS): safe to send elsewhere. */
+const NOT_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"]);
+export function notSent(err: unknown): boolean {
+  const code = (err as { cause?: { code?: unknown } })?.cause?.code;
+  return typeof code === "string" && NOT_SENT.has(code);
+}
+
+/**
+ * `api` is one origin or several (a comma list or an array, parseApiUrls). With several, a network error or a 5xx
+ * sends the request to the next origin, and the client stays on the one that answered for later calls; a 4xx is an
+ * answer and is never sent elsewhere. A request the first origin may have processed (no answer, or a 5xx) moves only
+ * when it is safe to repeat: a read, or a create with an Idempotency-Key. Once every origin has failed, the retries
+ * above apply as they do with one origin.
+ */
+export function client(api: string | readonly string[], apiKey: string, opts: ClientOptions = {}): Client {
   const fetchFn = opts.fetch ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const origins = parseApiUrls(api);
+  let current = 0; // sticky: the origin that last answered
   async function call<T>(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
     // One body for every try: the API matches a retried Idempotency-Key byte for byte.
     const payload = body === undefined ? undefined : JSON.stringify(body);
+    const repeatable = method === "GET" || !!idempotencyKey;
+    let failedOver = 0; // origins left behind in this call
+    const failOver = (): boolean => {
+      if (failedOver >= origins.length - 1) return false;
+      failedOver++;
+      const from = origins[current];
+      current = (current + 1) % origins.length;
+      opts.onRetry?.(`${method} ${path}: ${from} failed; trying ${origins[current]}`);
+      return true;
+    };
     for (let attempt = 1; ; attempt++) {
       let res: Response;
       try {
-        res = await fetchFn(`${api}/v1${path}`, {
+        res = await fetchFn(`${origins[current]}/v1${path}`, {
           method,
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -167,13 +196,22 @@ export function client(api: string, apiKey: string, opts: ClientOptions = {}): C
       } catch (err) {
         // No answer: the request may or may not have reached the API. Only a read, or a create the API can match by
         // its Idempotency-Key, is safe to send again.
+        if ((repeatable || notSent(err)) && failOver()) {
+          attempt--;
+          continue;
+        }
         const why = err instanceof Error ? (err.cause instanceof Error ? `${err.message} (${err.cause.message})` : err.message) : String(err);
-        if (attempt < MAX_TRIES && (method === "GET" || idempotencyKey)) {
+        if (attempt < MAX_TRIES && repeatable) {
           opts.onRetry?.(`${method} ${path}: ${why}; retrying (${attempt}/${MAX_TRIES - 1})`);
           await sleep(1000 * attempt);
           continue;
         }
         throw new ApiError("network_error", `${method} ${path}: ${why}`, 0);
+      }
+      if (res.status >= 500 && repeatable && failOver()) {
+        await res.text().catch(() => undefined);
+        attempt--;
+        continue;
       }
       const delay = retryDelayMs(res, attempt, !!idempotencyKey);
       if (delay !== null) {

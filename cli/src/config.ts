@@ -1,12 +1,28 @@
 /**
  * Where the CLI keeps its API key: CLOUDANA_API_KEY in the environment, else ~/.cloudana/config.json (mode 0600,
- * written by `cloudana login`). CLOUDANA_API overrides the API origin the same way.
+ * written by `cloudana login`). CLOUDANA_API overrides the API origin the same way. The origin may be a comma list
+ * (`https://api.a.example,https://api.b.example`): the client tries them in order and stays on the one that answers.
  */
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
 export const DEFAULT_API = "https://api.cloudana.io";
+
+/**
+ * The API origins in a comma list (or an array), each without its trailing slash. Like the node agent: https only,
+ * plain http just for localhost / 127.0.0.1 / [::1] (the API key travels in every request).
+ */
+export function parseApiUrls(value: string | readonly string[]): string[] {
+  const list = (typeof value === "string" ? value.split(",") : [...value]).map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean);
+  if (!list.length) throw new Error("no API URL given");
+  for (const u of list) {
+    if (!/^https:\/\/[^/]/i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u)) {
+      throw new Error(`API URL must be https (got ${u}); plain http is allowed only for 127.0.0.1 / localhost`);
+    }
+  }
+  return list;
+}
 
 export interface Config {
   apiKey?: string;

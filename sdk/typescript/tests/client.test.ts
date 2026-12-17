@@ -432,3 +432,51 @@ describe("deployments.wait", () => {
     expect(m.calls.map((x) => new URL(x.url).searchParams.get("timeout"))).toEqual(["5"]);
   });
 });
+
+describe("several base URLs", () => {
+  const A = "https://api-a.test";
+  const B = "https://api-b.test";
+  const refused = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+
+  it("a network error or a 5xx moves to the next origin without waiting, and later calls stay there", async () => {
+    const m = mockFetch(refused(), success({ deployments: [] }), success({ deployments: [] }));
+    const c = new Cloudana({ apiKey: apiKey(), baseUrl: `${A}, ${B}/`, fetch: m.fetch });
+    expect(c.baseUrls).toEqual([A, B]);
+    await c.deployments.list();
+    await c.deployments.list();
+    expect(m.calls.map((x) => x.url)).toEqual([`${A}/v1/deployments`, `${B}/v1/deployments`, `${B}/v1/deployments`]);
+    expect(c.baseUrl).toBe(B);
+
+    const five = mockFetch(failure(502, "bad_gateway", "down"), success({ deployments: [] }));
+    const d = new Cloudana({ apiKey: apiKey(), baseUrl: [A, B], fetch: five.fetch });
+    await d.deployments.list();
+    expect(five.calls.map((x) => x.url)).toEqual([`${A}/v1/deployments`, `${B}/v1/deployments`]);
+  });
+
+  it("a 4xx is an answer: never sent to another origin", async () => {
+    const m = mockFetch(failure(404, "not_found", "no such deployment"));
+    await expect(new Cloudana({ apiKey: apiKey(), baseUrl: [A, B], fetch: m.fetch }).deployments.get(DEP_ID)).rejects.toMatchObject({ status: 404 });
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it("an unkeyed POST that may have arrived stays put; one whose connection never opened moves", async () => {
+    const hung = mockFetch(new TypeError("socket hang up"));
+    await expect(new Cloudana({ apiKey: apiKey(), baseUrl: [A, B], fetch: hung.fetch }).request("POST", "/v1/quote", body)).rejects.toMatchObject({ code: "network_error" });
+    expect(hung.calls).toHaveLength(1);
+
+    const five = mockFetch(failure(500, "internal", "boom"));
+    await expect(new Cloudana({ apiKey: apiKey(), baseUrl: [A, B], fetch: five.fetch }).request("POST", "/v1/quote", body)).rejects.toMatchObject({ status: 500 });
+    expect(five.calls).toHaveLength(1);
+
+    const never = mockFetch(refused(), success({ pricePerHourUcld: 1 }));
+    await new Cloudana({ apiKey: apiKey(), baseUrl: [A, B], fetch: never.fetch }).request("POST", "/v1/quote", body);
+    expect(never.calls.map((x) => x.url)).toEqual([`${A}/v1/quote`, `${B}/v1/quote`]);
+  });
+
+  it("https only, plain http just for localhost", () => {
+    expect(() => new Cloudana({ baseUrl: "http://api.example.com" })).toThrow(/must be https/);
+    expect(() => new Cloudana({ baseUrl: [A, "http://b.example.com"] })).toThrow(/must be https/);
+    expect(() => new Cloudana({ baseUrl: " , " })).toThrow(/empty/);
+    expect(new Cloudana({ baseUrl: "http://localhost:7002,http://[::1]:7002" }).baseUrls).toEqual(["http://localhost:7002", "http://[::1]:7002"]);
+  });
+});
