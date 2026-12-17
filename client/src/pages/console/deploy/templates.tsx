@@ -5,7 +5,8 @@ import { cn } from "@/lib/utils";
 import { errText } from "@/components/console/actions";
 import { btn, Bone, CodeBlock, Empty, Panel, PanelHeader, Pill, Unavailable, useDelayed } from "@/components/console/primitives";
 import { isUnavailable, useTemplates, type Template } from "@/components/console/data";
-import { categoryIcon, isCurated, kindOf } from "./model";
+import { useNetwork } from "@/hooks/useNetwork";
+import { categoryIcon, isCurated, kindOf, needsGpu } from "./model";
 
 export type ListedTemplate = Template & { category: string; curatedRank: number };
 
@@ -27,7 +28,11 @@ export function useTemplateList() {
 }
 
 export function TemplatesBrowser({ onOpen, onBlank, onAnyImage }: { onOpen: (t: ListedTemplate) => void; onBlank: () => void; onAnyImage: () => void }) {
-  const { q, list } = useTemplateList();
+  const { q, list: all } = useTemplateList();
+  // With no GPU online, templates that need one would only sit queued: hidden until a GPU provider is online.
+  const noGpu = useNetwork().data?.gpusOnline === 0;
+  const list = useMemo(() => (noGpu ? all.filter((t) => !needsGpu(t)) : all), [all, noGpu]);
+  const gpuHidden = all.length - list.length;
   const [cat, setCat] = useState<string | null>(null);
   const [term, setTerm] = useState("");
   const bone = useDelayed(q.isLoading);
@@ -118,6 +123,7 @@ export function TemplatesBrowser({ onOpen, onBlank, onAnyImage }: { onOpen: (t: 
                 ))}
               </ul>
             )}
+            {gpuHidden > 0 && <p className="mt-4 text-[12px] leading-4 text-faint">GPU templates appear here when a GPU provider is online.</p>}
           </div>
         </div>
       )}

@@ -355,4 +355,17 @@ describe("GET /v1/network regions", () => {
     expect(regions.find((r) => r.id === "africa")).toEqual({ id: "africa", label: "Africa · Johannesburg", nodesOnline: 1 });
     expect(regions.find((r) => r.id === "sa")).toEqual({ id: "sa", label: "South America · São Paulo", nodesOnline: 1 });
   });
+
+  it("keeps an online node's free capacity between its once-a-minute usage reports, and drops a stale one", async () => {
+    const f = await fleet(op);
+    const n = await node(CONTAINER_NODE, f, "oceania");
+    await beat(n, { usage: { load1: 2, threads: 8, memUsedMb: 1000, memTotalMb: 4000 } });
+    const oceania = async () => ((await (await call("/v1/network")).json()).regions as { id: string }[]).find((r) => r.id === "oceania");
+    const ageReport = (s: number) => getD1().prepare("UPDATE nodes SET usage_at = ? WHERE address = ?").bind(Date.now() - s * 1000, addr(n)).run();
+    // Older than the online window, but the node is online and reports only once a minute.
+    await ageReport(80);
+    expect(await oceania()).toMatchObject({ nodesOnline: 1, threadsFree: 6, memFreeMb: 3000 });
+    await ageReport(200);
+    expect(await oceania()).toEqual({ id: "oceania", label: "Oceania · Sydney", nodesOnline: 1 });
+  });
 });

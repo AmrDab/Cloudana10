@@ -100,10 +100,16 @@ const STATS_SQL = `SELECT
       AND EXISTS (SELECT 1 FROM json_each(n.work_types) w WHERE w.value = 'gpu')) AS gpusOnline,
   (SELECT COUNT(*) FROM deployments WHERE status = 'running' AND workstation = 1) AS workstationsRunning`;
 
-// Per region, over bound nodes: online ones (as nodesOnline above), and the free capacity their usage reports (fresh as
-// the node is online) show. SUM over no reports is NULL, so a region without any leaves the field out.
+// Per region, over bound nodes: online ones (as nodesOnline above), and the free capacity their usage reports show.
+// A report counts while its node is online and it is within USAGE_FRESH_SECONDS (?2). SUM over no reports is NULL, so
+// a region without any leaves the field out.
 const ONLINE = "(n.last_seen >= ?1 AND n.state <> 'suspended')";
-const REPORTED = `${ONLINE} AND n.usage_at >= ?1`;
+const REPORTED = `${ONLINE} AND n.usage_at >= ?2`;
+/**
+ * The agent reports usage once a minute, on the heartbeat after it was collected (node-agent USAGE_MS), so a report can
+ * be ~75 s old: longer than the online window (45 s off mainnet). Two reports' worth keeps it from blinking out between them.
+ */
+const USAGE_FRESH_SECONDS = 150;
 const REGIONS_SQL = `SELECT ${effectiveRegionSql("n")} AS region,
   SUM(${ONLINE}) AS nodesOnline,
   SUM(CASE WHEN ${REPORTED} AND json_extract(n.usage_json, '$.threads') IS NOT NULL AND json_extract(n.usage_json, '$.load1') IS NOT NULL
@@ -134,7 +140,10 @@ networkRouter.openapi(networkRoute, async (c) => {
     getD1().prepare(STATS_SQL).bind(now - env.NODE_ACTIVE_SECONDS * 1000, now - 86_400_000).first<Record<string, number>>(),
     getPriceQuote(now),
     lastSettledEpochAt(),
-    getD1().prepare(REGIONS_SQL).bind(now - env.NODE_ACTIVE_SECONDS * 1000).all<RegionRow>(),
+    getD1()
+      .prepare(REGIONS_SQL)
+      .bind(now - env.NODE_ACTIVE_SECONDS * 1000, now - Math.max(env.NODE_ACTIVE_SECONDS, USAGE_FRESH_SECONDS) * 1000)
+      .all<RegionRow>(),
   ]);
   const stats = {
     nodesOnline: row?.nodesOnline ?? 0,
