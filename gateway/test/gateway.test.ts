@@ -593,3 +593,36 @@ describe("static site cache (B-21)", () => {
     expect(r.asked).toHaveLength(1);
   });
 });
+
+describe("legacy origins: trusted API fetch vs untrusted origin fetch", () => {
+  const running = (endpoint: string) => ({ status: 200, body: { state: "running", endpoint } });
+
+  it("the API goes through deps.fetch, the node origin through deps.originFetch when given", async () => {
+    const m = mockFetch(running("http://203.0.113.7:8080"), () => new Response("never"));
+    const origin: string[] = [];
+    const originFetch = (async (input: RequestInfo | URL) => {
+      origin.push(String(input));
+      return new Response("from origin", { headers: { "content-type": "text/plain" } });
+    }) as unknown as typeof fetch;
+    const res = await handle(req("/a"), ENV, { fetch: m.fetch, originFetch, cache: null });
+    expect(await res.text()).toBe("from origin");
+    expect(origin).toEqual(["http://203.0.113.7:8080/a"]);
+    expect(m.calls.map((c) => c.url)).toEqual([`${ENV.API_URL}/v1/deployments/${ID}/route`]);
+  });
+
+  it("refuses an endpoint on the API's own origin (502), fetching nothing", async () => {
+    for (const endpoint of [ENV.API_URL!, `${ENV.API_URL}/v1/admin`, "https://API.example.test:443/x"]) {
+      const m = mockFetch(running(endpoint), () => new Response("never"));
+      let originCalls = 0;
+      const originFetch = (async () => {
+        originCalls++;
+        return new Response("never");
+      }) as unknown as typeof fetch;
+      const res = await handle(req("/"), ENV, { fetch: m.fetch, originFetch, cache: null });
+      expect(res.status, endpoint).toBe(502);
+      expect(originCalls).toBe(0);
+      expect(m.calls).toHaveLength(1); // the route lookup only
+    }
+  });
+});
+

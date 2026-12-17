@@ -23,6 +23,19 @@ export function closeCode(code: number): number {
 /** How a relay error closes the client's socket. */
 const errorClose = (err: RelayError) => (err === "too_large" ? 1009 : 1011);
 
+/** The longest prefix of `text` that is at most `max` bytes in UTF-8 (a close reason is limited to 123 bytes). */
+export function utf8Prefix(text: string, max: number): string {
+  let bytes = 0;
+  let out = "";
+  for (const ch of text) {
+    const n = new TextEncoder().encode(ch).byteLength;
+    if (bytes + n > max) break;
+    bytes += n;
+    out += ch;
+  }
+  return out;
+}
+
 /** Closes the peer at most once; a socket already gone is fine. */
 function closer(peer: Peer) {
   let done = false;
@@ -30,7 +43,7 @@ function closer(peer: Peer) {
     if (done) return;
     done = true;
     try {
-      peer.close(closeCode(code), reason.slice(0, 120));
+      peer.close(closeCode(code), utf8Prefix(reason, 123));
     } catch {
       /* already closed */
     }
