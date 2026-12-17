@@ -128,7 +128,7 @@ const signerList = instructionSigners.join(", ");
 /** Signed GET of `path` (fresh signature per URL tried); null when no URL answered. */
 async function signedGet(account: PrivateKeyAccount, path: string): Promise<Response | null> {
   try {
-    const { res } = await api.fetch(path, async () => ({ method: "GET", headers: { ...(await signRequest(account, "GET", path, "")) }, signal: AbortSignal.timeout(60_000) }));
+    const { res } = await api.fetch(path, async () => ({ method: "GET", headers: { ...(await signRequest(account, "GET", path, "")) }, signal: AbortSignal.timeout(60_000) }), 90_000);
     return res;
   } catch {
     return null;
@@ -149,9 +149,10 @@ async function request(account: PrivateKeyAccount, method: "POST", path: string,
   const bodyStr = body === undefined ? "{}" : JSON.stringify(body);
 
   let res: Response;
+  let base: string;
   try {
     // Signed once per URL tried (api-pool.ts): every attempt carries its own timestamp and single-use nonce.
-    ({ res } = await api.fetch(path, async () => ({
+    ({ res, base } = await api.fetch(path, async () => ({
       method,
       headers: { ...(await signRequest(account, method, path, bodyStr)), "content-type": "application/json" },
       body: bodyStr,
@@ -182,6 +183,8 @@ async function request(account: PrivateKeyAccount, method: "POST", path: string,
       throw new Error(`${message} (clock offset ${Math.round(offset / 1000)} s) — will retry`);
     }
     if (/replay|nonce/i.test(message)) throw new Error(message); // transient: a retried request reused its nonce
+    // Only the first configured API can end the agent: a fallback that refuses us may be a stale or foreign server.
+    if (!api.isPrimary(base)) throw new Error(`${base}: ${message}`);
     throw new Fatal(message);
   }
   if (!res.ok || !json || json.status !== "success") {

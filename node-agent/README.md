@@ -113,23 +113,30 @@ reaches tenant containers on the host's `127.0.0.1`.
 `CLOUDANA_API=https://api.cloudana.io,https://api2.example`. Requests go to the
 current URL; a network error, a 30 s timeout or a 5xx answer moves on to the
 next URL in order, and the agent sticks with whichever answered. A 4xx is an
-answer and never fails over. While on a fallback URL the agent tries the first
-URL again every 10 min. Each attempt is signed afresh (new timestamp and
-single-use nonce).
+answer and never fails over, except 401, 403 or 404 from any URL but the first:
+that URL counts as failing (it may be stale or someone else's), the rest are
+tried and the next request starts from the first URL again. Only a 401 from the
+first URL is fatal. While on a fallback URL the agent tries the first URL again
+every 10 min. One request spends at most 45 s across all URLs. Each attempt is
+signed afresh (new timestamp and single-use nonce).
 
 The agent reads `GET /v1/network` at boot and every 15 min. When the answer
-comes from a configured URL and carries `endpoints: { api: [...], relay: [...] }`,
-the https API URLs are appended after the configured ones (configured URLs
+comes from the first configured URL and carries
+`endpoints: { api: [...], relay: [...] }`, the API URLs (https origins without a
+path, stored lowercased) are appended after the configured ones (configured URLs
 always come first; at most 8 in all) and the wss relay URLs are kept as extra
-relay URLs. Anything else (http, ws, credentials, an answer from a learned URL)
-is ignored. Learned endpoints live in memory only; a newer answer replaces them.
+relay URLs, always after the ticket's. Anything else (http, ws, a path on an API
+URL, credentials, an answer from any other URL) is ignored. Learned endpoints
+live in memory only; a newer answer replaces them.
 
 Relay: the ticket answer's `urls` (ordered; each must be wss, or ws to this
 machine) is used when present, else its `url`, else
 `wss://relay.cloudana.io/connect`, followed by the learned relay URLs. A failed
 connect or an unexpected close moves to the next URL with a fresh ticket
 (tickets are single-use), after the usual 1–30 s backoff; the agent then stays
-on the URL that works. Legacy mode is unchanged.
+on the URL that works. While on a fallback relay URL it tries the first one
+again every 10 min, at the next reconnect or by closing the socket once no
+stream is open. Legacy mode is unchanged.
 
 ## Hosting and containers
 
