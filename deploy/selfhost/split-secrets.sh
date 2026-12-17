@@ -8,10 +8,13 @@
 #   internal.env  INTERNAL_API_KEY (gateway and keeper; the keeper's chain keys stay in keeper.env, written by hand)
 # Run again after every rotation, then `docker compose up -d` (README.md "Secrets").
 #   sudo ./split-secrets.sh [path/to/secrets.env]
+# a relative path is relative to where you ran the script: resolve it before lib.sh changes directory
+arg="${1:-}"
+[ -z "$arg" ] || arg="$(realpath -- "$arg")"
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
-src="${1:-$SECRETS_DIR/secrets.env}"
+src="${arg:-$SECRETS_DIR/secrets.env}"
 [ -r "$src" ] || { echo "cannot read $src" >&2; exit 1; }
 umask 077
 

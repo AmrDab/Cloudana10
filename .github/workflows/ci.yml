@@ -110,48 +110,68 @@ jobs:
         working-directory: ${{ matrix.pkg }}
 
   selfhost:
-    name: Self-host packaging (deploy/selfhost) — compose config, images, Caddyfile, shellcheck
+    name: Self-host packaging (deploy/selfhost) — compose config, images, Caddyfile, stack, egress firewall
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
         run: cd deploy/selfhost && shellcheck -x *.sh
-      # Names only: empty secret files and .env.example (every line commented) plus the two required settings.
-      - name: Placeholder configuration
+      # .env.example (every line commented) plus the required settings; secrets are generated here, never committed.
+      - name: Configuration with throwaway secrets
         run: |
-          mkdir -p "$RUNNER_TEMP/secrets"
-          for f in api relay internal keeper litestream caddy; do : > "$RUNNER_TEMP/secrets/$f.env"; done
+          S="$RUNNER_TEMP/secrets"; D="$RUNNER_TEMP/data"
+          mkdir -p "$S" "$D/api/artifacts" "$D/relay" "$D/geoip" && sudo chown -R 1000:1000 "$D"
+          for f in keeper litestream caddy; do : > "$S/$f.env"; done
+          key="$(openssl rand -hex 24)"; ticket="$(openssl rand -hex 32)"
+          printf 'JWT_SECRET=%s\nINTERNAL_API_KEY=%s\nRELAY_TICKET_SECRET=%s\n' "$(openssl rand -hex 32)" "$key" "$ticket" > "$S/api.env"
+          printf 'INTERNAL_API_KEY=%s\nRELAY_TICKET_SECRET=%s\n' "$key" "$ticket" > "$S/relay.env"
+          printf 'INTERNAL_API_KEY=%s\n' "$key" > "$S/internal.env"
           cp deploy/selfhost/.env.example deploy/selfhost/.env
-          printf 'CLOUDANA_SECRETS_DIR=%s\nACME_EMAIL=ci@example.invalid\n' "$RUNNER_TEMP/secrets" >> deploy/selfhost/.env
+          printf 'CLOUDANA_SECRETS_DIR=%s\nCLOUDANA_DATA_DIR=%s\nACME_EMAIL=ci@example.invalid\nCHAIN_ID=84532\n' "$S" "$D" >> deploy/selfhost/.env
       - name: docker compose config
         run: docker compose -f deploy/selfhost/compose.yaml config --quiet
-      - name: Build images
+      - name: Build images (the names compose gives them, project "cloudana")
         run: |
-          command -v docker >/dev/null || { echo "::notice::no docker on this runner"; exit 0; }
           docker build -q -f client/api/Dockerfile.node -t cloudana-api .
+          docker build -q -f relay/Dockerfile.node -t cloudana-relay .
+          docker build -q -f gateway/Dockerfile.node -t cloudana-gateway .
           docker build -q -f keeper/Dockerfile.node -t cloudana-keeper keeper
           docker build -q -t cloudana-caddy deploy/selfhost/caddy
-          for p in relay gateway; do
-            if [ -f "$p/Dockerfile.node" ]; then docker build -q -f "$p/Dockerfile.node" -t "cloudana-$p" .
-            else echo "::notice::$p/Dockerfile.node is not on this branch yet: not built"; fi
-          done
       - name: Caddyfile parses with the DNS module
         run: |
           docker run --rm -e ACME_EMAIL=ci@example.invalid -e CADDY_DNS_PROVIDER=desec -e DNS_API_TOKEN=ci-placeholder \
             -e SITE_DOMAIN=cloudana.io -e APP_DOMAIN=app.cloudana.io -e API_DOMAIN=api.cloudana.io \
             -e RELAY_DOMAIN=relay.cloudana.io -e KEEPER_DOMAIN=keeper.cloudana.io -e SITES_DOMAIN=cloudana.run \
             -v "$PWD/deploy/selfhost/Caddyfile:/etc/caddy/Caddyfile:ro" cloudana-caddy caddy adapt --config /etc/caddy/Caddyfile > /dev/null
-      - name: API and keeper images start and answer /health
+      # The real compose services (read-only root, no capabilities, fixed addresses), without caddy and litestream.
+      - name: Stack starts and answers /health
+        working-directory: deploy/selfhost
         run: |
-          docker run -d --name api -p 17002:7002 -e JWT_SECRET="$(openssl rand -hex 32)" cloudana-api
-          docker run -d --name keeper -p 18790:8790 -e CHAIN_ID=84532 cloudana-keeper
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17002/health > /dev/null && break; sleep 2; done
-          curl -fsS http://127.0.0.1:17002/health || { docker logs api; exit 1; }
-          # no API_URL / RPC: the keeper answers 503 with public counts only
-          for i in $(seq 1 15); do code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18790/health || true)"; [ "$code" = 503 ] && break; sleep 2; done
-          test "$code" = 503 || { docker logs keeper; exit 1; }
-          docker rm -f api keeper
+          sudo ./egress-firewall.sh
+          docker compose up -d api relay gateway keeper
+          probe() { docker compose exec -T "$1" node -e "fetch('$2',{signal:AbortSignal.timeout(5000)}).then(r=>{console.log('$1 -> $2', r.status);process.exit($3)},e=>{console.log('$1 -> $2 failed:', e.cause?.code ?? e.message);process.exit($4)})"; }
+          ok=0
+          for i in $(seq 1 30); do
+            probe api http://127.0.0.1:7002/health 0 1 >/dev/null 2>&1 && probe relay http://127.0.0.1:8788/health 0 1 >/dev/null 2>&1 \
+              && probe gateway http://127.0.0.1:8789/health 0 1 >/dev/null 2>&1 && { ok=1; break; }
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { docker compose ps; docker compose logs; exit 1; }
+          # the keeper answers 503 without API access to epochs / an RPC: any answer means it runs
+          probe keeper http://127.0.0.1:8790/health 0 1 || { docker compose logs keeper; exit 1; }
+          docker compose --profile tools run --rm -T dbcheck
+      - name: Egress firewall holds for the api container
+        working-directory: deploy/selfhost
+        run: |
+          python3 -m http.server 18080 --bind 0.0.0.0 >/dev/null 2>&1 &   # something listening on the host
+          probe() { docker compose exec -T api node -e "fetch('$1',{signal:AbortSignal.timeout(8000)}).then(r=>{console.log('$1', r.status);process.exit($2)},e=>{console.log('$1 failed:', e.cause?.code ?? e.message);process.exit($3)})"; }
+          probe http://relay:8790/ 0 1          # allowed: the relay's internal port (any HTTP answer)
+          probe http://keeper:8790/health 1 0   # blocked: the rest of the stack
+          probe http://172.30.80.1:18080/ 1 0   # blocked: the host
+          probe http://169.254.169.254/ 1 0     # blocked: cloud metadata
+          probe https://github.com/ 0 1         # allowed: DNS and the public internet
+          docker compose down
 
   contracts:
     name: Contracts — compile + tests

@@ -26,4 +26,5 @@ EXPOSE 7002
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||7002)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+# tsx stays PID 1 and forwards SIGTERM to node (src/index.ts installs no signal handler, which a PID 1 node would need).
 CMD ["./node_modules/.bin/tsx", "src/index.ts"]

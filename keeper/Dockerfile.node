@@ -16,4 +16,5 @@ USER node
 # Alive = /health answers at all (a 503 there is a settlement problem for the monitor, not a dead process).
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.KEEPER_PORT||8790)+'/health').then(()=>process.exit(0),()=>process.exit(1))"
-CMD ["./node_modules/.bin/tsx", "src/node.ts"]
+# node is PID 1 (no tsx wrapper process), so SIGTERM reaches the shutdown handler (stop() waits for the pass).
+CMD ["node", "--import", "tsx", "src/node.ts"]

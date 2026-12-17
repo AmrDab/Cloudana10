@@ -34,18 +34,28 @@ x-logging: &logging
   options:
     max-size: "20m"
     max-file: "5"
+# Every service: no Linux capabilities, no privilege gain, a read-only root filesystem (writes go to its volumes and
+# a small /tmp; tsx keeps its compile cache there).
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
 
 services:
   caddy:
+    <<: *hardening
     build:
       context: caddy
       args:
         CADDY_DNS_MODULE: ${CADDY_DNS_MODULE:-github.com/caddy-dns/desec}
+    cap_add: [NET_BIND_SERVICE]
     restart: unless-stopped
+    # IPv4 only for now (README.md "IPv6": not enabled end to end yet)
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:443:443/udp"
     env_file:
       - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/caddy.env
         required: true
@@ -74,6 +84,7 @@ services:
     logging: *logging
 
   api:
+    <<: *hardening
     build:
       context: ../..
       dockerfile: client/api/Dockerfile.node
@@ -92,7 +103,7 @@ services:
       TRUST_PROXY: "1"
     networks:
       default:
-        # fixed: egress-firewall.sh keeps this address away from private and metadata ranges
+        # fixed: egress-firewall.sh limits what this address may reach
         ipv4_address: 172.30.80.20
     volumes:
       - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/api:/data
@@ -101,6 +112,7 @@ services:
     logging: *logging
 
   relay:
+    <<: *hardening
     build:
       context: ../..
       dockerfile: relay/Dockerfile.node
@@ -123,6 +135,7 @@ services:
     logging: *logging
 
   gateway:
+    <<: *hardening
     build:
       context: ../..
       dockerfile: gateway/Dockerfile.node
@@ -141,10 +154,13 @@ services:
     logging: *logging
 
   keeper:
+    <<: *hardening
     build:
       context: ../../keeper
       dockerfile: Dockerfile.node
     restart: unless-stopped
+    # a pass in flight (transactions) may finish before the container is killed
+    stop_grace_period: 90s
     env_file:
       - *config
       - *internal
@@ -159,6 +175,7 @@ services:
     logging: *logging
 
   litestream:
+    <<: *hardening
     image: litestream/litestream:0.3.13
     restart: unless-stopped
     command: ["replicate", "-config", "/etc/litestream.yml"]
@@ -176,10 +193,28 @@ services:
       - api
     logging: *logging
 
-# A fixed subnet, so the gateway can trust exactly Caddy's address and egress-firewall.sh can name the API's. Change both if it collides with a host network.
+  # Tool, not a service (profile "tools"): scripts/db-check.mjs in the API image, without a network or a fixed address,
+  # so it can run next to the live api. backup-drill.sh, promote.sh and README.md use it:
+  #   docker compose --profile tools run --rm dbcheck [/data/cloudana.sqlite]
+  dbcheck:
+    <<: *hardening
+    profiles: ["tools"]
+    # the image compose builds for `api` (project "cloudana"); never pulled
+    image: cloudana-api
+    pull_policy: never
+    network_mode: none
+    user: "1000:1000"
+    entrypoint: ["node", "/scripts/db-check.mjs"]
+    command: ["/data/cloudana.sqlite", "/app/client/api/schema.sql"]
+    volumes:
+      - ./scripts:/scripts:ro
+      - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/api:/data
+
+# A fixed subnet, so the gateway can trust exactly Caddy's address and egress-firewall.sh can name the API's and the
+# relay's. Change all of them if it collides with a host network.
 networks:
   default:
-    # IPv4 only: egress-firewall.sh then has no IPv6 path to cover
+    # IPv4 only (README.md "IPv6"); egress-firewall.sh then has no IPv6 path to cover
     enable_ipv6: false
     ipam:
       config:
