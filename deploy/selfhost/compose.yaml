@@ -1,0 +1,177 @@
+# Cloudana, self-hosted: the whole stack on one server, no Cloudflare account (README.md is the runbook).
+#
+#   caddy      TLS for every name (ACME DNS-01, wildcard *.SITES_DOMAIN), the site/console from dist/public, and the
+#              reverse proxy to api / relay / gateway. The only service with published ports (80, 443).
+#   api        client/api on Node + SQLite (the one writer)            :7002
+#   relay      relay/ on Node (node WebSockets, tickets)                :8788 public, :8790 internal (x-internal-key)
+#   gateway    gateway/ on Node (*.SITES_DOMAIN)                        :8789
+#   keeper     keeper/ on Node (settlement passes every 5 min)          :8790 (GET /health)
+#   litestream continuous copy of the API's SQLite to server B or an S3-compatible bucket
+#
+# Configuration: deploy/selfhost/.env (names in .env.example, non-secret) plus root-only files in CLOUDANA_SECRETS_DIR
+# (default /etc/cloudana):
+#   secrets.env     INTERNAL_API_KEY, JWT_SECRET, INSTRUCTION_SIGNING_KEY, STORAGE_KEK(_OLD), RELAY_TICKET_SECRET, ...
+#                   (written by scripts/selfhost/gen-secrets.mjs)
+#   keeper.env      POSTER_PRIVATE_KEY (+ VETOER_PRIVATE_KEY on Base mainnet): only the keeper sees chain keys
+#   litestream.env  replica credentials (LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY for S3)
+#   caddy.env       DNS_API_TOKEN for the ACME DNS-01 provider
+# Data: CLOUDANA_DATA_DIR (default /var/lib/cloudana), owned by uid 1000 (the images' `node` user).
+#
+#   docker compose -f deploy/selfhost/compose.yaml up -d --build
+
+name: cloudana
+
+x-config: &config
+  path: .env
+  required: true
+x-secrets: &secrets
+  path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/secrets.env
+  required: true
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  caddy:
+    build:
+      context: caddy
+      args:
+        CADDY_DNS_MODULE: ${CADDY_DNS_MODULE:-github.com/caddy-dns/desec}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    env_file:
+      - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/caddy.env
+        required: true
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/selfhost/.env}
+      CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-desec}
+      SITE_DOMAIN: ${SITE_DOMAIN:-cloudana.io}
+      APP_DOMAIN: ${APP_DOMAIN:-app.cloudana.io}
+      API_DOMAIN: ${API_DOMAIN:-api.cloudana.io}
+      RELAY_DOMAIN: ${RELAY_DOMAIN:-relay.cloudana.io}
+      KEEPER_DOMAIN: ${KEEPER_DOMAIN:-keeper.cloudana.io}
+      SITES_DOMAIN: ${SITES_DOMAIN:-cloudana.run}
+    networks:
+      default:
+        ipv4_address: 172.30.80.10
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SITE_DIR:-../../dist/public}:/srv/site:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - relay
+      - gateway
+      - keeper
+    logging: *logging
+
+  api:
+    build:
+      context: ../..
+      dockerfile: client/api/Dockerfile.node
+    restart: unless-stopped
+    env_file: [*config, *secrets]
+    environment:
+      PORT: "7002"
+      CLOUDANA_DB_PATH: /data/cloudana.sqlite
+      ARTIFACTS_DIR: /data/artifacts
+      NODE_CRON_ENABLED: "1"
+      RELAY_INTERNAL_URL: http://relay:8790
+      # Caddy overwrites X-Forwarded-For with the client address and drops CF-Connecting-IP (Caddyfile).
+      TRUST_PROXY: "1"
+    networks:
+      default:
+        # fixed: egress-firewall.sh keeps this address away from private and metadata ranges
+        ipv4_address: 172.30.80.20
+    volumes:
+      - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/api:/data
+      - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/geoip:/geoip:ro
+    expose: ["7002"]
+    logging: *logging
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: relay/Dockerfile.node
+    restart: unless-stopped
+    env_file: [*config, *secrets]
+    environment:
+      RELAY_PORT: "8788"
+      # /proxy /stream /status /kick on their own port; Caddy proxies only 8788 (/connect, /health)
+      RELAY_INTERNAL_PORT: "8790"
+      RELAY_DB_PATH: /data/relay.sqlite
+    volumes:
+      - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/relay:/data
+    expose: ["8788", "8790"]
+    logging: *logging
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: gateway/Dockerfile.node
+    restart: unless-stopped
+    env_file: [*config, *secrets]
+    environment:
+      GATEWAY_PORT: "8789"
+      RELAY_INTERNAL_URL: http://relay:8790
+      API_URL: http://api:7002
+      # only Caddy's fixed address may set X-Forwarded-For (networks below)
+      TRUSTED_PROXIES: 172.30.80.10
+    expose: ["8789"]
+    depends_on:
+      - api
+      - relay
+    logging: *logging
+
+  keeper:
+    build:
+      context: ../../keeper
+      dockerfile: Dockerfile.node
+    restart: unless-stopped
+    env_file:
+      - *config
+      - *secrets
+      - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/keeper.env
+        required: true
+    environment:
+      API_URL: http://api:7002
+      KEEPER_PORT: "8790"
+    expose: ["8790"]
+    depends_on:
+      - api
+    logging: *logging
+
+  litestream:
+    image: litestream/litestream:0.3.13
+    restart: unless-stopped
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    # same uid as the API, so the -litestream shadow files next to the database stay writable for both
+    user: "1000:1000"
+    env_file:
+      - *config
+      - path: ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/litestream.env
+        required: true
+    volumes:
+      - ./litestream.yml:/etc/litestream.yml:ro
+      - ${CLOUDANA_DATA_DIR:-/var/lib/cloudana}/api:/data
+      - ${CLOUDANA_SECRETS_DIR:-/etc/cloudana}/litestream:/litestream-ssh:ro
+    depends_on:
+      - api
+    logging: *logging
+
+# A fixed subnet, so the gateway can trust exactly Caddy's address and egress-firewall.sh can name the API's. Change both if it collides with a host network.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

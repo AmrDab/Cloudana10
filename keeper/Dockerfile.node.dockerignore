@@ -1,0 +1,6 @@
+# BuildKit reads this for keeper/Dockerfile.node (context: keeper/).
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/

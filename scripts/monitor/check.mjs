@@ -6,6 +6,8 @@
 //   MONITOR_REGIONS=us-east node scripts/monitor/check.mjs   # also: at least one node online in us-east
 //   MONITOR_MIN_NODES=2 ...                            # also: at least 2 nodes online network-wide
 //   MONITOR_NODES=0xabc…,0xdef… ...                     # also: each of these nodes online (GET /v1/network/nodes)
+//   MONITOR_HEALTH_URLS=https://relay.cloudana.io/health,https://keeper.example/health ...
+//                                                      # also: each URL answers 2xx (relay, gateway, keeper, standby)
 
 /** @returns {{ ok: boolean, problems: string[], summary: string }} */
 export function evaluate(body, { regions = [], minNodes = 0 } = {}) {
@@ -46,6 +48,29 @@ export function parseRegions(value) {
     .filter(Boolean);
 }
 
+/**
+ * Problems for extra health URLs: each must answer 2xx. Two tries per URL, `retryMs` apart, so one dropped request
+ * is not an alert. All URLs are checked at once.
+ */
+export async function checkHealthUrls(urls, { fetchFn = fetch, retryMs = 20_000, timeoutMs = 15_000 } = {}) {
+  const one = async (url) => {
+    let why = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
+        await res.text().catch(() => undefined);
+        if (res.ok) return null;
+        why = `HTTP ${res.status}`;
+      } catch (err) {
+        why = err instanceof Error ? err.message : String(err);
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, retryMs));
+    }
+    return `${url} unhealthy: ${why}`;
+  };
+  return (await Promise.all(urls.map(one))).filter(Boolean);
+}
+
 async function run() {
   const base = (process.env.MONITOR_API_URL || "https://api.cloudana.io").replace(/\/+$/, "");
   const regions = parseRegions(process.env.MONITOR_REGIONS);
@@ -75,6 +100,13 @@ async function run() {
     result.problems.push(...problems);
     result.ok = result.problems.length === 0;
     result.summary += `, watched nodes online: ${watched.length - problems.length}/${watched.length}`;
+  }
+  const healthUrls = parseRegions(process.env.MONITOR_HEALTH_URLS);
+  if (healthUrls.length) {
+    const problems = await checkHealthUrls(healthUrls);
+    result.problems.push(...problems);
+    result.ok = result.problems.length === 0;
+    result.summary += `, health URLs ok: ${healthUrls.length - problems.length}/${healthUrls.length}`;
   }
   console.log(result.summary);
   for (const p of result.problems) console.log(`::error::${p}`);

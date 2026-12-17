@@ -1,0 +1,20 @@
+# Litestream: continuous copy of the API's SQLite database (compose service `litestream`, README.md "Backups").
+# Litestream expands ${VAR} from its environment: deploy/selfhost/.env (target) and the root-only litestream.env
+# (credentials: LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY for S3).
+#
+# LITESTREAM_REPLICA_URL, one of:
+#   s3://<bucket>/cloudana            any S3-compatible store (set LITESTREAM_S3_ENDPOINT and LITESTREAM_S3_REGION
+#                                     unless it is AWS); never Cloudflare R2
+#   sftp://<user>@<server-b>:22/var/lib/cloudana-replica/cloudana
+#                                     server B over SSH; LITESTREAM_SFTP_KEY_PATH=/litestream-ssh/id_ed25519
+#                                     (the key lives in $CLOUDANA_SECRETS_DIR/litestream/, readable by uid 1000)
+dbs:
+  - path: /data/cloudana.sqlite
+    replicas:
+      - url: ${LITESTREAM_REPLICA_URL}
+        endpoint: ${LITESTREAM_S3_ENDPOINT}
+        region: ${LITESTREAM_S3_REGION}
+        key-path: ${LITESTREAM_SFTP_KEY_PATH}
+        sync-interval: 1s
+        snapshot-interval: 24h
+        retention: 168h

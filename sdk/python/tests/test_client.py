@@ -404,5 +404,59 @@ class Wait(Base):
         self.assertEqual(self.timeouts(f), ["5"])
 
 
+class SeveralBaseUrls(Base):
+    A = "https://api-a.test"
+    B = "https://api-b.test"
+
+    @staticmethod
+    def refused() -> urllib.error.URLError:
+        return urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    def test_network_error_or_5xx_moves_on_without_waiting_and_sticks(self) -> None:
+        f = self.fake(self.refused(), success({"deployments": []}), success({"deployments": []}))
+        c = Cloudana(api_key(), base_url=f"{self.A}, {self.B}/")
+        self.assertEqual(c.base_urls, [self.A, self.B])
+        c.deployments.list()
+        c.deployments.list()
+        self.assertEqual([x.url for x in f.calls], [f"{self.A}/v1/deployments", f"{self.B}/v1/deployments", f"{self.B}/v1/deployments"])
+        self.assertEqual(c.base_url, self.B)
+        self.assertEqual(self.slept, [])
+
+        g = self.fake(failure(502, "bad_gateway", "down"), success({"deployments": []}))
+        Cloudana(api_key(), base_url=[self.A, self.B]).deployments.list()
+        self.assertEqual([x.url for x in g.calls], [f"{self.A}/v1/deployments", f"{self.B}/v1/deployments"])
+
+    def test_4xx_is_never_sent_elsewhere(self) -> None:
+        f = self.fake(failure(404, "not_found", "no such deployment"))
+        with self.assertRaises(CloudanaError) as cm:
+            Cloudana(api_key(), base_url=[self.A, self.B]).deployments.get(DEP_ID)
+        self.assertEqual(cm.exception.status, 404)
+        self.assertEqual(len(f.calls), 1)
+
+    def test_unkeyed_post_stays_unless_the_connection_never_opened(self) -> None:
+        f = self.fake(urllib.error.URLError(ConnectionResetError("reset")))
+        with self.assertRaises(CloudanaError):
+            Cloudana(api_key(), base_url=[self.A, self.B]).request("POST", "/v1/quote", BODY)
+        self.assertEqual(len(f.calls), 1)
+
+        g = self.fake(failure(500, "internal", "boom"))
+        with self.assertRaises(CloudanaError):
+            Cloudana(api_key(), base_url=[self.A, self.B]).request("POST", "/v1/quote", BODY)
+        self.assertEqual(len(g.calls), 1)
+
+        h = self.fake(self.refused(), success({"pricePerHourUcld": 1}))
+        Cloudana(api_key(), base_url=[self.A, self.B]).request("POST", "/v1/quote", BODY)
+        self.assertEqual([x.url for x in h.calls], [f"{self.A}/v1/quote", f"{self.B}/v1/quote"])
+
+    def test_https_only_plain_http_for_localhost(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must be https"):
+            Cloudana(api_key(), base_url="http://api.example.com")
+        with self.assertRaisesRegex(ValueError, "must be https"):
+            Cloudana(api_key(), base_url=[self.A, "http://b.example.com"])
+        with self.assertRaisesRegex(ValueError, "empty"):
+            Cloudana(api_key(), base_url=" , ")
+        self.assertEqual(Cloudana(api_key(), base_url="http://localhost:7002,http://[::1]:7002").base_urls, ["http://localhost:7002", "http://[::1]:7002"])
+
+
 if __name__ == "__main__":
     unittest.main()

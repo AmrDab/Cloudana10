@@ -1,0 +1,14 @@
+# BuildKit reads this for client/api/Dockerfile.node (context: the repository root). Allow-list only what the image copies.
+*
+!client/api/
+!client/public/llms.txt
+!client/public/llms-full.txt
+!shared/
+!pouw/src/
+**/node_modules
+**/.env
+**/.env.*
+**/.dev.vars
+**/.wrangler
+client/api/data
+client/api/tests

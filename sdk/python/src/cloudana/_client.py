@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import email.utils
+import errno
 import http.client
 import json
 import math
 import os
+import re
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -43,6 +46,30 @@ QueryValue = Union[str, int, float, bool, None, Sequence[Union[str, int, float, 
 
 # Methods a repeat cannot double: network errors on these are retried. POSTs only with an Idempotency-Key.
 _REPEATABLE = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+
+_LOCAL_HTTP = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:|/|$)", re.IGNORECASE)
+
+
+def parse_base_urls(value: Union[str, Sequence[str]]) -> List[str]:
+    """The API origins (a comma-separated string or a list) without trailing slashes. https only; plain http just for
+    localhost / 127.0.0.1 / [::1] (the API key travels in every request)."""
+    items = value.split(",") if isinstance(value, str) else list(value)
+    urls = [u.strip().rstrip("/") for u in items if u.strip()]
+    if not urls:
+        raise ValueError("base_url is empty")
+    for u in urls:
+        if not re.match(r"^https://[^/]", u, re.IGNORECASE) and not _LOCAL_HTTP.match(u):
+            raise ValueError(f"base_url must be https (got {u}); plain http is allowed only for 127.0.0.1 / localhost")
+    return urls
+
+
+def _not_sent(e: BaseException) -> bool:
+    """The connection never carried the request (no DNS, refused, unreachable, bad certificate): safe to send elsewhere."""
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError)):
+        return True
+    return isinstance(reason, OSError) and reason.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH)
 
 
 def _redirect_error(status: int, location: Optional[str]) -> CloudanaError:
@@ -116,14 +143,17 @@ class Cloudana:
         self,
         api_key: Optional[str] = None,
         *,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: Union[str, Sequence[str]] = DEFAULT_BASE_URL,
         max_retries: int = 2,
         max_retry_after: float = 60,
         timeout: float = 90,
     ) -> None:
         """
         :param api_key: a developer API key (cld_sk_...). Default: ``CLOUDANA_API_KEY``.
-        :param base_url: default https://api.cloudana.io.
+        :param base_url: default https://api.cloudana.io. Several origins (a list or a comma-separated string) fail
+            over in order: a network error or a 5xx sends the request to the next one (when it is safe to repeat, or
+            the connection never opened) and the client stays on the origin that answered. A 4xx is never sent
+            elsewhere. https only; plain http just for localhost.
         :param max_retries: retries after the first attempt (429/503, and network errors on calls that are safe to
             repeat). Default 2.
         :param max_retry_after: a Retry-After longer than this (seconds) is not waited out: the error is raised with
@@ -131,7 +161,9 @@ class Cloudana:
         :param timeout: per attempt, in seconds. Default 90 (the server-side wait holds a request up to 60 s).
         """
         self.api_key = api_key if api_key is not None else (os.environ.get("CLOUDANA_API_KEY") or None)
-        self.base_url = base_url.rstrip("/")
+        #: Every origin given, in failover order; ``base_url`` is the one requests go to now.
+        self.base_urls = parse_base_urls(base_url)
+        self._current = 0
         self.max_retries = max_retries
         self.max_retry_after = max_retry_after
         self.timeout = timeout
@@ -142,6 +174,17 @@ class Cloudana:
         self.jobs = _Jobs(self)
         #: Spend webhook signature checks (the :mod:`cloudana.webhooks` module).
         self.webhooks = webhooks
+
+    @property
+    def base_url(self) -> str:
+        """The origin requests go to now: the first, or the last one that answered."""
+        return self.base_urls[self._current]
+
+    def _fail_over(self, done: int) -> bool:
+        if done >= len(self.base_urls) - 1:
+            return False
+        self._current = (self._current + 1) % len(self.base_urls)
+        return True
 
     def request(
         self,
@@ -167,7 +210,7 @@ class Cloudana:
         method = method.upper()
         if not path.startswith("/"):
             raise ValueError(f'path must start with "/" (e.g. "/v1/account"), got {path!r}')
-        url = self.base_url + path + _query_string(query)
+        rest = path + _query_string(query)
         headers = {"Accept": "application/json", "User-Agent": f"cloudana-python/{__version__}"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -180,8 +223,9 @@ class Cloudana:
         repeatable = method in _REPEATABLE or idempotency_key is not None
 
         attempt = 0
+        failed_over = 0  # origins left behind in this request
         while True:
-            req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+            req = urllib.request.Request(self.base_url + rest, data=payload, headers=headers, method=method)
             try:
                 with _OPENER.open(req, timeout=self.timeout) as resp:
                     status = resp.status
@@ -196,6 +240,9 @@ class Cloudana:
                 finally:
                     e.close()
             except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+                if (repeatable or _not_sent(e)) and self._fail_over(failed_over):
+                    failed_over += 1
+                    continue
                 timed_out = isinstance(e, socket.timeout) or isinstance(getattr(e, "reason", None), socket.timeout)
                 err = CloudanaError(
                     0,
@@ -228,6 +275,9 @@ class Cloudana:
                     data = {k: v for k, v in data.items() if k != "status"}
                 return data, status, resp_headers
 
+            if status >= 500 and repeatable and self._fail_over(failed_over):
+                failed_over += 1
+                continue
             err = _to_error(status, resp_headers, data, text, request_id, idempotency_key)
             retryable = (
                 status == 429

@@ -1,0 +1,119 @@
+# Cloudana self-hosted ingress (deploy/selfhost/compose.yaml). Names and the DNS provider come from the environment
+# (compose passes them from deploy/selfhost/.env; DNS_API_TOKEN from the root-only caddy.env).
+#
+#   SITE_DOMAIN, APP_DOMAIN   the homepage and console: dist/public, client/public/_redirects ported below
+#   API_DOMAIN                api      :7002
+#   RELAY_DOMAIN              relay    :8788 (node WebSockets; only /connect and /health are public)
+#   KEEPER_DOMAIN             keeper   :8790 (GET /health only, for the uptime monitor)
+#   *.SITES_DOMAIN            gateway  :8789 (wildcard certificate via ACME DNS-01)
+#
+# Every certificate uses DNS-01, so a standby gets its certificates before DNS points at it.
+
+{
+	email {$ACME_EMAIL}
+}
+
+# ACME DNS-01 per provider; CADDY_DNS_PROVIDER picks one and the image must be built with its module
+# (caddy/Dockerfile, CADDY_DNS_MODULE).
+(dns_desec) {
+	tls {
+		dns desec {
+			token {$DNS_API_TOKEN}
+		}
+	}
+}
+
+(dns_hetzner) {
+	tls {
+		dns hetzner {$DNS_API_TOKEN}
+	}
+}
+
+# Proxy options for every upstream. The client address is the TCP peer, written here: there is no proxy in front of
+# Caddy, so X-Forwarded-For is overwritten (not appended to) and CF-Connecting-IP dropped; no trusted_proxies. The
+# API runs with TRUST_PROXY=1 and takes the last X-Forwarded-For entry as the client. WebSockets are proxied as is; they survive a config reload for 5 min.
+(upstream) {
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Real-IP {remote_host}
+	header_up -CF-Connecting-IP
+	header_up -CF-Connecting-IPv6
+	header_up -True-Client-IP
+	header_up -CF-IPCountry
+	header_up -CF-Ray
+	header_up -CF-Visitor
+	header_up -CF-Worker
+	header_up -Forwarded
+	flush_interval -1
+	stream_close_delay 5m
+}
+
+{$SITE_DOMAIN}, {$APP_DOMAIN} {
+	import dns_{$CADDY_DNS_PROVIDER}
+	root * /srv/site
+	encode zstd gzip
+
+	route {
+		# client/public/_redirects, same order (first match wins, the query string is kept).
+		# Retired static pages -> their successors
+		redir /landing.html /{?query} 301
+		redir /browser-contribute /lab{?query} 301
+		redir /browser-contribute.html /lab{?query} 301
+		redir /prototype-verify.html /lab{?query} 301
+		# Agents up to 1.4.0 print /app/provide.html?node=...&code=... as the bind link
+		redir /app/provide.html /control/provide{?query} 301
+		redir /app/* /control/run{?query} 301
+		# The legacy console was removed (B-3)
+		redir /control/legacy/* /control{?query} 301
+		# The app's own routes are served by index.html (200 rewrites to "/", after the 301s above)
+		rewrite /lab /
+		rewrite /lab/ /
+		rewrite /control /
+		rewrite /control/* /
+		# Pages serves /privacy for privacy.html too
+		try_files {path} {path}.html
+		file_server
+	}
+
+	# Every other unknown path: public/404.html with a real 404
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
+}
+
+{$API_DOMAIN} {
+	import dns_{$CADDY_DNS_PROVIDER}
+	reverse_proxy api:7002 {
+		import upstream
+	}
+}
+
+{$RELAY_DOMAIN} {
+	import dns_{$CADDY_DNS_PROVIDER}
+	# The relay's internal routes (/proxy /stream /status /kick) listen on :8790 for the API and the gateway and are
+	# never proxied; of the public port only these two paths are passed on.
+	@public path /connect /health
+	handle @public {
+		reverse_proxy relay:8788 {
+			import upstream
+		}
+	}
+	respond 404
+}
+
+{$KEEPER_DOMAIN} {
+	import dns_{$CADDY_DNS_PROVIDER}
+	handle /health {
+		reverse_proxy keeper:8790 {
+			import upstream
+		}
+	}
+	respond 404
+}
+
+*.{$SITES_DOMAIN} {
+	import dns_{$CADDY_DNS_PROVIDER}
+	reverse_proxy gateway:8789 {
+		import upstream
+	}
+}

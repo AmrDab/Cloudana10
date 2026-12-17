@@ -109,6 +109,50 @@ jobs:
       - run: npx vitest run
         working-directory: ${{ matrix.pkg }}
 
+  selfhost:
+    name: Self-host packaging (deploy/selfhost) — compose config, images, Caddyfile, shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: cd deploy/selfhost && shellcheck -x *.sh
+      # Names only: empty secret files and .env.example (every line commented) plus the two required settings.
+      - name: Placeholder configuration
+        run: |
+          mkdir -p "$RUNNER_TEMP/secrets"
+          for f in secrets keeper litestream caddy; do : > "$RUNNER_TEMP/secrets/$f.env"; done
+          cp deploy/selfhost/.env.example deploy/selfhost/.env
+          printf 'CLOUDANA_SECRETS_DIR=%s\nACME_EMAIL=ci@example.invalid\n' "$RUNNER_TEMP/secrets" >> deploy/selfhost/.env
+      - name: docker compose config
+        run: docker compose -f deploy/selfhost/compose.yaml config --quiet
+      - name: Build images
+        run: |
+          command -v docker >/dev/null || { echo "::notice::no docker on this runner"; exit 0; }
+          docker build -q -f client/api/Dockerfile.node -t cloudana-api .
+          docker build -q -f keeper/Dockerfile.node -t cloudana-keeper keeper
+          docker build -q -t cloudana-caddy deploy/selfhost/caddy
+          for p in relay gateway; do
+            if [ -f "$p/Dockerfile.node" ]; then docker build -q -f "$p/Dockerfile.node" -t "cloudana-$p" .
+            else echo "::notice::$p/Dockerfile.node is not on this branch yet: not built"; fi
+          done
+      - name: Caddyfile parses with the DNS module
+        run: |
+          docker run --rm -e ACME_EMAIL=ci@example.invalid -e CADDY_DNS_PROVIDER=desec -e DNS_API_TOKEN=ci-placeholder \
+            -e SITE_DOMAIN=cloudana.io -e APP_DOMAIN=app.cloudana.io -e API_DOMAIN=api.cloudana.io \
+            -e RELAY_DOMAIN=relay.cloudana.io -e KEEPER_DOMAIN=keeper.cloudana.io -e SITES_DOMAIN=cloudana.run \
+            -v "$PWD/deploy/selfhost/Caddyfile:/etc/caddy/Caddyfile:ro" cloudana-caddy caddy adapt --config /etc/caddy/Caddyfile > /dev/null
+      - name: API and keeper images start and answer /health
+        run: |
+          docker run -d --name api -p 17002:7002 -e JWT_SECRET="$(openssl rand -hex 32)" cloudana-api
+          docker run -d --name keeper -p 18790:8790 -e CHAIN_ID=84532 cloudana-keeper
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17002/health > /dev/null && break; sleep 2; done
+          curl -fsS http://127.0.0.1:17002/health || { docker logs api; exit 1; }
+          # no API_URL / RPC: the keeper answers 503 with public counts only
+          for i in $(seq 1 15); do code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18790/health || true)"; [ "$code" = 503 ] && break; sleep 2; done
+          test "$code" = 503 || { docker logs keeper; exit 1; }
+          docker rm -f api keeper
+
   contracts:
     name: Contracts — compile + tests
     runs-on: ubuntu-latest

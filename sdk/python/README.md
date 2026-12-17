@@ -47,6 +47,10 @@ stop) and [`examples/verify_webhook.py`](examples/verify_webhook.py) (an HTTP re
 
 `Cloudana(api_key=None, *, base_url="https://api.cloudana.io", max_retries=2, max_retry_after=60, timeout=90)`
 
+`base_url` may list several origins (a list or a comma-separated string): a network error or a 5xx sends the request
+to the next one (a POST only with an idempotency key, unless the connection never opened) and the client stays on the
+origin that answered; a 4xx is never sent elsewhere. https only; plain http just for localhost.
+
 | Method | Route |
 |---|---|
 | `account.get()` | `GET /v1/account` — balance and held credits (µCLD) |

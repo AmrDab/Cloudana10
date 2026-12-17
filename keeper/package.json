@@ -3,20 +3,23 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Cloudana settlement keeper — Cloudflare Worker (cron) that posts, finalizes and claims settlement epochs (CloudanaSettlementV2 on testnet, CloudanaSettlementMainnet on Base) and watches them on mainnet",
+  "description": "Cloudana settlement keeper — Cloudflare Worker (cron), or Node (src/node.ts, self-hosted) that posts, finalizes and claims settlement epochs (CloudanaSettlementV2 on testnet, CloudanaSettlementMainnet on Base) and watches them on mainnet",
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "type-check": "tsc --noEmit",
-    "sync-addresses": "node scripts/sync-addresses.mjs"
+    "sync-addresses": "node scripts/sync-addresses.mjs",
+    "start:node": "tsx src/node.ts"
   },
   "dependencies": {
+    "tsx": "^4.23.16",
     "viem": "^2.43.3"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261001.1",
     "@openzeppelin/merkle-tree": "^1.0.8",
+    "@types/node": "^22.20.8",
     "typescript": "^5.7.3",
     "vitest": "^5.0.2",
     "wrangler": "^4.0.0"

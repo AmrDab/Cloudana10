@@ -39,6 +39,15 @@ returned with the keeper's `INTERNAL_API_KEY` in `x-internal-key`; without it th
 (`ok`, `now`, `chainId`, `contract`, `unsettledEpochs`, `oldestUnsettledAgeSeconds`, `stuckEpochs`, `parkedEpochs`,
 `alerts`). `parkedEpochs` counts vetoed epochs waiting for the API to re-close them with a new root.
 
+## Node (self-hosted)
+
+`npm run start:node` (`src/node.ts`, image `keeper/Dockerfile.node`, service `keeper` in `deploy/selfhost/compose.yaml`)
+runs the same pass as the Worker's `scheduled()` every `KEEPER_INTERVAL_SECONDS` (default 300); a tick while a pass is
+still running is skipped, so passes never overlap. `GET /health` on `KEEPER_PORT` (default 8790) is the same handler
+as above, and `lastRun` lives as long as the process. Environment: the Worker's bindings by the same names
+(`API_URL`, `CHAIN_ID`, `RPC_URL` / `RPC_URL_8453`, `SETTLEMENT_ADDRESS`, `CLAIM_CHUNK`, `POSTER_PRIVATE_KEY`,
+`VETOER_PRIVATE_KEY`, `INTERNAL_API_KEY`, ...). Alerts are the `KEEPER_ALERT` lines on stdout.
+
 ## Deploy (owner)
 
 Prerequisites: `contract/scripts/v2/deploy.ts` has been run and `shared/addresses.baseSepolia.json` has a `v2` section; a **fresh** poster key (never the leaked 0xF292… key) funded with a little Base Sepolia ETH; `INTERNAL_API_KEY` equal to the API Worker's secret.

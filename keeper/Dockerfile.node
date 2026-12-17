@@ -1,0 +1,19 @@
+# cloudana-keeper on Node (src/node.ts) for the self-hosted stack (deploy/selfhost/compose.yaml).
+# Build from keeper/ (the mainnet addresses are compiled into src/generated, nothing outside keeper/ is read):
+#   docker build -f keeper/Dockerfile.node -t cloudana-keeper keeper
+FROM node:22-slim
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY tsconfig.json ./
+COPY src/ ./src/
+
+ENV KEEPER_PORT=8790 \
+    KEEPER_INTERVAL_SECONDS=300
+EXPOSE 8790
+USER node
+# Alive = /health answers at all (a 503 there is a settlement problem for the monitor, not a dead process).
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.KEEPER_PORT||8790)+'/health').then(()=>process.exit(0),()=>process.exit(1))"
+CMD ["./node_modules/.bin/tsx", "src/node.ts"]

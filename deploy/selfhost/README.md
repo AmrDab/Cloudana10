@@ -1,0 +1,303 @@
+# Cloudana self-hosted (no Cloudflare)
+
+Runbook for running every Cloudana service on our own servers. Plan and reasons: the migration plan of 2026-12-16
+("Cloudana without Cloudflare"). Two servers at two providers: **A** is the primary and serves everything. **B** is the
+standby: it holds the database replica and an artifacts copy, and becomes primary with `promote.sh`.
+
+```
+           DNS (not Cloudflare)
+                  |
+ server A: caddy :80/:443 ── api :7002 (SQLite, one writer) ── litestream ──> server B (SFTP) or S3 bucket
+                     │       relay :8788 (+ :8790 internal)   gateway :8789   keeper :8790
+                     └─ site + console (dist/public)
+                                             artifacts-sync.sh (rsync, cron) ──> server B
+```
+
+| File | What it is |
+|---|---|
+| `compose.yaml` | caddy, api, relay, gateway, keeper, litestream |
+| `Caddyfile` | TLS (ACME DNS-01, wildcard), `client/public/_redirects` ported, reverse proxy with WebSockets |
+| `caddy/Dockerfile` | Caddy built with xcaddy and one DNS provider module |
+| `litestream.yml` | continuous copy of the API's SQLite |
+| `.env.example` | every setting by name (no values); secrets live in root-only files |
+| `promote.sh` | standby B → primary |
+| `backup-drill.sh` | restore the latest replica into a temp dir and check it |
+| `artifacts-sync.sh` | rsync of the artifacts to B (cron) |
+| `geoip-update.sh` | monthly DB-IP Lite City + ASN download (cron) |
+| `egress-firewall.sh` | keeps the API container away from private and metadata ranges |
+| `scripts/db-check.mjs` | integrity, schema tables, row counts (used by the two scripts above) |
+
+Images: `client/api/Dockerfile.node`, `relay/Dockerfile.node`, `gateway/Dockerfile.node`, `keeper/Dockerfile.node`
+(all `node:22-slim`, non-root `node` user, uid 1000).
+
+## 1. Provision a fresh Ubuntu server (A and B alike)
+
+Ubuntu 24.04 LTS, 4+ vCPU, 8+ GB RAM, 80+ GB SSD, a provider that filters DDoS at its edge (Hetzner, OVH).
+
+```sh
+# as root, after logging in with an SSH key
+apt update && apt -y full-upgrade && apt -y install unattended-upgrades ufw git rsync sqlite3 curl
+dpkg-reconfigure -plow unattended-upgrades
+adduser --disabled-password --gecos "" ops && usermod -aG sudo ops
+install -d -m 700 -o ops -g ops /home/ops/.ssh && cp ~/.ssh/authorized_keys /home/ops/.ssh/ && chown ops: /home/ops/.ssh/authorized_keys
+# SSH: keys only, no root login
+sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/; s/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+systemctl restart ssh
+```
+
+Docker Engine with the compose plugin, from Docker's apt repository (docs.docker.com/engine/install/ubuntu, the
+"Install using the apt repository" steps), then `docker compose version` (v2.24 or newer: `compose.yaml` uses
+`env_file` with `required`).
+
+```sh
+git clone https://github.com/AmrDab/Cloudana10.git /opt/cloudana
+```
+
+### Firewall: only 80/443 and SSH
+
+```sh
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp            # better: ufw allow from <admin-ip> to any port 22 proto tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow 443/udp           # HTTP/3
+ufw enable
+```
+
+Docker writes its own iptables rules and published ports skip ufw. Only `caddy` publishes ports (80, 443), which
+are open anyway; every other service uses `expose` (the internal network only). Keep it that way. Add the same rules
+in the provider's own firewall (Hetzner Cloud Firewall, OVH Edge Network Firewall) as a second layer that Docker cannot
+bypass. On B, also allow SSH from A (Litestream SFTP and rsync).
+
+**Outbound from the API.** The API calls user-supplied URLs (webhooks, probes). `egress-firewall.sh` rejects
+traffic from the api container (fixed at 172.30.80.20) to private, link-local, CGNAT and cloud-metadata ranges;
+the compose network (172.30.80.0/24) and the internet stay reachable. This is defence in depth: the API checks URLs too.
+Apply it at every boot, after Docker:
+
+```ini
+# /etc/systemd/system/cloudana-egress.service
+[Unit]
+Description=Cloudana API egress firewall
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/cloudana/deploy/selfhost/egress-firewall.sh
+[Install]
+WantedBy=multi-user.target
+```
+`systemctl daemon-reload && systemctl enable --now cloudana-egress`. Run it again after `docker compose up` re-creates
+the network (`DOCKER-USER` survives; the jump rule is re-added only when missing).
+
+### DDoS
+
+Cloudflare absorbed floods in front of everything. Now: the provider's network-level filtering (included at
+Hetzner/OVH) handles volumetric attacks. The API's own per-IP limits handle abuse at the application. Caddy holds the
+TLS and HTTP connections. A sustained layer-7 flood against one server is not absorbed: then put that provider's
+mitigation in front, or move DNS to B (`promote.sh` after stopping A). Tenant sites on `*.cloudana.run` share
+the same ingress, so abuse reports for them arrive at this provider: answer them with the gateway logs.
+
+## 2. Secrets (root-only, never in git, never printed)
+
+All in `CLOUDANA_SECRETS_DIR` (default `/etc/cloudana`, mode 700, files 600, owner root):
+
+| File | Contents | Who makes it |
+|---|---|---|
+| `secrets.env` | `INTERNAL_API_KEY JWT_SECRET INSTRUCTION_SIGNING_KEY STORAGE_KEK RELAY_TICKET_SECRET` (+ `STORAGE_KEK_OLD` during the KEK rotation, Stripe/Pinata when used) | `node scripts/selfhost/gen-secrets.mjs` on the server (Phase 0 of the plan); `node scripts/set-api-secrets.mjs --from-file` pushes the same values to the Worker |
+| `keeper.env` | `POSTER_PRIVATE_KEY` (+ `VETOER_PRIVATE_KEY` on Base mainnet) | owner, by hand; only the keeper container reads it |
+| `litestream.env` | `LITESTREAM_ACCESS_KEY_ID LITESTREAM_SECRET_ACCESS_KEY` (S3), or empty for SFTP | owner |
+| `caddy.env` | `DNS_API_TOKEN` (deSEC token, or Hetzner DNS API token) | owner |
+| `litestream/id_ed25519` | SSH key for the SFTP replica on B (dir 700 and key 600, owned by uid 1000) | `ssh-keygen -t ed25519 -N "" -f …` |
+| `artifacts-sync/id_ed25519` | SSH key for rsync to B (root) | `ssh-keygen` |
+
+B needs the same `secrets.env` and `keeper.env` (copy over SSH, never through chat or mail). Write a file
+without echoing its contents, e.g. `install -m 600 /dev/null /etc/cloudana/caddy.env && nano /etc/cloudana/caddy.env`.
+Run compose as root (`sudo`), since it reads these files.
+
+## 3. Configure
+
+```sh
+cd /opt/cloudana/deploy/selfhost
+cp .env.example .env && nano .env
+```
+
+Uncomment and set at least `ACME_EMAIL`, `CADDY_DNS_PROVIDER` + `CADDY_DNS_MODULE`, `SITES_DOMAIN`,
+`CHAIN_NETWORK`, `CHAIN_ID`, `CHAIN_RPC_URL`, `RPC_URL`, `SETTLEMENT_ADDRESS`, `RELAY_URL`, `API_URLS`,
+`RELAY_URLS`, `LITESTREAM_REPLICA_URL`, and the economics values from `client/api/wrangler.toml [vars]` (the
+Worker's production settings). Leave a name commented rather than empty.
+
+DNS provider for the certificates (ACME DNS-01):
+
+| Provider | `CADDY_DNS_PROVIDER` | `CADDY_DNS_MODULE` | `DNS_API_TOKEN` |
+|---|---|---|---|
+| deSEC (desec.io, free, recommended) | `desec` | `github.com/caddy-dns/desec` | token from desec.io → Token management |
+| Hetzner DNS | `hetzner` | `github.com/caddy-dns/hetzner` | API token of the DNS console (check the module's README for the token type of the version built) |
+
+Another provider: add a `(dns_<name>)` snippet to the `Caddyfile` using that module's syntax.
+
+## 4. First start
+
+```sh
+# site and console (repository root; the bundle must point at the public API)
+cd /opt/cloudana && npm ci --legacy-peer-deps && VITE_API_URL=https://api.cloudana.io npm run build
+
+# data directories for uid 1000 (the images' node user)
+install -d -o 1000 -g 1000 /var/lib/cloudana/api /var/lib/cloudana/api/artifacts /var/lib/cloudana/relay /var/lib/cloudana/geoip
+# GeoIP (regions and ASN without Cloudflare): DB-IP Lite City + ASN, CC BY 4.0. Never in git. The attribution
+# "IP geolocation by DB-IP" (linking https://db-ip.com) must appear on the site (footer or notices).
+# .env: GEOIP_DB_PATH=/geoip/dbip-city-lite.mmdb,/geoip/dbip-asn-lite.mmdb
+sudo /opt/cloudana/deploy/selfhost/geoip-update.sh
+
+cd deploy/selfhost
+sudo docker compose up -d --build
+sudo docker compose ps
+sudo docker compose logs -f caddy      # certificates for every name, via DNS-01
+```
+
+Check through Caddy before DNS points here (`--resolve` sends the request to this server):
+
+```sh
+for h in api.cloudana.io relay.cloudana.io keeper.cloudana.io cloudana.io; do
+  curl -sS -o /dev/null -w "$h %{http_code}\n" --resolve "$h:443:127.0.0.1" "https://$h/health"
+done
+curl -sS -o /dev/null -w "%{http_code}\n" --resolve "x.cloudana.run:443:127.0.0.1" https://x.cloudana.run/
+curl -sSI --resolve "cloudana.io:443:127.0.0.1" https://cloudana.io/app/provide.html?node=1   # 301 to /control/provide?node=1
+```
+
+Cron, `/etc/cron.d/cloudana-geoip` (DB-IP publishes at the start of each month):
+
+```
+0 4 3 * * root /opt/cloudana/deploy/selfhost/geoip-update.sh >> /var/log/cloudana-geoip.log 2>&1
+```
+
+Updates: `cd /opt/cloudana && git pull && cd deploy/selfhost && sudo docker compose up -d --build`
+(rebuild the site first when `client/` changed).
+
+## 5. Backups
+
+**Database.** `litestream` copies every change of `/var/lib/cloudana/api/cloudana.sqlite` within a second to
+`LITESTREAM_REPLICA_URL`, with a daily snapshot and 7 days of history:
+
+- SFTP to B: on B create a user `replica` with A's `litestream/id_ed25519.pub` in its `authorized_keys` and a directory
+  `/var/lib/cloudana-replica`; `LITESTREAM_REPLICA_URL=sftp://replica@<B>:22/var/lib/cloudana-replica/cloudana`,
+  `LITESTREAM_SFTP_KEY_PATH=/litestream-ssh/id_ed25519`. Check whether the Litestream version in `compose.yaml`
+  verifies the SFTP server's host key; if not, run the SFTP target over a private network (provider vSwitch or
+  WireGuard) or use S3 over TLS.
+- S3-compatible (Hetzner Object Storage, Backblaze B2, Wasabi, MinIO on B; not Cloudflare R2):
+  `LITESTREAM_REPLICA_URL=s3://<bucket>/cloudana`, `LITESTREAM_S3_ENDPOINT`, `LITESTREAM_S3_REGION`, keys in
+  `litestream.env`.
+
+**Drill** (monthly, and after any change to `litestream.yml`): `sudo ./backup-drill.sh` restores the latest
+replica into a temp dir and prints integrity, missing tables and row counts. Compare the counts with the live database
+(`sudo docker compose run --rm --no-deps -v $PWD/scripts:/scripts:ro --entrypoint node api /scripts/db-check.mjs
+/data/cloudana.sqlite /app/client/api/schema.sql`).
+
+**Artifacts.** `artifacts-sync.sh` rsyncs `/var/lib/cloudana/api/artifacts/` to B (`ARTIFACTS_SYNC_TARGET`,
+e.g. `cloudana@<B>:/var/lib/cloudana/api/artifacts/`, so a promoted B already has them in place). Once:
+`ssh-keyscan <B> >> /root/.ssh/known_hosts` (then compare the fingerprint with B's own `ssh-keygen -lf
+/etc/ssh/ssh_host_ed25519_key.pub`). Cron on A, `/etc/cron.d/cloudana-artifacts`:
+
+```
+*/15 * * * * root /opt/cloudana/deploy/selfhost/artifacts-sync.sh >> /var/log/cloudana-artifacts-sync.log 2>&1
+```
+
+## 6. Monitoring
+
+- `scripts/monitor/check.mjs` (GitHub Actions `uptime.yml`, every 15 min) checks the API, the regions, and every URL
+  in the repository variable `MONITOR_HEALTH_URLS`, e.g.
+  `https://relay.cloudana.io/health,https://keeper.cloudana.io/health,https://<id>.cloudana.run/,https://<B>/health`.
+  A failed run is the alert. The standby URL needs something answering on B (e.g. a one-line Caddy `respond /health 200`).
+- `keeper.cloudana.io/health` returns status and counts only (503 when an epoch is stuck or the last pass raised an alert);
+  the full body needs `x-internal-key`.
+- Keeper alerts are log lines: `sudo docker compose logs keeper | grep KEEPER_ALERT`.
+- Containers restart on their own (`restart: unless-stopped`; the api and keeper images have a HEALTHCHECK).
+
+## 7. Cutover from Cloudflare (Phase 3 of the plan)
+
+Rehearse everything once on A under staging names, then repeat it in an announced ~30 min window. A day before: TTL
+300 on every record that will change.
+
+1. **Maintenance on.** The Worker API goes read-only:
+   ```sh
+   KEY="$(sed -n 's/^INTERNAL_API_KEY=//p' /etc/cloudana/secrets.env)"   # the same value as the Worker's (Phase 0)
+   curl -fsS -X POST -H "x-internal-key: $KEY" -H "content-type: application/json" \
+     -d '{"on":true}' https://api.cloudana.io/v1/admin/maintenance
+   sleep 5   # the switch is cached for 5 s: wait before the final export
+   ```
+2. **D1 → SQLite.** From `client/api` on a machine with wrangler logged in:
+   ```sh
+   npx wrangler d1 export cloudana-db --remote --output cloudana-d1.sql
+   scp cloudana-d1.sql ops@<A>:/tmp/
+   ```
+   On A, into an empty file with the API stopped (an API that already started would have created the schema):
+   ```sh
+   cd /opt/cloudana/deploy/selfhost && sudo docker compose stop api litestream keeper
+   sudo mkdir -p /var/lib/cloudana/api/pre-import && sudo sh -c 'mv /var/lib/cloudana/api/cloudana.sqlite* /var/lib/cloudana/api/pre-import/ 2>/dev/null || true'
+   sudo sqlite3 /var/lib/cloudana/api/cloudana.sqlite < /tmp/cloudana-d1.sql
+   sudo sqlite3 /var/lib/cloudana/api/cloudana.sqlite "PRAGMA journal_mode=WAL; PRAGMA integrity_check;"
+   sudo chown 1000:1000 /var/lib/cloudana/api/cloudana.sqlite*
+   ```
+3. **KV state that matters.** The deposit watcher's cursor lives in Cloudflare KV, not D1. Without it the
+   watcher starts at the chain head and skips deposits made during the window:
+   ```sh
+   npx wrangler kv key get "deposit-watcher:cursor" --namespace-id 9b7d684cf36a4d7680b5c374d1228246 --remote
+   # on A (key "deposit-watcher:cursor:8453" on mainnet):
+   sudo sqlite3 /var/lib/cloudana/api/cloudana.sqlite "CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER); INSERT OR REPLACE INTO kv_store VALUES ('deposit-watcher:cursor','<block>',NULL);"
+   ```
+   Credits are de-duplicated by `processed_tx`, so a cursor a little behind is safe. The rest of KV is caches
+   and rate-limit counters.
+4. **R2 → disk.** `rclone` with an R2 remote (S3 provider Cloudflare, an R2 API token):
+   `rclone sync r2:cloudana-artifacts /var/lib/cloudana/api/artifacts --checksum` then
+   `chown -R 1000:1000 /var/lib/cloudana/api/artifacts`. Object keys become relative paths (the filesystem
+   ArtifactStore in `client/api/src/lib/artifacts.ts`). Without rclone: `npx wrangler r2 object get` per key.
+5. **Start and check.** `sudo docker compose up -d`, then `client/api/scripts/dev/e2e-v1.ts` against the server via
+   `--resolve`, row counts (`db-check.mjs`) against the export, `GET /v1/network`.
+6. **DNS.** Point `cloudana.io`, `app`, `api`, `relay`, `keeper` and `*.cloudana.run` at A (A/AAAA; the records
+   `promote.sh` prints are the same list). Nodes reconnect on their own: they fetch a new relay ticket from the API.
+7. **Checks, then maintenance off on A** (same call with `{"on":false}` against A). Watch nodes online, a console
+   sign-in, a deploy, SSH through `*.cloudana.run`, the next keeper pass (`keeper.cloudana.io/health`).
+8. Keep the Cloudflare Workers deployed but in maintenance mode for 14 days, then delete them.
+
+### Rollback
+
+- **Before step 7** (nothing written on A): point DNS back at the Workers (restore the Cloudflare custom-domain and
+  proxied records), turn maintenance off on the Worker. Nothing to copy back.
+- **After writes on A:** maintenance on at A, export the SQLite (`sqlite3 cloudana.sqlite .dump > back.sql`, keep only
+  `INSERT` statements), load it into D1 with `npx wrangler d1 execute cloudana-db --remote --file back.sql` after
+  emptying the tables, copy new artifacts back with `rclone copy`, the deposit cursor back with `wrangler kv key put`,
+  then DNS back and maintenance off on the Worker. Rehearse this too; it is slower than going forward.
+
+## 8. Failover: promote B
+
+When A is down and will stay down:
+
+1. Make sure A cannot come back on its own (power off in the provider panel, or remove its network).
+2. On B: `cd /opt/cloudana && git pull && cd deploy/selfhost && sudo ./promote.sh` (B has the same `.env`, plus
+   `PRIMARY_IP=<A>` so the check asks A directly). It refuses while A still answers `/health`; `--force` only after step 1.
+3. Change the DNS records it prints. Nodes, CLI and SDKs that list both API origins fail over by themselves.
+
+### After a promotion
+
+- B now replicates to `LITESTREAM_REPLICA_URL`. If that pointed at B itself (SFTP to B), set it to a target that is not
+  this server (the rebuilt A, or a bucket) and `sudo docker compose up -d litestream`.
+- Point `ARTIFACTS_SYNC_TARGET` at the new standby and install the cron there.
+- Rebuild A as the new standby (sections 1 to 3, no `up`).
+
+## 9. DNS and registrar off Cloudflare (Phase 4, owner)
+
+1. **cloudana.io zone.** Create the zone at the new DNS provider (deSEC recommended; it is also the ACME DNS-01
+   provider above). Add a second provider as secondary nameservers if it supports zone transfers.
+   Copy **every** record exactly, above all Microsoft 365 mail: `MX` (`…mail.protection.outlook.com`), the SPF `TXT`
+   (`v=spf1 include:spf.protection.outlook.com …`), `autodiscover` `CNAME`, the DKIM `selector1._domainkey` and
+   `selector2._domainkey` `CNAME`s, `_dmarc` `TXT`, any `MS=` verification `TXT`, `SRV` records (`_sip`, `_sipfederationtls`)
+   if present. Export them from the Cloudflare dashboard (DNS → Records → Export) and compare line by line.
+   Records that were orange-cloud proxied become plain A/AAAA to server A. Then change the nameservers at the
+   registrar. Send a test mail both ways afterwards and check the Microsoft 365 admin center's domain health.
+2. **cloudana.run** is registered at Cloudflare Registrar, which only allows Cloudflare nameservers, so the domain
+   must be **transferred** to another registrar (e.g. INWX, Gandi, Porkbun). Check the 60-day lock (no transfer
+   within 60 days of registration or a previous transfer), unlock it and get the auth code in the Cloudflare dashboard,
+   start the transfer at the new registrar, approve it. Recreate `*.cloudana.run` (A/AAAA to A) at the new DNS
+   provider **before** the transfer completes, so the nameserver change does not take sites down.
+3. Check: `nslookup -type=NS cloudana.io` and `cloudana.run` show no Cloudflare nameservers; the Cloudflare dashboard
+   shows zero requests for 14 days; then close the Cloudflare account.

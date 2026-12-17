@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluate, evaluateNodes, parseRegions } from "./check.mjs";
+import { checkHealthUrls, evaluate, evaluateNodes, parseRegions } from "./check.mjs";
 
 const body = (over = {}) => ({
   status: "success",
@@ -57,4 +57,24 @@ test("watched nodes: online passes, offline and unlisted fail, bad body fails", 
   assert.deepEqual(evaluateNodes(body, ["0xaa"]), []);
   assert.deepEqual(evaluateNodes(body, ["0xbb", "0xcc"]), ["node 0xbb offline, last heartbeat 900 s ago", "node 0xcc is not listed (unbound or suspended)"]);
   assert.equal(evaluateNodes(null, ["0xaa"]).length, 1);
+});
+
+test("health URLs: 2xx passes, a non-2xx or no answer twice fails, one dropped request does not", async () => {
+  const seen = [];
+  const answers = {
+    "https://relay.test/health": [200],
+    "https://keeper.test/health": [503, 503],
+    "https://gateway.test/health": ["down", 200],
+    "https://standby.test/health": ["down", "down"],
+  };
+  const fetchFn = async (url) => {
+    seen.push(url);
+    const a = answers[url].shift();
+    if (a === "down") throw new Error("fetch failed");
+    return new Response("{}", { status: a });
+  };
+  const problems = await checkHealthUrls(Object.keys(answers), { fetchFn, retryMs: 0 });
+  assert.deepEqual(problems, ["https://keeper.test/health unhealthy: HTTP 503", "https://standby.test/health unhealthy: fetch failed"]);
+  assert.equal(seen.length, 7);
+  assert.deepEqual(await checkHealthUrls([], { fetchFn }), []);
 });

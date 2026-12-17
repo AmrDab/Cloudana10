@@ -45,7 +45,9 @@ node dist/cli/src/cli.js ssh <id>                    # SSH to a relayed workstat
 - A static site is every file in the folder (paths relative, forward slashes), `index.html` at the root required,
   2 MB decoded at most (the API's cap).
 - The key is kept in `~/.cloudana/config.json` (mode 0600) or read from `CLOUDANA_API_KEY`; `CLOUDANA_API` or
-  `--api` points at another API origin (local stack: `http://127.0.0.1:8791`).
+  `--api` points at another API origin (local stack: `http://127.0.0.1:8791`). A comma list
+  (`https://api.a.example,https://api.b.example`) is tried in order: a network error or a 5xx moves to the next origin
+  (writes only when safe to repeat), and the CLI stays on the one that answered. https only, plain http for localhost.
 - The responses this tool reads are hand-typed (`src/api.ts`) and will be generated from `GET /v1/doc` once the
   surface grows (ENGINEERING_BACKLOG B-22).
 

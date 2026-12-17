@@ -28,8 +28,12 @@ export const DEFAULT_BASE_URL = "https://api.cloudana.io";
 export interface CloudanaOptions {
   /** A developer API key (cld_sk_…). Default: the CLOUDANA_API_KEY environment variable, where there is one. */
   apiKey?: string;
-  /** Default https://api.cloudana.io. */
-  baseUrl?: string;
+  /**
+   * Default https://api.cloudana.io. Several origins (an array or a comma list) fail over in order: a network error
+   * or a 5xx sends the request to the next one (when it is safe to repeat, or the connection never opened) and the
+   * client stays on the origin that answered. https only; plain http just for localhost / 127.0.0.1 / [::1].
+   */
+  baseUrl?: string | readonly string[];
   /** Retries after the first attempt (429/503, and network errors on calls that are safe to repeat). Default 2. */
   maxRetries?: number;
   /** A Retry-After longer than this (seconds) is not waited out: the error is thrown with `retryAfter` set. Default 60. */
@@ -57,6 +61,25 @@ interface Sent<T> {
 
 /** Methods a repeat cannot double: network errors on these are retried. POSTs only with an Idempotency-Key. */
 const REPEATABLE = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+
+/** Errors where the connection never carried the request (no DNS, refused, unreachable, TLS): safe to send elsewhere. */
+const NOT_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"]);
+function notSent(err: unknown): boolean {
+  const code = (err as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+  return typeof code === "string" && NOT_SENT.has(code);
+}
+
+/** The API origins without trailing slashes: https only, plain http just for localhost (the key is in every request). */
+export function parseBaseUrls(value: string | readonly string[]): string[] {
+  const list = (typeof value === "string" ? value.split(",") : [...value]).map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean);
+  if (!list.length) throw new TypeError("baseUrl is empty");
+  for (const u of list) {
+    if (!/^https:\/\/[^/]/i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u)) {
+      throw new TypeError(`baseUrl must be https (got ${u}); plain http is allowed only for 127.0.0.1 / localhost`);
+    }
+  }
+  return list;
+}
 
 function envApiKey(): string | undefined {
   try {
@@ -108,7 +131,8 @@ function abortError(signal: AbortSignal): CloudanaError {
 const backoffSec = (attempt: number) => Math.min(8, 0.5 * 2 ** attempt);
 
 export class Cloudana {
-  readonly baseUrl: string;
+  /** Every origin given, in failover order. */
+  readonly baseUrls: readonly string[];
   readonly account: AccountResource;
   readonly network: NetworkResource;
   readonly templates: TemplatesResource;
@@ -122,9 +146,15 @@ export class Cloudana {
   readonly #maxRetryAfterSec: number;
   readonly #timeoutMs: number;
   readonly #fetch: typeof fetch | undefined;
+  #current = 0;
+
+  /** The origin requests go to now: the first, or the last one that answered. */
+  get baseUrl(): string {
+    return this.baseUrls[this.#current]!;
+  }
 
   constructor(opts: CloudanaOptions = {}) {
-    this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.baseUrls = parseBaseUrls(opts.baseUrl ?? DEFAULT_BASE_URL);
     this.#apiKey = opts.apiKey ?? envApiKey();
     this.#maxRetries = opts.maxRetries ?? 2;
     this.#maxRetryAfterSec = opts.maxRetryAfterSec ?? 60;
@@ -149,7 +179,7 @@ export class Cloudana {
   async send<T>(method: string, path: string, body: unknown, opts: RequestOptions = {}): Promise<Sent<T>> {
     method = method.toUpperCase();
     if (!path.startsWith("/")) throw new TypeError(`path must start with "/" (e.g. "/v1/account"), got ${JSON.stringify(path)}`);
-    const url = this.baseUrl + path + queryString(opts.query);
+    const rest = path + queryString(opts.query);
     const headers: Record<string, string> = { Accept: "application/json" };
     if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
     if (opts.idempotencyKey !== undefined) headers["Idempotency-Key"] = opts.idempotencyKey;
@@ -162,12 +192,24 @@ export class Cloudana {
       return e;
     };
 
+    let failedOver = 0; // origins left behind in this request
+    const failOver = (): boolean => {
+      if (failedOver >= this.baseUrls.length - 1) return false;
+      failedOver++;
+      this.#current = (this.#current + 1) % this.baseUrls.length;
+      return true;
+    };
+
     for (let attempt = 0; ; attempt++) {
       let res: Response;
       try {
-        res = await this.#fetchOnce(url, { method, headers, body: payload }, opts.signal);
+        res = await this.#fetchOnce(this.baseUrl + rest, { method, headers, body: payload }, opts.signal);
       } catch (err) {
         if (err instanceof CloudanaError && err.code === "aborted") throw tag(err);
+        if ((repeatable || notSent(err)) && failOver()) {
+          attempt--;
+          continue;
+        }
         const e = err instanceof CloudanaError ? err : new CloudanaError({ status: 0, code: "network_error", message: `Request failed: ${String((err as Error)?.message ?? err)}`, cause: err });
         if (repeatable && attempt < this.#maxRetries) {
           await sleep(backoffSec(attempt) * 1000, opts.signal);
@@ -208,6 +250,10 @@ export class Cloudana {
         return { data, status: res.status, headers: res.headers };
       }
 
+      if (res.status >= 500 && repeatable && failOver()) {
+        attempt--;
+        continue;
+      }
       const e = toError(res, json, text, requestId);
       const retryable =
         res.status === 429 ||
