@@ -43,6 +43,20 @@ describe("relayOverHttp", () => {
     expect((await relayOverHttp(base, "wrong-" + key)(NODE, "/kick", { method: "POST" })).status).toBe(401);
   });
 
+  it("never follows a redirect, so the key never reaches another host", async () => {
+    const key = randomBytes(32).toString("hex");
+    const seen: Array<string | undefined> = [];
+    const server = createServer((req, res) => {
+      seen.push(req.url);
+      res.writeHead(302, { location: "/elsewhere" }).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    close = () => server.close();
+    const res = await relayOverHttp(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, key)(NODE, "/status");
+    expect(res.status).toBe(302);
+    expect(seen).toEqual(["/status"]);
+  });
+
   it("matches what the Durable Object binding receives (path, method, headers), plus the key", async () => {
     const viaBinding: Request[] = [];
     const ns = {

@@ -140,13 +140,22 @@ Operator routes (both runtimes, `X-Internal-Key`):
 
 - `POST /v1/admin/maintenance {"on": true|false}` — read-only mode for a cutover. While on, every non-GET/HEAD request
   except admin routes (and other `X-Internal-Key` calls) and node heartbeats answers 503 `maintenance`; a heartbeat
-  updates the node's `last_seen` only and hands out an empty signed body (no duties, draws, assignments, storage or
-  egress work), so nodes stay online and keep running what they have; the keeper's epoch close is refused; the cron runs
-  no job. Stored in `schema_meta`; each isolate sees a change within 5 s, so wait
-  that long before treating the database as frozen.
+  writes liveness only (the node's `last_seen`, plus the `node_nonces` row every signed node request writes) and hands
+  out an empty signed body (no duties, draws, assignments, storage or egress work), so nodes stay online and keep running
+  what they have. The keeper's ledger writes (`epochs/close`, `epochs/{id}/posted`, `epochs/{id}/settled`) are refused,
+  so the keeper retries them against the new API; the cron runs no job. Admin writes that stay allowed, for an operator
+  to run by hand (run none after the final export): `rekey`, `epochs/{id}/vetoed`, `epochs/{id}/entries/{entryId}/claw`,
+  `claws/{jobId}/reverse`, `refunds/{id}/cancel`, node and account `suspend`, fleet `verified`/`region`, deployment
+  `abuse`/`stop`, `templates/refresh`, egress queries and `waitlist`. Stored in `schema_meta`; each isolate sees a change
+  within 5 s. After switching it on, wait about 60 s (one cron pass, so a job already running finishes) before the final
+  export.
+- Cutover rollback: if the new API is abandoned, switch maintenance off on the Worker's D1 (`POST /v1/admin/maintenance
+  {"on": false}` against the Worker, or `UPDATE schema_meta SET value = 'off' WHERE key = 'maintenance'`), otherwise the
+  Worker stays read-only and its cron stays idle.
 - `POST /v1/admin/rekey` — after setting a new `STORAGE_KEK` with the old one as `STORAGE_KEK_OLD`: seals every webhook
   secret again under the new key and moves never-downloaded pending storage copies to it. Idempotent; it reports
   counts. When `unopenable` and `inFlight` are 0 (copies in flight settle within an hour), unset `STORAGE_KEK_OLD`.
+  On large tables run it on the Node API: a Worker request has a subrequest limit, and each row is one or more queries.
 
 Known limit: relay tickets are single-use per relay (each relay keeps its own nonces), so with several relays behind
 `RELAY_URLS` a ticket could open one socket at each. Acceptable while one relay is live at a time.

@@ -60,8 +60,8 @@ export function safeArtifactKey(key: string): boolean {
 /**
  * Artifacts as files under `root` (Node runtime, ARTIFACTS_DIR): key `jobs/<id>.json` is `<root>/jobs/<id>.json`. Same
  * semantics as R2: a missing key reads as null and deleting one is a no-op. Keys with `..`, a leading `/`, a backslash or
- * any other character outside SAFE_SEGMENT are refused. A put writes a temporary file in the same directory and renames
- * it over the key, so a reader sees the old body or the new one, never part of one. node:fs is imported on first use, so
+ * any other character outside SAFE_SEGMENT are refused. A put writes and fsyncs a temporary file in the same directory,
+ * then renames it over the key, so a reader sees the old body or the new one, never part of one. node:fs is imported on first use, so
  * the Worker bundle never loads it.
  */
 export function fsArtifacts(root: string): ArtifactStore {
@@ -81,7 +81,14 @@ export function fsArtifacts(root: string): ArtifactStore {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const tmp = `${file}.${crypto.randomUUID()}.tmp`;
       try {
-        await fs.writeFile(tmp, typeof body === "string" ? body : Buffer.from(body.buffer, body.byteOffset, body.byteLength));
+        // Flushed to disk before the rename, so a crash never leaves the key naming a file whose data was not written.
+        const handle = await fs.open(tmp, "w");
+        try {
+          await handle.writeFile(typeof body === "string" ? body : Buffer.from(body.buffer, body.byteOffset, body.byteLength));
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
         await fs.rename(tmp, file);
       } catch (err) {
         await fs.rm(tmp, { force: true }).catch(() => undefined);

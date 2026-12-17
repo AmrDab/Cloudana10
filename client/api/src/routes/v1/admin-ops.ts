@@ -24,7 +24,8 @@ const maintenanceRoute = createRoute({
   tags: TAGS,
   description:
     "Maintenance mode on or off. While on, every non-GET/HEAD request except admin routes and node heartbeats answers 503 " +
-    "maintenance, the keeper's epoch close is refused and the cron runs no job. Each API isolate sees a change within 5 s.",
+    "maintenance, the keeper's epochs close/posted/settled are refused and the cron runs no job. Each API isolate sees a " +
+    "change within 5 s; wait about 60 s (one cron pass) before a final export.",
   middleware: [requireInternalKey] as const,
   request: { body: { required: true, content: { "application/json": { schema: z.object({ on: z.boolean() }) } } } },
   responses: responses({ 200: json(z.object({ status: z.literal("success"), maintenance: z.boolean() }), "Stored") }, 400, 401, 503),
@@ -44,7 +45,8 @@ const rekeyRoute = createRoute({
   description:
     "Moves every KEK-sealed value to STORAGE_KEK: webhook secrets sealed under STORAGE_KEK_OLD are sealed again, and pending " +
     "storage copies never downloaded get their root under the new key (copies downloaded but not yet held are counted " +
-    "inFlight; run again later). Idempotent. 503 not_configured without STORAGE_KEK.",
+    "inFlight; run again later). Idempotent. 503 not_configured without STORAGE_KEK. On large tables run it on the Node " +
+    "API (a Worker request has a subrequest limit).",
   middleware: [requireInternalKey] as const,
   responses: responses(
     {

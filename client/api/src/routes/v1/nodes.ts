@@ -318,8 +318,9 @@ nodesRouter.openapi(heartbeatRoute, async (c) => {
   const node = c.get("node");
   const now = Date.now();
   // Maintenance (lib/maintenance.ts): the database is being exported, and anything written now is lost at the cutover.
-  // The beat keeps the node online (last_seen only) and hands out nothing: no duties, draws, assignments or storage and
-  // egress work, and an empty signed body, so the agent keeps running what it has.
+  // The beat keeps the node online and hands out nothing: it writes last_seen (plus the node_nonces row requireNode writes
+  // for every signed request), no duties, draws, assignments or storage and egress work, and returns an empty signed
+  // body, so the agent keeps running what it has.
   if (await maintenanceOn()) {
     await getD1().prepare("UPDATE nodes SET last_seen = ? WHERE address = ?").bind(now, node.toLowerCase()).run();
     const row = await getNode(node);

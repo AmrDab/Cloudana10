@@ -87,7 +87,7 @@ describe("while maintenance is on", () => {
     expect((await call("/v1/dev/credits", { method: "POST", headers: { Authorization: `Bearer ${jwt}` } })).status).toBe(200);
   });
 
-  it("lets node heartbeats and admin routes through, but not the epoch close", async () => {
+  it("lets node heartbeats and admin routes through, but not the keeper's ledger writes", async () => {
     await setMode(true);
     // Unsigned, so the node check answers 401: the request got past the maintenance gate.
     expect((await call("/v1/nodes/heartbeat", { method: "POST", body: "{}" })).status).toBe(401);
@@ -96,6 +96,8 @@ describe("while maintenance is on", () => {
     const close = await admin("/v1/admin/epochs/close");
     expect(close.status).toBe(503);
     expect((await close.json()).error.code).toBe("maintenance");
+    for (const p of ["/v1/admin/epochs/7/posted", "/v1/admin/epochs/7/settled"]) expect((await admin(p, {})).status, p).toBe(503);
+    expect((await admin("/v1/admin/epochs/7/vetoed", {})).status).not.toBe(503);
     // A non-admin route called with the internal key (the gateway's ssh lookup, with the visitor's bearer) is an internal
     // caller: through. A wrong key there is just a write.
     const visitor = { Authorization: `Bearer ${await generateToken("0x" + "c2".repeat(20))}` };

@@ -1,10 +1,17 @@
 /**
  * Maintenance mode (read-only switch for a cutover): POST /v1/admin/maintenance {on} stores schema_meta('maintenance').
- * While on, the API answers every write (non-GET/HEAD) with 503 `maintenance`, except admin routes (X-Internal-Key) and
- * node heartbeats (which then write last_seen only: routes/v1/nodes.ts); the keeper's epoch close is refused too, and
- * the cron runs no job (every one of them writes). GET
- * /health reports it. Works on both runtimes: each isolate re-reads the flag at most every MAINTENANCE_CACHE_MS (5 s),
- * so on the Worker wait that long after switching it on before treating the database as frozen.
+ * While on, the API answers every write (non-GET/HEAD) with 503 `maintenance`, except:
+ * - node heartbeats, which then write liveness only (nodes.last_seen, plus the node_nonces row every signed node
+ *   request writes): routes/v1/nodes.ts;
+ * - the gateway's internal calls (X-Internal-Key on a non-admin route: POST /v1/deployments/{id}/ssh);
+ * - admin routes (X-Internal-Key), which an operator runs by hand: maintenance itself, rekey, epochs/{id}/vetoed,
+ *   epochs/{id}/entries/{entryId}/claw, claws/{jobId}/reverse, refunds/{id}/cancel, nodes/accounts suspend, fleets
+ *   verified/region, deployments abuse/stop, templates/refresh, egress queries and waitlist. Run none of them after the
+ *   final export.
+ * The keeper's ledger writes (epochs/close, epochs/{id}/posted, epochs/{id}/settled) are refused, so the keeper retries
+ * them against the new API, and the cron runs no job (every one of them writes). GET /health reports the flag.
+ * Works on both runtimes: each isolate re-reads the flag at most every MAINTENANCE_CACHE_MS (5 s). After switching it on,
+ * wait about 60 s (one cron pass, so a job that started before the switch has finished) before the final export.
  */
 import type { MiddlewareHandler } from "hono";
 import { getD1 } from "./storage.js";
@@ -45,8 +52,8 @@ export function resetMaintenanceCache(): void {
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** Writes that go on during maintenance: heartbeats keep nodes online and learning; admin calls switch it back off. */
 const HEARTBEAT = "/v1/nodes/heartbeat";
-/** An admin route that writes the ledger: refused while on, so a final export sees every epoch the API closed. */
-const EPOCH_CLOSE = "/v1/admin/epochs/close";
+/** The keeper's ledger writes: refused while on, so the final export holds every epoch state the keeper reported. */
+const KEEPER_WRITE = /^\/v1\/admin\/epochs\/(close|[^/]+\/(posted|settled))$/;
 
 async function internalCaller(header: string | undefined): Promise<boolean> {
   const key = getEnv().INTERNAL_API_KEY;
@@ -57,7 +64,7 @@ export const maintenanceGate: MiddlewareHandler = async (c, next) => {
   const path = c.req.path;
   if (READS.has(c.req.method) || path === HEARTBEAT) return next();
   // Admin routes, and the gateway's internal calls (POST /v1/deployments/{id}/ssh), carry X-Internal-Key.
-  if (path !== EPOCH_CLOSE && (path.startsWith("/v1/admin/") || (await internalCaller(c.req.header("x-internal-key"))))) return next();
+  if (!KEEPER_WRITE.test(path) && (path.startsWith("/v1/admin/") || (await internalCaller(c.req.header("x-internal-key"))))) return next();
   if (!(await maintenanceOn())) return next();
   c.header("Retry-After", "60");
   return fail(c, "maintenance", "The API is in maintenance (read-only); writes are refused for a few minutes. Try again shortly.");

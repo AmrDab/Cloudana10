@@ -12,68 +12,33 @@
 import { lookup as dnsLookup } from "node:dns";
 import { request } from "node:https";
 import { isIP } from "node:net";
+import { ipv6Bytes, isPrivateAddress } from "../../../../shared/node-http.js";
 
 /** A refused destination (not a public address); webhooks.service reports it as such. */
 export class BlockedDestination extends Error {
   override name = "BlockedDestination";
 }
 
-function v4Blocked(ip: string): boolean {
-  const [a, b] = ip.split(".").map(Number);
-  return (
-    a === 0 || // "this network", incl. 0.0.0.0
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64/10
-    (a === 169 && b === 254) || // link-local
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 192 && b === 0 && ip.split(".")[2] === "0") || // IETF protocol assignments 192.0.0/24
-    (a === 198 && (b === 18 || b === 19)) || // benchmarking 198.18/15
-    a >= 224 // multicast 224/4, reserved 240/4, broadcast
-  );
-}
-
-/** The 8 groups of an IPv6 address (an embedded dotted IPv4 tail becomes two groups); null when malformed. */
-function v6Groups(ip: string): number[] | null {
-  let s = ip.toLowerCase().split("%")[0];
-  const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
-  if (dotted) {
-    const o = dotted[1].split(".").map(Number);
-    s = s.slice(0, -dotted[1].length) + `${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
-  }
-  const halves = s.split("::");
-  if (halves.length > 2) return null;
-  const head = halves[0] ? halves[0].split(":") : [];
-  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
-  const groups = [...head, ...Array<string>(Math.max(0, fill)).fill("0"), ...tail].map((g) => parseInt(g, 16));
-  return groups.length === 8 && groups.every((g) => g >= 0 && g <= 0xffff) ? groups : null;
+/** The IPv4 octets of `ip`, or of an IPv4-mapped IPv6 address; null otherwise. */
+function v4Octets(ip: string): number[] | null {
+  const a = ip.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (isIP(a) === 4) return a.split(".").map(Number);
+  const b = ipv6Bytes(a);
+  return b && b.subarray(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff ? [...b.subarray(12)] : null;
 }
 
 /**
- * True for an address a webhook must never reach: loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local
- * (169.254/16, fe80::/10), CGNAT (100.64/10), unspecified, multicast and reserved ranges — also inside IPv4-mapped,
- * IPv4-compatible and NAT64 (64:ff9b::/96) IPv6 forms. Anything that is not an IP address counts as blocked.
+ * True for an address a webhook must never reach. The classifier the self-hosted relay and gateway use
+ * (shared/node-http.ts isPrivateAddress): IPv4 loopback, private, link-local, CGNAT, unspecified, multicast and reserved;
+ * IPv4-mapped IPv6 judged by its IPv4; otherwise only global unicast 2000::/3, minus IETF special purpose 2001::/23
+ * (Teredo included), documentation 2001:db8::/32 and 3fff::/20, and 6to4 2002::/16 — so ::, ::1, NAT64 64:ff9b::/96 and
+ * 64:ff9b:1::/48, fc00::/7, fe80::/10 and ff00::/8 are refused. Anything that is not an IP address counts as blocked.
+ * Plus, as before, the IPv4 special-purpose 192.0.0.0/24 and benchmarking 198.18.0.0/15 blocks.
  */
 export function blockedAddress(ip: string): boolean {
-  const kind = isIP(ip.split("%")[0]);
-  if (kind === 4) return v4Blocked(ip);
-  if (kind !== 6) return true;
-  const g = v6Groups(ip);
-  if (!g) return true;
-  const embedded = () => v4Blocked(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
-  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0 || g[5] === 0xffff)) {
-    // ::, ::1, ::a.b.c.d (IPv4-compatible) and ::ffff:a.b.c.d (IPv4-mapped)
-    return g[5] === 0 && g[6] === 0 ? true : embedded();
-  }
-  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return embedded(); // NAT64
-  return (
-    (g[0] & 0xfe00) === 0xfc00 || // unique local fc00::/7
-    (g[0] & 0xffc0) === 0xfe80 || // link-local fe80::/10
-    (g[0] & 0xffc0) === 0xfec0 || // site-local (deprecated) fec0::/10
-    (g[0] & 0xff00) === 0xff00 // multicast ff00::/8
-  );
+  if (isPrivateAddress(ip)) return true;
+  const o = v4Octets(ip);
+  return !!o && ((o[0] === 192 && o[1] === 0 && o[2] === 0) || (o[0] === 198 && (o[1] & 0xfe) === 18));
 }
 
 export type ResolvedAddress = { address: string; family: number };

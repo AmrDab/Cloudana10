@@ -36,5 +36,7 @@ export function relayOverHttp(baseUrl: string, internalKey: string, fetchImpl: t
       method: init.method ?? "GET",
       headers: { ...init.headers, "x-relay-node": node, "x-internal-key": internalKey },
       signal: init.signal,
+      // A redirect is answered as is, never followed: the internal key must not reach another host.
+      redirect: "manual",
     });
 }
