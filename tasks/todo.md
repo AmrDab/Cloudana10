@@ -1,3 +1,14 @@
+# Beta readiness (2026-12-17; owner: "yes build and deploy all three", then "do whats recommended")
+- [x] Testnet payouts end to end: keeper secrets set by the owner, 100 CLD escrow from the Safe, epochs settle hourly (#203)
+- [x] Production e2e with a throwaway account: 10/10 user paths pass (reports/production-e2e-2026-12-17.md, untracked); Python SDK checked too
+- [x] Faucet invite list: `node scripts/testnet-invites.mjs add <wallet> [note]` (#204)
+- [x] Spend history: GET /v1/account/charges, console Charges panel, test credits in payments history (#205)
+- [x] Fresh endpoint keys work at once; region capacity no longer blinks; GPU templates hidden while no GPU is online (#206)
+- [x] Imported GPU templates request their GPU (lowest listed tier) (#207); templates default to their own size, capped at API limits (#209)
+- [x] Uptime subsidy decided: protocol work on at mainnet launch, idle share capped at half the pot, 1 % floor kept (#208)
+- [ ] Owner: send beta invitees' wallet addresses (5–10 to start); sign in to the console with a browser wallet once
+- [ ] Templates sized above every live node (e.g. 64 vCPU / 256 GB) stay queued: say so in the deploy form
+
 # Agent-native Cloudana (report "Agent native cloud for Cloudana", 2026-12-15; owner: "yes start" on steps 1–3)
 - [x] 1 Agent-readable docs: llms.txt, llms-full.txt (site + api.cloudana.io/llms*.txt), skills/cloudana/SKILL.md (#173). Site copy goes live on the owner's "publish"
 - [x] 2 Idempotency keys, GET /wait, labels, POST /v1/quote (#174; docs/AGENT_API.md). A5's versioned PATCH /config still open
