@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { btn, MonoLabel } from "@/components/console/primitives";
 import { useTemplate } from "@/components/console/data";
-import { containerDefaults, kindOf, mb, priceEstimate, SIZES, sizeFor } from "./model";
+import { containerDefaults, gpuLabel, kindOf, mb, priceEstimate, SIZES, sizeFor } from "./model";
 import { KindPill, TemplateLogo, type ListedTemplate } from "./templates";
 import { DeployForm } from "./deploy-form";
 
@@ -84,17 +84,18 @@ function Detail({ t, onDeploy }: { t: ListedTemplate; onDeploy: () => void }) {
   const d = useMemo(() => containerDefaults(t), [t]);
   const size = sizeFor(d);
   const { prices, usdPerCld } = usePrices();
-  const price = priceEstimate(prices, kind, SIZES[size]);
+  const price = priceEstimate(prices, kind, SIZES[size], d.gpu);
 
   return (
     <div className="space-y-6 px-6 py-5">
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-line bg-line font-mono text-[12px] sm:grid-cols-4">
+      <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-md border border-line bg-line font-mono text-[12px]", kind === "container" && d.gpu ? "sm:grid-cols-5" : "sm:grid-cols-4")}>
         {(kind === "static"
           ? [["Kind", "Static"], ["Files", t.files?.length ? String(t.files.length) : "—"], ["Limit", "2 MB"], ["Price / h", `≈ ${perHour(price, usdPerCld)}`]]
           : [
               ["CPU", d.cpu != null ? `${+(d.cpu / 1000).toFixed(2)} vCPU` : "—"],
               ["Memory", d.memMb != null ? mb(d.memMb) : "—"],
               ["Storage", d.storageMb != null ? mb(d.storageMb) : "—"],
+              ...(d.gpu ? [["GPU", gpuLabel(d.gpu)]] : []),
               ["Price / h", `≈ ${perHour(price, usdPerCld)}`],
             ]
         ).map(([k, v]) => (

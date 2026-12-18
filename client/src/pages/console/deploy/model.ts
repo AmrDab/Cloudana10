@@ -1,6 +1,7 @@
 // Deploy tab — pure helpers shared by the browser, the detail sheet, the form and the deployments table.
-import { hourlyUsd, type PriceTable } from "@/lib/prices";
+import { GPU_TIER_LABEL, GPU_TIERS, hourlyUsd, type GpuTier, type PriceTable } from "@/lib/prices";
 import { useSyncExternalStore } from "react";
+import { LARGE_MIN_VRAM_GB } from "../../../../../shared/gpu-tier";
 import {
   Activity, Blocks, Box, Brain, Code2, Database, FileCode2, Gamepad2, Globe, HardDrive, MessageSquare, Server, Wrench,
   type LucideIcon,
@@ -52,8 +53,8 @@ export const SIZES = {
 export type Size = keyof typeof SIZES;
 
 /** US dollars per hour (the API's formula, lib/prices.ts). */
-export function priceEstimate(prices: PriceTable, kind: Kind, r?: { cpu: number; memMb: number; storageMb: number }) {
-  return hourlyUsd(prices, kind === "static" ? "static" : "container", r);
+export function priceEstimate(prices: PriceTable, kind: Kind, r?: { cpu: number; memMb: number; storageMb: number }, gpu?: SdlGpu) {
+  return hourlyUsd(prices, kind === "static" ? "static" : "container", r, { gpuCount: gpu?.count, tier: gpu?.class });
 }
 
 // ── Container defaults from the template's SDL ──────────────────────────────────────────────────────────────
@@ -74,8 +75,53 @@ export function sdlDefaults(sdl: string): SdlDefaults {
   return { image, ports: [...new Set(ports)], cpu, memMb: toMb(mem), storageMb: toMb(sto) };
 }
 
+/** The API's spec.gpu (tiers as shared/gpu-tier.ts names them). */
+export type SdlGpu = { count: number; minVramGb?: number; class: GpuTier };
+// SDL model names are one lowercase word (h200nvl, rtxa6000, a100-80gb), so these match from the start of the name.
+const H100_MODEL = /^(h100|h200|h800|h20|gh200|b100|b200|gb200|b300)/i;
+/** 40–80 GB cards by name, for entries without a ram attribute (a40 but not a4000). */
+const LARGE_MODEL = /^(a100|a800|a40|a6000|rtxa6000|l40s?|rtx6000|rtx8000|pro6000)(?!\d)/i;
+
+/**
+ * The GPU request of the first SDL profile asking for `gpu: units: N` (N > 0): count N; tier from the listed models
+ * (`- model:` entries under `attributes: vendor: nvidia:`, with an optional `ram: 24Gi`), standard when none are listed;
+ * minVramGb from the ram of the chosen tier's entries when every one of them gives it.
+ */
+export function sdlGpu(sdl: string): SdlGpu | undefined {
+  const lines = sdl.replace(/\r/g, "").split("\n").map((l) => l.replace(/(^|\s)#.*$/, ""));
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i].match(/^(\s*)gpu:\s*$/);
+    if (!head) continue;
+    const block: string[] = [];
+    for (let k = i + 1; k < lines.length && (!lines[k].trim() || lines[k].search(/\S/) > head[1].length); k++) block.push(lines[k]);
+    const text = block.join("\n");
+    const count = Number(text.match(/^\s*units:\s*["']?(\d+)/m)?.[1] ?? 0);
+    if (count <= 0) continue;
+    const entries = text
+      .split(/^(?=\s*-\s)/m)
+      .filter((e) => /^\s*-\s/.test(e))
+      .map((e) => {
+        const model = e.match(/model:\s*["']?([\w.-]+)/)?.[1] ?? "";
+        const ram = toMb(e.match(/ram:\s*["']?([\w.]+)/)?.[1]);
+        const ramGb = ram != null ? ram / 1024 : undefined;
+        const tier: GpuTier = H100_MODEL.test(model) ? "h100" : LARGE_MODEL.test(model) || (ramGb ?? 0) >= LARGE_MIN_VRAM_GB ? "large" : "standard";
+        return { tier, ramGb };
+      });
+    // Several models listed: the lowest listed tier, so the user never pays more than the cheapest listed GPU costs
+    // (the API places a request only on GPUs of exactly its tier).
+    const tier = GPU_TIERS.find((t) => entries.some((e) => e.tier === t)) ?? "standard";
+    const same = entries.filter((e) => e.tier === tier);
+    const minVramGb = same.length && same.every((e) => e.ramGb) ? Math.min(...same.map((e) => e.ramGb!)) : undefined;
+    return { count, ...(minVramGb ? { minVramGb } : {}), class: tier };
+  }
+  return undefined;
+}
+
+/** "1× Large GPU ≥80 GB", as the endpoints list writes it. */
+export const gpuLabel = (g: SdlGpu) => `${g.count}× ${GPU_TIER_LABEL[g.class]} GPU${g.minVramGb ? ` ≥${g.minVramGb} GB` : ""}`;
+
 /** Container defaults: the template's structured fields when present, else what its SDL says. */
-export function containerDefaults(t: Template | null): SdlDefaults & { command: string[] } {
+export function containerDefaults(t: Template | null): SdlDefaults & { command: string[]; gpu?: SdlGpu } {
   const d = sdlDefaults(t?.deploy ?? "");
   return {
     image: t?.image || d.image,
@@ -84,6 +130,7 @@ export function containerDefaults(t: Template | null): SdlDefaults & { command: 
     memMb: t?.memMb || d.memMb,
     storageMb: t?.storageMb || d.storageMb,
     command: t?.command ?? [],
+    gpu: sdlGpu(t?.deploy ?? ""),
   };
 }
 
