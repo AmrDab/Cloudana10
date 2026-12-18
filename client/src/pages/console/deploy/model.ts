@@ -143,6 +143,21 @@ export function sizeFor(d: Pick<SdlDefaults, "cpu" | "memMb" | "storageMb">): Si
   return "L";
 }
 
+/** The API's per-container limits (client/api/src/services/deployment-spec.ts, ContainerSpecSchema). */
+const API_MAX = { cpu: 64_000, memMb: 262_144, storageMb: 1_048_576 } as const;
+export type Resources = { cpu: number; memMb: number; storageMb: number };
+
+/**
+ * The template's own size when its SDL asks for more than the largest preset (null when a preset covers it): each value
+ * at least L's and at most the API's limit, in whole units, so the create request is never rejected.
+ */
+export function templateSize(d: Pick<SdlDefaults, "cpu" | "memMb" | "storageMb">): Resources | null {
+  const L = SIZES.L;
+  if ((d.cpu ?? 0) <= L.cpu && (d.memMb ?? 0) <= L.memMb && (d.storageMb ?? 0) <= L.storageMb) return null;
+  const fit = (v: number | null, k: keyof Resources) => Math.min(API_MAX[k], Math.max(L[k], Math.ceil(v ?? 0)));
+  return { cpu: fit(d.cpu, "cpu"), memMb: fit(d.memMb, "memMb"), storageMb: fit(d.storageMb, "storageMb") };
+}
+
 export const mb = (n: number) => (n >= 1024 ? `${+(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`);
 export const bytes = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(2)} MB` : `${(n / 1024).toFixed(1)} KB`);
 
