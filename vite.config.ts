@@ -5,12 +5,22 @@ import path from "path";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 import { metaImagesPlugin } from "./vite-plugin-meta-images";
 
+// Without VITE_API_URL the bundle silently posts to 127.0.0.1: the live waitlist lost every sign-up (tasks/lessons.md 2026-12-17).
+const requireApiUrl = () => ({
+  name: "require-api-url",
+  apply: "build" as const,
+  configResolved(config: { env: Record<string, string> }) {
+    if (!config.env.VITE_API_URL) throw new Error("VITE_API_URL is not set: put it in client/.env.production.local or the environment.");
+  },
+});
+
 export default defineConfig({
   plugins: [
     react(),
     runtimeErrorOverlay(),
     tailwindcss(),
     metaImagesPlugin(),
+    requireApiUrl(),
     ...(process.env.NODE_ENV !== "production" &&
     process.env.REPL_ID !== undefined
       ? [

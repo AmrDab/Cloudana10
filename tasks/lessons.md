@@ -121,3 +121,9 @@
   staged it with the docs changes; caught by checking the commit's file list, reverted in the next commit.
 - Rule: stage named paths only (`git add <files>`), never `-u`, `-a` or `.`; read `git show --stat HEAD` after every
   commit in this worktree.
+## 2026-12-17 — the live homepage shipped pointing at 127.0.0.1; the waitlist saved nothing
+- cloudana.io was deployed from a build made without `client/.env.production.local`, so every waitlist, partner and
+  newsletter form posted to `http://127.0.0.1:8790` and failed. The CI grep didn't catch it: CI sets VITE_API_URL
+  itself, and the deployed bundle was built by hand.
+- Rule: `vite build` now fails when VITE_API_URL is unset (vite.config.ts `requireApiUrl`). After any Pages deploy, grep the
+  live bundle for `api.cloudana.io` and post an invalid form from the live origin (expect 400), as for the console.
