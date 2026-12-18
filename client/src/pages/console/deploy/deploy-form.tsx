@@ -12,7 +12,7 @@ import { btn, MonoLabel } from "@/components/console/primitives";
 import { useSession, type TrustTier } from "@/components/console/data";
 import { errText, signInWithToast } from "@/components/console/actions";
 import {
-  bytes, containerDefaults, kindOf, MAX_STATIC, mb, priceEstimate, readFolder, savePendingSecrets, SIZES, sizeFor, textToBase64,
+  bytes, containerDefaults, gpuLabel, kindOf, MAX_STATIC, mb, priceEstimate, readFolder, savePendingSecrets, SIZES, sizeFor, textToBase64,
   type Size, type StaticFile,
 } from "./model";
 import type { ListedTemplate } from "./templates";
@@ -87,7 +87,7 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
   const pinErr = kind === "container" ? pin.error : null;
   const err = nameErr || staticErr || portsErr || imageErr || envErr || pinErr;
   const { prices, usdPerCld } = usePrices();
-  const price = priceEstimate(prices, kind, SIZES[size]);
+  const price = priceEstimate(prices, kind, SIZES[size], d.gpu);
 
   async function pickFolder(list: FileList | null) {
     if (!list?.length) return;
@@ -123,6 +123,7 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
             expectsSecrets: Object.keys(secrets).length > 0,
             ports: portList.map((p) => ({ container: p, protocol: "tcp" as const })),
             ...SIZES[size],
+            ...(d.gpu ? { gpu: d.gpu } : {}),
             ...placementOf(pin, region),
             trust,
           };
@@ -241,6 +242,13 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
               ))}
             </div>
           </Field>
+          {d.gpu && (
+            <Field label="GPU" hint="From the template. Priced per GPU-hour; GPU work runs on verified fleets.">
+              <p className="font-mono text-[13px] tabular-nums text-text">
+                {gpuLabel(d.gpu)} <span className="text-faint">· {usd(prices.gpuUsdPerHour[d.gpu.class])}/h each</span>
+              </p>
+            </Field>
+          )}
           <Field label="Environment" error={show(envErr)}>
             <div className="space-y-2">
               {env.map((r, i) => (
