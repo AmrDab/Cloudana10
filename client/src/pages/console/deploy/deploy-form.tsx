@@ -12,8 +12,8 @@ import { btn, MonoLabel } from "@/components/console/primitives";
 import { useSession, type TrustTier } from "@/components/console/data";
 import { errText, signInWithToast } from "@/components/console/actions";
 import {
-  bytes, containerDefaults, gpuLabel, kindOf, MAX_STATIC, mb, priceEstimate, readFolder, savePendingSecrets, SIZES, sizeFor, textToBase64,
-  type Size, type StaticFile,
+  bytes, containerDefaults, gpuLabel, kindOf, MAX_STATIC, mb, priceEstimate, readFolder, savePendingSecrets, SIZES, sizeFor, templateSize, textToBase64,
+  type Resources, type Size, type StaticFile,
 } from "./model";
 import type { ListedTemplate } from "./templates";
 import { FleetPin, placementOf, useFleetPin } from "./fleet";
@@ -48,7 +48,11 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
     ...(template?.secretEnv ?? []).map((key) => ({ key, value: "", secret: true })),
     ...(template?.requiredEnv ?? []).filter((key) => !(key in (template?.env ?? {}))).map((key) => ({ key, value: "", secret: false })),
   ]);
-  const [size, setSize] = useState<Size>(() => sizeFor(d));
+  // Above the largest preset the template's own size (capped at the API's limits) is the default; presets stay selectable.
+  const custom = useMemo(() => templateSize(d), [d]);
+  const [size, setSize] = useState<Size | "template">(() => (custom ? "template" : sizeFor(d)));
+  const sizes: [Size | "template", Resources][] = [...(Object.entries(SIZES) as [Size, Resources][]), ...(custom ? [["template", custom] as ["template", Resources]] : [])];
+  const resources = (sizes.find(([s]) => s === size) ?? sizes[0])[1];
   const pin = useFleetPin();
   const [trust, setTrust] = useState<TrustTier>("verified");
   const [region, setRegion] = useState("");
@@ -87,7 +91,7 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
   const pinErr = kind === "container" ? pin.error : null;
   const err = nameErr || staticErr || portsErr || imageErr || envErr || pinErr;
   const { prices, usdPerCld } = usePrices();
-  const price = priceEstimate(prices, kind, SIZES[size], d.gpu);
+  const price = priceEstimate(prices, kind, resources, d.gpu);
 
   async function pickFolder(list: FileList | null) {
     if (!list?.length) return;
@@ -122,7 +126,7 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
             // either way, so a template's secretEnv does not make a container wait when nothing was marked secret.
             expectsSecrets: Object.keys(secrets).length > 0,
             ports: portList.map((p) => ({ container: p, protocol: "tcp" as const })),
-            ...SIZES[size],
+            ...resources,
             ...(d.gpu ? { gpu: d.gpu } : {}),
             ...placementOf(pin, region),
             trust,
@@ -223,9 +227,9 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
           <Field label="Ports" htmlFor="dep-ports" error={show(portsErr)} hint="Container ports, comma-separated. The first one becomes the endpoint.">
             <input id="dep-ports" value={ports} onChange={(e) => setPorts(e.target.value)} className={cn(input, "font-mono tabular-nums")} inputMode="numeric" />
           </Field>
-          <Field label="Size">
-            <div role="radiogroup" aria-label="Size" className="grid grid-cols-3 gap-1 rounded-md border border-line-2 bg-bg-2 p-1">
-              {(Object.keys(SIZES) as Size[]).map((s) => (
+          <Field label="Size" hint={custom ? "Template is the size its SDL asks for, within the per-container limit." : undefined}>
+            <div role="radiogroup" aria-label="Size" className={cn("grid gap-1 rounded-md border border-line-2 bg-bg-2 p-1", custom ? "grid-cols-4" : "grid-cols-3")}>
+              {sizes.map(([s, r]) => (
                 <button
                   key={s}
                   type="button"
@@ -234,9 +238,9 @@ export function DeployForm({ template, anyImage, onDone }: { template: ListedTem
                   onClick={() => setSize(s)}
                   className={cn("rounded-[5px] px-2 py-2 text-left transition-colors duration-150", size === s ? "bg-panel-2 ring-1 ring-line-2" : "hover:bg-panel")}
                 >
-                  <span className={cn("block font-mono text-[13px]", size === s ? "text-text" : "text-muted-foreground")}>{s}</span>
+                  <span className={cn("block font-mono text-[13px]", size === s ? "text-text" : "text-muted-foreground")}>{s === "template" ? "Template" : s}</span>
                   <span className="block font-mono text-[11px] tabular-nums text-faint">
-                    {SIZES[s].cpu / 1000} vCPU · {mb(SIZES[s].memMb)} · {mb(SIZES[s].storageMb)}
+                    {r.cpu / 1000} vCPU · {mb(r.memMb)} · {mb(r.storageMb)}
                   </span>
                 </button>
               ))}

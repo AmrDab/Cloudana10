@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { btn, MonoLabel } from "@/components/console/primitives";
 import { useTemplate } from "@/components/console/data";
-import { containerDefaults, gpuLabel, kindOf, mb, priceEstimate, SIZES, sizeFor } from "./model";
+import { containerDefaults, gpuLabel, kindOf, mb, priceEstimate, SIZES, sizeFor, templateSize } from "./model";
 import { KindPill, TemplateLogo, type ListedTemplate } from "./templates";
 import { DeployForm } from "./deploy-form";
 
@@ -82,9 +82,10 @@ function Detail({ t, onDeploy }: { t: ListedTemplate; onDeploy: () => void }) {
   const readme = t.readme || full.data?.readme || "";
   const kind = kindOf(t);
   const d = useMemo(() => containerDefaults(t), [t]);
+  const custom = templateSize(d);
   const size = sizeFor(d);
   const { prices, usdPerCld } = usePrices();
-  const price = priceEstimate(prices, kind, SIZES[size], d.gpu);
+  const price = priceEstimate(prices, kind, custom ?? SIZES[size], d.gpu);
 
   return (
     <div className="space-y-6 px-6 py-5">
@@ -106,7 +107,7 @@ function Detail({ t, onDeploy }: { t: ListedTemplate; onDeploy: () => void }) {
         ))}
       </dl>
       <p className="-mt-3 text-[12px] leading-4 text-faint">
-        Price is an estimate in US dollars at the protocol's rates, paid in CLD at the quoted rate{kind === "container" ? ` at the ${size === "S" ? "smallest" : size === "M" ? "medium" : "largest"} size` : ""}; the orchestrator sets the live price and holds the first hour from your balance.
+        Price is an estimate in US dollars at the protocol's rates, paid in CLD at the quoted rate{kind === "container" ? ` at the ${custom ? "template's own" : size === "S" ? "smallest" : size === "M" ? "medium" : "largest"} size` : ""}; the orchestrator sets the live price and holds the first hour from your balance.
         {kind === "container" && d.image && <> Image <span className="font-mono text-muted-foreground">{d.image}</span>.</>}
         {kind === "container" && <> Containers are early access: they start only when a Docker-capable node is online; until then the deployment waits.</>}
         {!!t.secretEnv?.length && <> Asks for secrets <span className="font-mono text-muted-foreground">{t.secretEnv.join(", ")}</span>, sealed in your browser to the assigned node.</>}

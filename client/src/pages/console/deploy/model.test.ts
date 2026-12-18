@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsGpu, priceEstimate, sdlGpu } from "./model";
+import { needsGpu, priceEstimate, sdlDefaults, sdlGpu, sizeFor, templateSize } from "./model";
 import { DEFAULT_PRICES } from "@/lib/prices";
 import type { Template } from "@/components/console/data";
 
@@ -52,5 +52,28 @@ describe("the GPU request read from a template's SDL", () => {
     const r = { cpu: 2000, memMb: 2048, storageMb: 10 * 1024 };
     const cpuOnly = priceEstimate(DEFAULT_PRICES, "container", r);
     expect(priceEstimate(DEFAULT_PRICES, "container", r, { count: 2, class: "large" })).toBeCloseTo(cpuOnly + 2 * 1.2, 10);
+  });
+});
+
+describe("the default size of a template", () => {
+  const size = (cpu: string, mem: string, sto: string) =>
+    sdlDefaults(sdl(`        cpu:\n          units: ${cpu}\n        memory:\n          size: ${mem}\n        storage:\n          - size: ${sto}\n`).deploy);
+
+  it("is its own size when the SDL asks for more than the largest preset", () => {
+    expect(templateSize(size("8", "32Gi", "100Gi"))).toEqual({ cpu: 8000, memMb: 32 * 1024, storageMb: 100 * 1024 });
+    // Values below the largest preset are raised to it.
+    expect(templateSize(size("1", "16Gi", "1Gi"))).toEqual({ cpu: 2000, memMb: 16 * 1024, storageMb: 10 * 1024 });
+  });
+
+  it("is clamped to the API's per-container limits", () => {
+    expect(templateSize(size("128", "512Gi", "2Ti"))).toEqual({ cpu: 64_000, memMb: 262_144, storageMb: 1_048_576 });
+  });
+
+  it("is a preset when one covers it", () => {
+    const d = size("0.5", "512Mi", "1Gi");
+    expect(templateSize(d)).toBeNull();
+    expect(sizeFor(d)).toBe("S");
+    expect(templateSize(size("2", "2Gi", "10Gi"))).toBeNull();
+    expect(sizeFor(size("2", "2Gi", "10Gi"))).toBe("L");
   });
 });
