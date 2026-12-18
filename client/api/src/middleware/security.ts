@@ -52,7 +52,8 @@ export function applySecurity(app: AnyHono): void {
   app.use("/v1/ipfs/*", requireAuth);
 
   // Default-deny: every path a router exposes is listed here, not just the prefix.
-  app.use("/v1/deployments", requireAuth);
+  // "/v1/deployments/*" also matches "/v1/deployments" itself in Hono: registering the bare path too would run each
+  // middleware twice there (auth twice, every create counted twice). tests/deployments-middleware-once.test.ts.
   // GET /v1/deployments/:id/route skips JWT: the hosting gateway authenticates with X-Internal-Key (route-level).
   const isPublicRoute = (c: Context) => c.req.method === "GET" && /^\/v1\/deployments\/[^/]+\/route$/.test(c.req.path);
   app.use("/v1/deployments/*", (c, next) => (isPublicRoute(c) ? next() : requireAuth(c, next)));
@@ -77,7 +78,6 @@ export function applySecurity(app: AnyHono): void {
   });
   const deployLimit: MiddlewareHandler = (c, next) =>
     isPublicRoute(c) ? routeRead(c, next) : isSshLookup(c) ? sshLookup(c, next) : c.req.method === "GET" ? deployRead(c, next) : deployWrite(c, next);
-  app.use("/v1/deployments", deployLimit);
   app.use("/v1/deployments/*", deployLimit);
   // Live logs reach the node through the relay: a bucket per deployment on top of the per-IP read bucket.
   app.on("GET", "/v1/deployments/:id/logs", rateLimit({ bucket: "deployments-logs", limit: 20, windowSec: 60, keyBy: (c) => c.req.path }));
