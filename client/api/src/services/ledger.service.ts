@@ -101,18 +101,20 @@ export async function fitLaneB(epoch: number, budget: number): Promise<number> {
 }
 
 /**
- * Protocol work (D1): what is left of the epoch's lane-B budget after the paid jobs' subsidies (run after fitLaneB) is
+ * Protocol work (D1): what is left of the epoch's lane-B budget after the paid jobs' subsidies (run after fitLaneB), at
+ * most `maxShare` of the budget, is
  * split among the epoch's pending protocol entries pro rata by verified units, under the cluster rule the paid subsidy
  * follows: nothing unless at least `nMin` distinct payout wallets took part, and no wallet above `sCap` of it (the rest
  * lapses, never minted). Pending protocol entries carry amount 0 until here. Returns the µCLD given out.
  */
-export async function fitProtocolB(epoch: number, budget: number, nMin: number, sCap: number): Promise<number> {
+export async function fitProtocolB(epoch: number, budget: number, nMin: number, sCap: number, maxShare = 1): Promise<number> {
   const db = getD1();
   const paid = await db
     .prepare("SELECT COALESCE(SUM(amount_ucld), 0) AS total FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NULL")
     .bind(epoch)
     .first<{ total: number }>();
-  const left = Math.max(0, budget - (paid?.total ?? 0));
+  // Protocol work gets what paid subsidies leave, but never more than maxShare of the budget (PROTOCOL_B_MAX_SHARE).
+  const left = Math.min(Math.max(0, budget - (paid?.total ?? 0)), Math.floor(budget * maxShare));
   const rows = (await db
     .prepare("SELECT id, address, units FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NOT NULL")
     .bind(epoch)
@@ -500,7 +502,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
     if (needsBudget) {
       const budget = await laneBBudget(epoch);
       await fitLaneB(epoch, budget);
-      await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP);
+      await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP, getEnv().PROTOCOL_B_MAX_SHARE);
     }
     const pending = "epoch = ?1 AND status = 'pending'";
     const leafRows = await db

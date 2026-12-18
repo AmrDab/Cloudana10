@@ -99,7 +99,7 @@ describe("protocol work", () => {
     const epoch = epochOf(T + 86_400_000) + 1;
     const closed = (await closeEpochs(Date.now())).find((e) => e.epoch === epoch)!;
     expect((await ledgerSummary(w1.payout)).protocolPending).toBe(0);
-    const left = BUDGET - 40;
+    const left = Math.min(BUDGET - 40, BUDGET * 0.5); // PROTOCOL_B_MAX_SHARE defaults to half the budget
     const byWallet = Object.fromEntries(closed.leaves.map((l) => [l.account, l]));
     const paidB = (w: typeof w1) => (w === taker ? 40 : 0);
     expect(byWallet[w1.payout.toLowerCase()].laneBUcld).toBe(Math.floor(Math.floor(left * 0.5) / 4) * 4 + paidB(w1));

@@ -1,6 +1,8 @@
 # Proposal: pay idle providers a small, shrinking uptime subsidy
 
-Status: **proposal for the owner's decision, 2026-12-17.** Nothing here is switched on by this document.
+Status: **decided by the owner 2026-12-17: all three recommendations accepted** (switch protocol work on at mainnet launch,
+cap idle nodes at half the pot with `PROTOCOL_B_MAX_SHARE` = 0.5 (live in the API), keep the 1 % floor). The testnet
+keeps its 3-wallet gate.
 Verified against `CloudanaSettlementMainnet.sol`, `CloudanaSettlementV2.sol`, `ledger.service.ts` (`splitFee`,
 `fitProtocolB`), `chain-allowance.service.ts`, `jobs.service.ts` (`issueProtocolWork`) and `env.ts` (`MAINNET_OVERRIDES`).
 
@@ -64,7 +66,7 @@ more nodes means a smaller share each, never more CLD.
 2. **Cap the idle share of the pot?** Today idle nodes may take everything that paid jobs leave. The October review
    panel suggested capping it (`REVIEW_PANEL_2026-10.md`: protocol work at most 25–50 % of the allowance). Recommended:
    **cap at 50 %**, so idle nodes can mint at most 2,000,000 CLD a year in years 0–3 and the unused half lapses.
-   This is a small API change (one setting), not a contract change.
+   This is a small API change (`PROTOCOL_B_MAX_SHARE`, default 0.5), not a contract change.
 3. **Keep the 1 % floor forever, or end the subsidy?** The contract pays 1 % of genesis supply a year from year 8 on,
    forever. Ending it instead would cap all subsidy at 24,000,000 CLD. Recommended: **keep the floor**. It keeps
    providers online in quiet years, and with point 2 most of it goes to paid jobs once the network is busy. Changing it
