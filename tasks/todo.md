@@ -21,7 +21,7 @@ comes first and freezes for the audit. Everything else runs alongside the audit.
 3. Emergency pause. Recommended: yes. The guardian can pause deposits and epoch posting; claims and refunds stay open.
 4. Getting unspent escrow back. Today the escrow is one pool and users can't withdraw. Recommended: refunds go out as leaves in the epoch root, through the same claim path, with no new trust.
 5. Guardian. A mainnet Safe with at least one signer who isn't you, plus a veto-only hot key for the watcher (worst case it delays payouts).
-- Protocol-work subsidy (PROTOCOL_WORK) stays off at mainnet launch (owner 2026-12-16)
+- Uptime subsidy (owner 2026-12-17, reverses 2026-12-16; docs/PROPOSAL_UPTIME_SUBSIDY_2026-12.md): protocol work ON at mainnet launch (set PROTOCOL_WORK=on with the mainnet API config); idle nodes take at most half of each epoch's lane-B budget (PROTOCOL_B_MAX_SHARE=0.5, the rest is never minted); keep the contract's 1 %/yr floor from year 8. Testnet keeps the 3-wallet cluster gate.
 
 ## M1 Contracts (Claude; frozen for the audit)
 Contracts in `contract/contracts/mainnet/`, deploy script `contract/scripts/mainnet/deploy.ts`, docs `docs/MAINNET_CONTRACTS.md`.

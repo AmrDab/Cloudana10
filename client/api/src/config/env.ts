@@ -128,6 +128,8 @@ export const envSchema = z.object({
    * verified units (jobs.service issueProtocolWork, ledger.service fitProtocolB). Switch on with the contract deploy.
    */
   PROTOCOL_WORK: z.enum(["on", "off"]).default("off"),
+  /** Most of an epoch's lane-B budget protocol work may take (owner 2026-12-17: half); the unused rest is never minted. */
+  PROTOCOL_B_MAX_SHARE: z.coerce.number().min(0).max(1).default(0.5),
   /**
    * Community hosting (docs/TRUST_TIERS.md §3 rule 5, an owner decision): while off, a container, workstation or endpoint
    * with trust "community" is refused at create. Switch on only once gVisor, the egress policy, relay-only access and
