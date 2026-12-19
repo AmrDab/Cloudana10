@@ -5,6 +5,7 @@ describe("sectionFor", () => {
   it("resolves section ids", () => {
     expect(sectionFor("#cld")).toBe("cld");
     expect(sectionFor("verify")).toBe("verify");
+    expect(sectionFor("#flow")).toBe("flow");
   });
 
   it("maps the old homepage anchors the lab still links to", () => {

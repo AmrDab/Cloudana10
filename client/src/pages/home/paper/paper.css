@@ -339,6 +339,99 @@ html[data-theme="dark"] .pp-sheet {
   color: var(--ink-soft-2);
 }
 
+/* the flow (Flow.tsx): the funnel's plates and the rows share one height */
+.pp-flow {
+  --flow-row: 104px;
+  margin: 0 var(--pad);
+  padding: 120px 0 !important;
+  border-top: 1px solid var(--rule);
+}
+.pp-fig {
+  margin-top: 56px;
+  display: grid;
+  grid-template-columns: minmax(104px, 44%) 1fr;
+  column-gap: 64px;
+}
+.pp-fig canvas {
+  display: block;
+  width: 100%;
+  height: calc(var(--flow-row) * 6);
+}
+.pp-fig ol {
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+.pp-fig li {
+  position: relative;
+  height: var(--flow-row);
+  border-bottom: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-content: center;
+  row-gap: 4px;
+}
+.pp-fig .pp-num {
+  grid-row: 1 / 3;
+  align-self: center;
+  line-height: 1;
+  opacity: 0.45;
+  transition: opacity 0.35s;
+}
+.pp-fig li.is-on .pp-num {
+  opacity: 1;
+}
+.pp-fig h3 {
+  font: 600 19px Inter, sans-serif;
+  letter-spacing: -0.01em;
+}
+.pp-fig p {
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--ink-soft-2);
+}
+.pp-fig em {
+  position: absolute;
+  right: 0;
+  top: 14px;
+  font: 500 11px "IBM Plex Mono", monospace;
+  font-style: normal;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+  transition: color 0.35s;
+}
+.pp-fig li.is-on em {
+  color: var(--teal);
+}
+.pp-fig .pp-flow-split {
+  display: flex;
+  align-items: baseline;
+  gap: 44px;
+  padding-top: 22px;
+  border-bottom: 0;
+}
+.pp-flow-split div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pp-flow-split b {
+  font: 400 36px/1 "Instrument Serif", serif;
+  letter-spacing: -0.02em;
+}
+.pp-flow-split div:first-child b {
+  font-size: 84px;
+  line-height: 0.85;
+  color: var(--teal);
+}
+.pp-flow-split span {
+  font-size: 14px;
+  color: var(--ink-soft-2);
+}
+.pp-flow .pp-note {
+  margin-top: 30px;
+}
+
 /* three ways in */
 .pp-doors {
   background: var(--paper-2);
@@ -502,6 +595,9 @@ html[data-theme="dark"] .pp-sheet {
     grid-template-columns: 1fr;
     gap: 48px;
   }
+  .pp-fig {
+    column-gap: 36px;
+  }
 }
 
 /* phone */
@@ -567,6 +663,41 @@ html[data-theme="dark"] .pp-sheet {
   .pp-loop ol {
     grid-template-columns: 1fr 1fr;
     gap: 30px 20px;
+  }
+  .pp-flow {
+    padding: 72px 0 !important;
+  }
+  .pp-fig {
+    margin-top: 36px;
+    grid-template-columns: minmax(104px, 34%) 1fr;
+    column-gap: 14px;
+  }
+  .pp-fig li {
+    grid-template-columns: 34px 1fr;
+  }
+  .pp-fig .pp-num {
+    font-size: 26px;
+  }
+  .pp-fig h3 {
+    font-size: 16px;
+  }
+  .pp-fig p {
+    font-size: 13.5px;
+  }
+  .pp-fig em {
+    display: none;
+  }
+  .pp-fig .pp-flow-split {
+    gap: 10px;
+  }
+  .pp-flow-split b {
+    font-size: 24px;
+  }
+  .pp-flow-split div:first-child b {
+    font-size: 48px;
+  }
+  .pp-flow-split span {
+    font-size: 12px;
   }
   .pp-doors {
     padding-top: 64px !important;

@@ -1,5 +1,5 @@
 // The homepage, "Paper" (concept A, approved 2026-10-09): a light editorial page with a dotted world map, the job
-// loop, three ways in, the CLD split, security and the waitlist. Copy comes from the old homepage graph; the numbers
+// loop, the flow drawing, three ways in, the CLD split, security and the waitlist. Copy comes from the old homepage graph; the numbers
 // are live from the orchestrator. Smooth scroll via Lenis (off with reduced motion). docs/HOMEPAGE.md.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import Lenis from "lenis";
@@ -12,6 +12,7 @@ import { cld, int } from "@/lib/cld";
 import { useHideOnScroll } from "../nav";
 import { Reveal } from "../parts";
 import { sectionFor } from "./anchors";
+import { Flow } from "./Flow";
 import { WorldMap } from "./WorldMap";
 import "./paper.css";
 
@@ -249,6 +250,19 @@ export function Paper() {
               </li>
             ))}
           </ol>
+        </section>
+
+        <section id="flow" className="pp-flow">
+          <Reveal>
+            <p className="pp-eyebrow">The flow</p>
+            <h2>
+              Online machines get the work.
+              <br />
+              <em>Verified work gets paid.</em>
+            </h2>
+          </Reveal>
+          <Flow />
+          <p className="pp-eyebrow pp-note">An illustration of the flow, not live traffic · the split is the real one</p>
         </section>
 
         <section className="pp-doors">

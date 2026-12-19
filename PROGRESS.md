@@ -1205,6 +1205,27 @@ that remained:
 - **Tests.** `node-agent`: `npm ci && npx tsc --noEmit && npm run selftest && npm run build`, all pass.
 - **Deploy.** Merging publishes the 1.16.1 image. Nodes with automatic updates move to it only after the API is
   deployed with the new `RECOMMENDED_AGENT_VERSION` (owner); until then they stay on 1.16.0, which never downgrades.
+### 59 · Homepage: the flow drawing (2026-12-19)
+- **What.** A new homepage section `#flow`, between "How a job works" and "Three ways in": a line-drawn funnel of
+  five layers (users, orchestrator, providers, verification, settlement) with fees falling through it, beside one ruled
+  row per layer, ending in three streams as wide as the 86 / 12 / 2 split. Heading: "Online machines get the work.
+  Verified work gets paid."
+- **Why.** The owner asked for a simple moving picture of the layers and of why a machine that stays online earns.
+  The owner approved the rendered concept before it was built (docs/HOMEPAGE.md rule).
+- **Files.** `client/src/pages/home/paper/flow-sim.ts` (the rules, pure and seedable), `Flow.tsx` (canvas drawing and
+  the rows), `paper.css` (`.pp-flow`, `.pp-fig`), `Paper.tsx` (the section), `anchors.ts` (`flow`), `docs/HOMEPAGE.md`.
+- **Public copy.** The traffic is simulated and the section says so under the drawing; it shows no counters, so
+  nothing sits beside the hero's live numbers pretending to be live. The copy promises no income: a machine that is
+  online is picked, and verified work is paid. Settlement is worded as "batched into hourly epochs, for settlement on
+  Base", in step with the CLD section. No new dependency.
+- **Behaviour.** Colours come from the page tokens, so it follows the theme toggle. It animates only while on screen;
+  with `prefers-reduced-motion` it is a still drawing.
+- **Tests.** `flow-sim.test.ts`: the 86 / 12 / 2 thresholds; work lands only on a machine that is online and at most
+  one is offline at a time; nothing leaves settlement between batch releases; over a long seeded run the exits match
+  the split. `anchors.test.ts`: `#flow` resolves. Repo root: `npm run check && npm run test:client && npm run build`,
+  all pass (client tests 16 → 20). Looked at in the built site at 1440 px (light and dark) and 390 px.
+- **Deploy.** None. The section reaches cloudana.io when the owner deploys the client.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |
