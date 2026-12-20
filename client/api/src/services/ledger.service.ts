@@ -492,6 +492,11 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       continue;
     }
 
+    // Freeze the entry set before reading it (#212): a heartbeat that started before the boundary can still insert into
+    // this epoch mid-close. The leaves, totals, fee burn and posting all read entries up to this rowid; later ones stay
+    // pending and move to the open epoch on the next pass (above).
+    const upTo = (await db.prepare("SELECT COALESCE(MAX(rowid), 0) AS m FROM reward_entries").first<{ m: number }>())?.m ?? 0;
+
     // Lane B over the epoch's budget (never above the chain allowance) is scaled pro rata before anything is summed;
     // protocol work gets what is left.
     // Mainnet: an epoch without lane-B entries (paid or protocol) needs no budget, so a refund-only or hosting-only epoch
@@ -504,13 +509,13 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       await fitLaneB(epoch, budget);
       await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP, getEnv().PROTOCOL_B_MAX_SHARE);
     }
-    const pending = "epoch = ?1 AND status = 'pending'";
+    const pending = "epoch = ?1 AND status = 'pending' AND rowid <= ?2";
     const leafRows = await db
       .prepare(
         "SELECT address, SUM(CASE WHEN lane = 'A' THEN amount_ucld ELSE 0 END) AS a, SUM(CASE WHEN lane = 'B' THEN amount_ucld ELSE 0 END) AS b " +
           `FROM reward_entries WHERE ${pending} AND lane IN ('A','B') GROUP BY address ORDER BY address`,
       )
-      .bind(epoch)
+      .bind(epoch, upTo)
       .all<{ address: string; a: number; b: number }>();
     // Fees burned = verified jobs' prices + hosting charges (deployment_bills) in this epoch.
     const inEpoch = `(SELECT DISTINCT job_id FROM reward_entries WHERE ${pending} AND lane IN ('A','B','treasury'))`;
@@ -520,7 +525,7 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
           `COALESCE((SELECT SUM(fee_ucld) FROM deployment_bills WHERE id IN ${inEpoch}), 0) AS fees, ` +
           `COALESCE((SELECT SUM(amount_ucld) FROM reward_entries WHERE ${pending} AND lane = 'treasury'), 0) AS treasury`,
       )
-      .bind(epoch)
+      .bind(epoch, upTo)
       .first<{ fees: number; treasury: number }>();
 
     const leaves: EpochLeaf[] = (leafRows.results ?? []).map((r) => ({ account: r.address, laneAUcld: r.a, laneBUcld: r.b }));
@@ -560,12 +565,13 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       continue;
     }
     const cols = [now, out.feesBurnedUcld, out.totalLaneAUcld, out.totalLaneBUcld, out.treasuryUcld, JSON.stringify(leaves), out.root];
+    // The frozen entries are posted only if this batch wrote the epoch row (a concurrent re-close of a vetoed epoch can't).
+    const ours = "EXISTS (SELECT 1 FROM epochs WHERE id = ? AND status = 'closed' AND root = ? AND closed_at = ?)";
     if (read) {
       // Mainnet: the epoch row is written only while its refunds are exactly the ones in these leaves (a cancel or a
       // request that committed since the read makes the whole close a no-op, retried next pass); the entries and the
       // refunds are posted only if that row was written by this batch.
       const guard = unchangedSince(epoch, read);
-      const ours = "EXISTS (SELECT 1 FROM epochs WHERE id = ? AND status = 'closed' AND root = ? AND closed_at = ?)";
       await db.batch([
         exists
           ? db
@@ -581,8 +587,8 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
               )
               .bind(...cols, epoch, ...guard.params),
         db
-          .prepare(`UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury') AND ${ours}`)
-          .bind(epoch, epoch, out.root, now),
+          .prepare(`UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury') AND rowid <= ? AND ${ours}`)
+          .bind(epoch, upTo, epoch, out.root, now),
         postRefundsStatement(epoch, out.root, now),
       ]);
       const written = await db.prepare("SELECT root, closed_at FROM epochs WHERE id = ? AND status = 'closed'").bind(epoch).first<{ root: string; closed_at: number }>();
@@ -608,9 +614,14 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
             )
             .bind(...cols, epoch),
       db
-        .prepare("UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury')")
-        .bind(epoch),
+        .prepare(`UPDATE reward_entries SET status = 'posted' WHERE epoch = ? AND status = 'pending' AND lane IN ('A','B','treasury') AND rowid <= ? AND ${ours}`)
+        .bind(epoch, upTo, epoch, out.root, now),
     ]);
+    const written = await db.prepare("SELECT root, closed_at FROM epochs WHERE id = ? AND status = 'closed'").bind(epoch).first<{ root: string; closed_at: number }>();
+    if (written?.root !== out.root || written.closed_at !== now) {
+      log.api.warn(`[ledger] epoch ${epoch}: closed concurrently by another pass; skipped here`);
+      continue;
+    }
     closed.push(out);
   }
   return closed;
