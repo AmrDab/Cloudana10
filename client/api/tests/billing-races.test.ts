@@ -229,4 +229,18 @@ describe("an hourly bill is one batch (#212)", () => {
     expect(await row(id)).toMatchObject({ last_billed_at: prev, held_ucld: fee });
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - 2 * fee, heldUcld: fee });
   });
+
+  it("one row whose batch fails does not stop the node's other rows from being billed", async () => {
+    const a = await siteWithHourDue();
+    const prev = (await row(a.id))!.last_billed_at as number;
+    expect((await signed(a.node, "/v1/nodes/heartbeat")).status).toBe(200);
+    expect(await bills(a.id)).toBe(1);
+    await getD1().prepare("UPDATE deployments SET last_billed_at = ? WHERE id = ?").bind(prev, a.id).run(); // its next batch fails on the bill id
+    const b = await siteWithHourDue();
+    await getD1().prepare("UPDATE deployments SET node = ? WHERE id = ?").bind(a.node.address.toLowerCase(), b.id).run(); // billed after a, on a's node
+    expect((await signed(a.node, "/v1/nodes/heartbeat")).status).toBe(200);
+    expect(await bills(a.id)).toBe(1);
+    expect(await bills(b.id)).toBe(1);
+    expect(await getBalanceUcld(b.u.addr)).toEqual({ balanceUcld: 10_000 - 2 * b.fee, heldUcld: b.fee });
+  });
 });

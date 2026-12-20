@@ -1502,47 +1502,53 @@ async function bill(node: string, now: number): Promise<void> {
     .all<DeploymentRow>();
   for (const start of due.results ?? []) {
     let row = start;
-    for (let h = 0; h < MAX_HOURS_PER_BEAT && row.last_billed_at! + HOUR_MS <= now; h++) {
-      const fee = row.price_ucld_per_hour;
-      const next = row.last_billed_at! + HOUR_MS;
-      // The owner's monthly cap, then the creating key's (docs/SPEND_CAPS.md): the hour now due is billed; the next is
-      // not held, and the row ends from a fresh read exactly as when credits run out. Read before the hour is billed: it
-      // counts as spent already while held, so the totals are the ones the bill leaves.
-      const capped = (await spendCapRefusal(row.owner, fee, now))
-        ? "monthly spend cap reached"
-        : (await keyCapRefusal(row.created_by_key, fee, now))
-          ? "API key spend cap reached"
-          : null;
-      const results = await db.batch(billHourStatements(row, fee, next, !capped, await payoutOf(node), now));
-      const claimed = results[0]!;
-      if ((claimed.meta?.changes ?? 0) === 0) {
-        // Nothing held for a due hour on a running row (a race left it so): hold the hour now, or end the row —
-        // never let it run on with nothing held, which this claim would otherwise skip for ever.
-        const fresh = await getDeploymentRow(row.id);
-        if (fresh && fresh.status === "running" && fresh.node === node && fresh.held_ucld === 0 && fresh.last_billed_at === row.last_billed_at) {
-          if (await hold(fresh.owner, fee)) {
-            const r = await db.prepare("UPDATE deployments SET held_ucld = ? WHERE id = ? AND held_ucld = 0 AND status = 'running'").bind(fee, fresh.id).run();
-            if ((r.meta?.changes ?? 0) === 0) await release(fresh.owner, fee);
-            else await addEvent(fresh.id, "warn", `the hour's hold was missing — ${fee} µCLD held again`, now);
-          } else {
-            await endFresh(fresh.id, "out of credits", now);
+    // One row's failure (a D1 error, or its bill id already taken) must not leave the node's other rows unbilled:
+    // its batch rolled back whole, so it is logged and the next beat tries it again.
+    try {
+      for (let h = 0; h < MAX_HOURS_PER_BEAT && row.last_billed_at! + HOUR_MS <= now; h++) {
+        const fee = row.price_ucld_per_hour;
+        const next = row.last_billed_at! + HOUR_MS;
+        // The owner's monthly cap, then the creating key's (docs/SPEND_CAPS.md): the hour now due is billed; the next is
+        // not held, and the row ends from a fresh read exactly as when credits run out. Read before the hour is billed: it
+        // counts as spent already while held, so the totals are the ones the bill leaves.
+        const capped = (await spendCapRefusal(row.owner, fee, now))
+          ? "monthly spend cap reached"
+          : (await keyCapRefusal(row.created_by_key, fee, now))
+            ? "API key spend cap reached"
+            : null;
+        const results = await db.batch(billHourStatements(row, fee, next, !capped, await payoutOf(node), now));
+        const claimed = results[0]!;
+        if ((claimed.meta?.changes ?? 0) === 0) {
+          // Nothing held for a due hour on a running row (a race left it so): hold the hour now, or end the row —
+          // never let it run on with nothing held, which this claim would otherwise skip for ever.
+          const fresh = await getDeploymentRow(row.id);
+          if (fresh && fresh.status === "running" && fresh.node === node && fresh.held_ucld === 0 && fresh.last_billed_at === row.last_billed_at) {
+            if (await hold(fresh.owner, fee)) {
+              const r = await db.prepare("UPDATE deployments SET held_ucld = ? WHERE id = ? AND held_ucld = 0 AND status = 'running'").bind(fee, fresh.id).run();
+              if ((r.meta?.changes ?? 0) === 0) await release(fresh.owner, fee);
+              else await addEvent(fresh.id, "warn", `the hour's hold was missing — ${fee} µCLD held again`, now);
+            } else {
+              await endFresh(fresh.id, "out of credits", now);
+            }
           }
+          break;
         }
-        break;
+        const paid = (results[1]?.meta?.changes ?? 0) > 0;
+        await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
+        if (capped) {
+          await endFresh(row.id, capped, now);
+          break;
+        }
+        if ((results[results.length - 2]?.meta?.changes ?? 0) === 0) {
+          // From a fresh read: a concurrent heartbeat's backstop may have put an hour's hold back on the row meanwhile,
+          // and ending from this snapshot (held 0) would strand it on a stopped row.
+          await endFresh(row.id, "out of credits", now);
+          break;
+        }
+        row = { ...row, last_billed_at: next, held_ucld: fee };
       }
-      const paid = (results[1]?.meta?.changes ?? 0) > 0;
-      await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
-      if (capped) {
-        await endFresh(row.id, capped, now);
-        break;
-      }
-      if ((results[results.length - 2]?.meta?.changes ?? 0) === 0) {
-        // From a fresh read: a concurrent heartbeat's backstop may have put an hour's hold back on the row meanwhile,
-        // and ending from this snapshot (held 0) would strand it on a stopped row.
-        await endFresh(row.id, "out of credits", now);
-        break;
-      }
-      row = { ...row, last_billed_at: next, held_ucld: fee };
+    } catch (err) {
+      log.api.error(`[billing] ALERT ${row.id} ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }
