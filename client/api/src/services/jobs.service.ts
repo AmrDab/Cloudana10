@@ -11,7 +11,7 @@ import { registerObject } from "./storage.service.js";
 import { getEnv } from "../config/env.js";
 import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
-import { hold, release } from "./balance.service.js";
+import { getBalanceUcld, holdStatement, release } from "./balance.service.js";
 import { afterNodeSuspended, getNode, nextThroughput, type NodeRow } from "./nodes.service.js";
 import { PROTOCOL_ACCOUNT, epochOf, jobRewardStatements, type JobRewards } from "./ledger.service.js";
 import { feeUcld, getPriceQuote } from "./pricing.service.js";
@@ -336,38 +336,40 @@ export async function enqueueWorkJob(input: {
   if (input.maxPriceUcld !== undefined && price > input.maxPriceUcld) {
     return { ok: false, code: "unprocessable", message: `Price ${price} µCLD is above your ceiling of ${input.maxPriceUcld} µCLD` };
   }
-  const held = await hold(owner, price);
-  if (!held) return { ok: false, code: "unprocessable", message: `Insufficient credits: job costs ${price} µCLD` };
+  const insufficient = { ok: false as const, code: "unprocessable" as const, message: `Insufficient credits: job costs ${price} µCLD` };
+  // A cheap early refusal, before any input is stored; the batch below is what decides.
+  if ((await getBalanceUcld(owner)).balanceUcld < price) return insufficient;
 
   const id = crypto.randomUUID();
+  const db = getD1();
+  // The job is queued only while the owner's funds cover it, and the hold is taken only with that job, in one batch: a
+  // failure or a killed Worker leaves neither, never a hold without its job (or a job without its hold).
+  const funded = "EXISTS (SELECT 1 FROM balances WHERE address = ? AND balance_ucld >= ?)";
+  let insert: D1PreparedStatement;
   if (challenge) {
     // The input goes to the artifact store when there is one (a D1 row is ≤ 2 MB), else it stays in D1 (Node runtime,
     // tests); D1 keeps its key and hash either way. `n` is the model width d.
     const json = JSON.stringify(jobInput);
     const store = getArtifactStore();
     const ref = store ? `jobs/${id}.input.json` : null;
-    try {
-      if (store) await store.put(ref!, json);
-      await getD1()
-        .prepare(
-          "INSERT INTO work_jobs (id, owner, work_type, n, input_json, input_ref, input_hash, price_ucld, public, status, created_at) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-        )
-        .bind(id, owner, wt.id, (jobInput as { d: number }).d, store ? null : json, ref, sha256(json), price, input.public === false ? 0 : 1, Date.now())
-        .run();
-    } catch (err) {
-      await release(owner, price); // nothing was queued: the hold goes back
-      throw err;
-    }
+    if (store) await store.put(ref!, json);
+    insert = db
+      .prepare(
+        "INSERT INTO work_jobs (id, owner, work_type, n, input_json, input_ref, input_hash, price_ucld, public, status, created_at) " +
+          `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ? WHERE ${funded}`,
+      )
+      .bind(id, owner, wt.id, (jobInput as { d: number }).d, store ? null : json, ref, sha256(json), price, input.public === false ? 0 : 1, Date.now(), owner, price);
   } else {
-    await getD1()
+    insert = db
       .prepare(
         "INSERT INTO work_jobs (id, owner, work_type, n, a_json, b_json, price_ucld, public, status, created_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+          `SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ? WHERE ${funded}`,
       )
-      .bind(id, owner, wt.id, input.n, JSON.stringify(input.matrixA), JSON.stringify(input.matrixB), price, input.public === false ? 0 : 1, Date.now())
-      .run();
+      .bind(id, owner, wt.id, input.n, JSON.stringify(input.matrixA), JSON.stringify(input.matrixB), price, input.public === false ? 0 : 1, Date.now(), owner, price);
   }
+  const [queued] = await db.batch([insert, holdStatement(owner, price, "EXISTS (SELECT 1 FROM work_jobs WHERE id = ?)", id)]);
+  if ((queued?.meta?.changes ?? 0) === 0) return insufficient;
+  const held = await getBalanceUcld(owner);
 
   try {
     await runAssignment();

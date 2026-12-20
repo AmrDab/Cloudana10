@@ -23,7 +23,7 @@ import { getD1 } from "../lib/storage.js";
 import { getEnv, isMainnet, MAINNET_HEARTBEAT_SECONDS } from "../config/env.js";
 import { log } from "../lib/logger.js";
 import { normalizeAddress } from "../lib/eth.js";
-import { getBalanceUcld, hold, release } from "./balance.service.js";
+import { getBalanceUcld, heldMismatches, hold, holdStatement, release } from "./balance.service.js";
 import { getKeyCap, getSpendCap, keyCapRefusal, keyMonthToDateUcld, monthToDateUcld, spendCapRefusal } from "./spend-caps.service.js";
 import { queueEvent } from "./webhooks.service.js";
 import {
@@ -33,6 +33,8 @@ import {
   awaitingSecrets,
   carriesSecrets,
   chargeHour,
+  chargeStatements,
+  payoutOf,
   unchargedHour,
   endDeployment,
   failEndpoint,
@@ -1466,6 +1468,31 @@ export async function reportProblem(owner: string, id: string, note: string | un
   return { ok: true, results };
 }
 
+/**
+ * One due hour of a running row as a single batch (all or nothing, so a failure or a killed Worker anywhere leaves the
+ * hour unbilled and the next beat bills it from scratch): [0] claims the hour (last_billed_at → next) while its fee is
+ * held on the row, [1…] charge it (chargeStatements: bill, rewards, capture; [1] is the bill), [n−2] holds the next
+ * hour (`rehold`: no cap refused it) and [n−1] puts that hold on the row. Between [0] and [n−1] held_ucld carries a
+ * marker no committed row ever has: −1 claimed, −2 claimed with the next hour's funds there. Every later statement
+ * checks it, so each applies only on this batch's own claim, never on a concurrent one's. The bill's id is the
+ * deployment and the hour it starts, so an hour can be billed only once.
+ */
+function billHourStatements(row: DeploymentRow, fee: number, next: number, rehold: boolean, provider: string | null, now: number): D1PreparedStatement[] {
+  const db = getD1();
+  const claimedHere = { sql: "EXISTS (SELECT 1 FROM deployments WHERE id = ? AND held_ucld < 0)", binds: [row.id] };
+  return [
+    db
+      .prepare(
+        "UPDATE deployments SET last_billed_at = ?, held_ucld = CASE WHEN ? AND EXISTS (SELECT 1 FROM balances WHERE address = ? AND balance_ucld >= ?) THEN -2 ELSE -1 END " +
+          "WHERE id = ? AND status = 'running' AND last_billed_at = ? AND held_ucld = ?",
+      )
+      .bind(next, rehold ? 1 : 0, normalizeAddress(row.owner), fee, row.id, row.last_billed_at, fee),
+    ...chargeStatements(row, fee, provider, `${row.id}:${row.last_billed_at}`, now, claimedHere),
+    holdStatement(row.owner, fee, "EXISTS (SELECT 1 FROM deployments WHERE id = ? AND held_ucld = -2)", row.id),
+    db.prepare("UPDATE deployments SET held_ucld = CASE held_ucld WHEN -2 THEN ? ELSE 0 END WHERE id = ? AND held_ucld < 0").bind(fee, row.id),
+  ];
+}
+
 /** N4. */
 async function bill(node: string, now: number): Promise<void> {
   const db = getD1();
@@ -1475,59 +1502,53 @@ async function bill(node: string, now: number): Promise<void> {
     .all<DeploymentRow>();
   for (const start of due.results ?? []) {
     let row = start;
-    for (let h = 0; h < MAX_HOURS_PER_BEAT && row.last_billed_at! + HOUR_MS <= now; h++) {
-      const fee = row.price_ucld_per_hour;
-      const next = row.last_billed_at! + HOUR_MS;
-      // Claim this hour first (held_ucld → 0) so a concurrent heartbeat cannot bill it twice.
-      const claimed = await db
-        .prepare("UPDATE deployments SET held_ucld = 0, last_billed_at = ? WHERE id = ? AND status = 'running' AND last_billed_at = ? AND held_ucld = ?")
-        .bind(next, row.id, row.last_billed_at, fee)
-        .run();
-      if ((claimed.meta?.changes ?? 0) === 0) {
-        // Nothing held for a due hour on a running row (a race left it so): hold the hour now, or end the row —
-        // never let it run on with nothing held, which this claim would otherwise skip for ever.
-        const fresh = await getDeploymentRow(row.id);
-        if (fresh && fresh.status === "running" && fresh.node === node && fresh.held_ucld === 0 && fresh.last_billed_at === row.last_billed_at) {
-          if (await hold(fresh.owner, fee)) {
-            const r = await db.prepare("UPDATE deployments SET held_ucld = ? WHERE id = ? AND held_ucld = 0 AND status = 'running'").bind(fee, fresh.id).run();
-            if ((r.meta?.changes ?? 0) === 0) await release(fresh.owner, fee);
-            else await addEvent(fresh.id, "warn", `the hour's hold was missing — ${fee} µCLD held again`, now);
-          } else {
-            await endFresh(fresh.id, "out of credits", now);
+    // One row's failure (a D1 error, or its bill id already taken) must not leave the node's other rows unbilled:
+    // its batch rolled back whole, so it is logged and the next beat tries it again.
+    try {
+      for (let h = 0; h < MAX_HOURS_PER_BEAT && row.last_billed_at! + HOUR_MS <= now; h++) {
+        const fee = row.price_ucld_per_hour;
+        const next = row.last_billed_at! + HOUR_MS;
+        // The owner's monthly cap, then the creating key's (docs/SPEND_CAPS.md): the hour now due is billed; the next is
+        // not held, and the row ends from a fresh read exactly as when credits run out. Read before the hour is billed: it
+        // counts as spent already while held, so the totals are the ones the bill leaves.
+        const capped = (await spendCapRefusal(row.owner, fee, now))
+          ? "monthly spend cap reached"
+          : (await keyCapRefusal(row.created_by_key, fee, now))
+            ? "API key spend cap reached"
+            : null;
+        const results = await db.batch(billHourStatements(row, fee, next, !capped, await payoutOf(node), now));
+        const claimed = results[0]!;
+        if ((claimed.meta?.changes ?? 0) === 0) {
+          // Nothing held for a due hour on a running row (a race left it so): hold the hour now, or end the row —
+          // never let it run on with nothing held, which this claim would otherwise skip for ever.
+          const fresh = await getDeploymentRow(row.id);
+          if (fresh && fresh.status === "running" && fresh.node === node && fresh.held_ucld === 0 && fresh.last_billed_at === row.last_billed_at) {
+            if (await hold(fresh.owner, fee)) {
+              const r = await db.prepare("UPDATE deployments SET held_ucld = ? WHERE id = ? AND held_ucld = 0 AND status = 'running'").bind(fee, fresh.id).run();
+              if ((r.meta?.changes ?? 0) === 0) await release(fresh.owner, fee);
+              else await addEvent(fresh.id, "warn", `the hour's hold was missing — ${fee} µCLD held again`, now);
+            } else {
+              await endFresh(fresh.id, "out of credits", now);
+            }
           }
+          break;
         }
-        break;
-      }
-      const paid = await chargeHour(row, fee, now);
-      await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
-      // The owner's monthly cap, then the creating key's (docs/SPEND_CAPS.md): the hour just served is billed; the next
-      // is not held, and the row ends from a fresh read exactly as when credits run out.
-      if (await spendCapRefusal(row.owner, fee, now)) {
-        await endFresh(row.id, "monthly spend cap reached", now);
-        break;
-      }
-      if (await keyCapRefusal(row.created_by_key, fee, now)) {
-        await endFresh(row.id, "API key spend cap reached", now);
-        break;
-      }
-      if (await hold(row.owner, fee)) {
-        // Onto the row only while it is still live: a stop that landed since the claim found nothing to settle
-        // (held 0), and the hour just held would otherwise sit on a stopped row for ever.
-        const reheld = await db
-          .prepare("UPDATE deployments SET held_ucld = ? WHERE id = ? AND held_ucld = 0 AND status IN ('running','queued','assigned')")
-          .bind(fee, row.id)
-          .run();
-        if ((reheld.meta?.changes ?? 0) === 0) {
-          await release(row.owner, fee);
+        const paid = (results[1]?.meta?.changes ?? 0) > 0;
+        await addEvent(row.id, paid ? "info" : "warn", paid ? `billed ${fee} µCLD for one hour` : unchargedHour(fee), now);
+        if (capped) {
+          await endFresh(row.id, capped, now);
+          break;
+        }
+        if ((results[results.length - 2]?.meta?.changes ?? 0) === 0) {
+          // From a fresh read: a concurrent heartbeat's backstop may have put an hour's hold back on the row meanwhile,
+          // and ending from this snapshot (held 0) would strand it on a stopped row.
+          await endFresh(row.id, "out of credits", now);
           break;
         }
         row = { ...row, last_billed_at: next, held_ucld: fee };
-      } else {
-        // From a fresh read: a concurrent heartbeat's backstop may have put an hour's hold back on the row meanwhile,
-        // and ending from this snapshot (held 0) would strand it on a stopped row.
-        await endFresh(row.id, "out of credits", now);
-        break;
       }
+    } catch (err) {
+      log.api.error(`[billing] ALERT ${row.id} ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }
@@ -1759,6 +1780,23 @@ export interface DutiesCronResult {
   pruned: number;
   /** Expired idempotency keys (middleware/idempotency.ts), deleted once an hour. */
   idempotencyKeys: number;
+  /** Owners whose held balance does not add up to their live holds (balance.service heldMismatches), checked once an hour. */
+  unreconciled: number;
+}
+
+/**
+ * Logs an ALERT for each owner whose `balances.held_ucld` differs from what their queued/assigned jobs and deployments
+ * hold: money held for nothing, or work running on a hold that is not there. Detection only — it needs reconciliation
+ * by hand; nothing is corrected. Returns the number of owners.
+ */
+export async function reportHeldMismatches(): Promise<number> {
+  const mismatches = await heldMismatches();
+  for (const m of mismatches) {
+    log.api.error(
+      `[reconcile] ALERT: ${m.address} holds ${m.heldUcld} µCLD but its live jobs and deployments hold ${m.expectedUcld} µCLD — needs reconciliation`,
+    );
+  }
+  return mismatches.length;
 }
 
 /** Worker bindings as the `scheduled` handler receives them (integration passes `env` through). */
@@ -1787,7 +1825,7 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0, idempotencyKeys: 0 };
+  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0, idempotencyKeys: 0, unreconciled: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
     ["offline", () => markOfflineNodes(now, getEnv().NODE_ACTIVE_SECONDS)],
     ["requeued", () => requeueDeadNodeDeployments(now)],
@@ -1799,6 +1837,7 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     // The first tick of each hour: the deletes scan their tables, and an hour more of history costs nothing.
     ["pruned", () => (now % HOUR_MS < 60_000 ? pruneNodeStats(now) : Promise.resolve(0))],
     ["idempotencyKeys", () => (now % HOUR_MS < 60_000 ? sweepIdempotencyKeys(now) : Promise.resolve(0))],
+    ["unreconciled", () => (now % HOUR_MS < 60_000 ? reportHeldMismatches() : Promise.resolve(0))],
   ];
   for (const [name, step] of steps) {
     try {

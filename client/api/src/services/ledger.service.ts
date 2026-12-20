@@ -248,21 +248,41 @@ async function insertLanes(jobId: string, epoch: number, workType: string, rows:
  * hosting is probed, not proven, so it earns no subsidy. `billId` is a deployment_bills id;
  * epoch close burns that bill's fee.
  */
-export async function recordHostingRewards(input: {
-  billId: string;
-  workType: "hosting" | "container";
-  provider: string;
-  feeUcld: number;
-  now?: number;
-}): Promise<{ laneAUcld: number; treasuryUcld: number; epoch: number }> {
+export async function recordHostingRewards(input: HostingCharge): Promise<{ laneAUcld: number; treasuryUcld: number; epoch: number }> {
+  const { statements, ...rewards } = hostingRewardStatements(input);
+  if (statements.length) await getD1().batch(statements);
+  return rewards;
+}
+
+type HostingCharge = { billId: string; workType: "hosting" | "container"; provider: string; feeUcld: number; now?: number };
+
+/**
+ * recordHostingRewards' entries as unexecuted statements, each written only while `when` (an SQL condition over its
+ * binds) holds: chargeStatements writes them in the same batch as the bill and its capture, only with them.
+ */
+export function hostingRewardStatements(
+  input: HostingCharge,
+  when: { sql: string; binds: unknown[] } = { sql: "1", binds: [] },
+): { statements: D1PreparedStatement[]; laneAUcld: number; treasuryUcld: number; epoch: number } {
   const now = input.now ?? Date.now();
   const epoch = epochOf(now);
   const split = splitFee(input.feeUcld, { rho: 0, clusterOk: false, budgetRemaining: 0 });
-  await insertLanes(input.billId, epoch, input.workType, [
+  const db = getD1();
+  const rows: [Lane, string, number][] = [
     ["A", normalizeAddress(input.provider), split.laneA],
     ["treasury", TREASURY_ACCOUNT, split.treasury],
-  ], now);
-  return { laneAUcld: split.laneA, treasuryUcld: split.treasury, epoch };
+  ];
+  const statements = rows
+    .filter(([, , amount]) => amount > 0)
+    .map(([lane, address, amount]) =>
+      db
+        .prepare(
+          "INSERT INTO reward_entries (id, job_id, epoch, address, lane, work_type, amount_ucld, vests_at, status, created_at) " +
+            `SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ? WHERE ${when.sql}`,
+        )
+        .bind(crypto.randomUUID(), input.billId, epoch, address, lane, input.workType, amount, now, now, ...when.binds),
+    );
+  return { statements, laneAUcld: split.laneA, treasuryUcld: split.treasury, epoch };
 }
 
 /** Browser-verifier credit (points, lane "verify"). `address` may be a "session:<id>" key. */

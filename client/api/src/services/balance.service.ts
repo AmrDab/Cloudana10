@@ -258,6 +258,50 @@ export async function hold(address: string, ucld: number): Promise<BalanceUcld |
   return row ? { balanceUcld: row.balance_ucld, heldUcld: row.held_ucld } : null;
 }
 
+/**
+ * hold() as an unexecuted statement for a caller's `db.batch([...])`, applied only while `when` (an SQL condition over
+ * `binds`) holds: the hold and the row it is for then land together or not at all.
+ */
+export function holdStatement(address: string, ucld: number, when: string, ...binds: unknown[]): D1PreparedStatement {
+  assertUcld(ucld);
+  return getD1()
+    .prepare(
+      "UPDATE balances SET balance_ucld = balance_ucld - ?, held_ucld = held_ucld + ?, updated_at = ? " +
+        `WHERE address = ? AND balance_ucld >= ? AND ${when}`,
+    )
+    .bind(ucld, ucld, new Date().toISOString(), normalizeAddress(address), ucld, ...binds);
+}
+
+/** capture() as an unexecuted statement, applied only while `when` (an SQL condition over `binds`) holds. */
+export function captureStatement(address: string, ucld: number, when: string, ...binds: unknown[]): D1PreparedStatement {
+  assertUcld(ucld);
+  return getD1()
+    .prepare(`UPDATE balances SET held_ucld = held_ucld - ?, updated_at = ? WHERE address = ? AND held_ucld >= ? AND ${when}`)
+    .bind(ucld, new Date().toISOString(), normalizeAddress(address), ucld, ...binds);
+}
+
+/**
+ * Owners whose `balances.held_ucld` is not what their live holds add up to: the prices of their queued and assigned
+ * jobs (a job's fee is captured in the same batch that marks it done) plus `deployments.held_ucld` over all their rows.
+ * Detection only: a mismatch is reported, never corrected here. A hold taken by a request still in flight can show up
+ * for that moment.
+ */
+export async function heldMismatches(): Promise<{ address: string; heldUcld: number; expectedUcld: number }[]> {
+  const rows = await getD1()
+    .prepare(
+      "WITH holds AS (" +
+        "SELECT owner AS address, price_ucld AS ucld FROM work_jobs WHERE status IN ('queued','assigned') AND price_ucld > 0 " +
+        "UNION ALL SELECT owner, held_ucld FROM deployments WHERE held_ucld <> 0" +
+        "), expected AS (SELECT address, SUM(ucld) AS ucld FROM holds GROUP BY address) " +
+        "SELECT address, held AS heldUcld, ucld AS expectedUcld FROM (" +
+        "SELECT b.address, b.held_ucld AS held, COALESCE(e.ucld, 0) AS ucld FROM balances b LEFT JOIN expected e ON e.address = b.address " +
+        "UNION ALL SELECT e.address, 0, e.ucld FROM expected e WHERE NOT EXISTS (SELECT 1 FROM balances b WHERE b.address = e.address)" +
+        ") WHERE held <> ucld ORDER BY address",
+    )
+    .all<{ address: string; heldUcld: number; expectedUcld: number }>();
+  return rows.results ?? [];
+}
+
 /** Spend held µCLD (the fee is burned on-chain at epoch settlement). False if not enough is held. */
 export async function capture(address: string, ucld: number): Promise<boolean> {
   assertUcld(ucld);
