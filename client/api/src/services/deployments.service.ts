@@ -20,9 +20,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { normalizeAddress } from "../lib/eth.js";
 import { log } from "../lib/logger.js";
 import { getEnv } from "../config/env.js";
-import { capture, hold, release } from "./balance.service.js";
+import { captureStatement, hold, release } from "./balance.service.js";
 import { keyCapRefusal, spendCapRefusal } from "./spend-caps.service.js";
-import { recordHostingRewards } from "./ledger.service.js";
+import { hostingRewardStatements } from "./ledger.service.js";
 import {
   checkSpec,
   imageAllowed,
@@ -829,34 +829,58 @@ export const unchargedHour = (fee: number) =>
   `hour of ${fee} µCLD not charged: the owner's hold for it was missing (nothing captured, nothing paid out) — needs reconciliation`;
 
 /**
- * Capture `fee` from the owner's hold and credit the node's payout wallet (lane A + treasury, no lane B). False when
- * the hold was not there: then there is no bill and no reward, and the caller must say so instead of "billed".
+ * Capture `fee` from the owner's hold and credit the node's payout wallet (lane A + treasury, no lane B), in one batch.
+ * False when the hold was not there: then there is no bill and no reward, and the caller must say so instead of "billed".
  */
 export async function chargeHour(row: DeploymentRow, fee: number, now = Date.now()): Promise<boolean> {
-  const db = getD1();
-  // No reward without a captured fee (as for jobs): a bill whose hold wasn't there mints nothing and burns nothing.
-  if (!(await capture(row.owner, fee))) {
+  const [billed] = await getD1().batch(chargeStatements(row, fee, await payoutOf(row.node), crypto.randomUUID(), now));
+  if ((billed?.meta?.changes ?? 0) === 0) {
     log.api.warn(`[deployments] ${row.id}: hour of ${fee} µCLD not captured (hold missing) — no bill, no reward`);
     return false;
   }
-  const payout = await db.prepare("SELECT payout FROM nodes WHERE address = ?").bind(row.node).first<{ payout: string | null }>();
-  const billId = crypto.randomUUID();
-  await db
-    .prepare(
-      "INSERT INTO deployment_bills (id, deployment_id, owner, node, provider, fee_ucld, billed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(billId, row.id, row.owner, row.node, payout?.payout ?? null, fee, now)
-    .run();
-  if (payout?.payout) {
-    await recordHostingRewards({
-      billId,
-      workType: row.kind === "static" ? "hosting" : "container",
-      provider: payout.payout,
-      feeUcld: fee,
-      now,
-    });
-  }
   return true;
+}
+
+/** The payout wallet a node's hosting is credited to (null: none bound, so the bill earns nobody). */
+export async function payoutOf(node: string | null): Promise<string | null> {
+  const r = await getD1().prepare("SELECT payout FROM nodes WHERE address = ?").bind(node).first<{ payout: string | null }>();
+  return r?.payout ?? null;
+}
+
+/**
+ * One charge as statements for a single `db.batch`, the bill first (its changes say whether `fee` was charged): the bill
+ * is written only while the owner's hold covers `fee`, the provider's reward entries and the capture only with that bill
+ * and that hold, and all of them only while `when` (an SQL condition over its binds) holds. A batch is all or nothing,
+ * so a fee is never captured without its bill, nor billed without its rewards, and nothing is minted for a fee that was
+ * not captured (as for jobs). The hold is checked unchanged by every statement, so a bill that already existed under
+ * `billId` is never captured again: writing it a second time fails the whole batch on the primary key.
+ */
+export function chargeStatements(
+  row: DeploymentRow,
+  fee: number,
+  provider: string | null,
+  billId: string,
+  now: number,
+  when: { sql: string; binds: unknown[] } = { sql: "1", binds: [] },
+): D1PreparedStatement[] {
+  const db = getD1();
+  const owner = normalizeAddress(row.owner);
+  const covered = `EXISTS (SELECT 1 FROM balances WHERE address = ? AND held_ucld >= ?) AND ${when.sql}`;
+  const billed = `EXISTS (SELECT 1 FROM deployment_bills WHERE id = ?) AND ${covered}`;
+  const rewards = provider
+    ? hostingRewardStatements(
+        { billId, workType: row.kind === "static" ? "hosting" : "container", provider, feeUcld: fee, now },
+        { sql: billed, binds: [billId, owner, fee, ...when.binds] },
+      ).statements
+    : [];
+  return [
+    db
+      .prepare(`INSERT INTO deployment_bills (id, deployment_id, owner, node, provider, fee_ucld, billed_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${covered}`)
+      .bind(billId, row.id, row.owner, row.node, provider, fee, now, owner, fee, ...when.binds),
+    ...rewards,
+    // Last: the statements before it check the hold this takes.
+    captureStatement(owner, fee, billed, billId, owner, fee, ...when.binds),
+  ];
 }
 
 /**

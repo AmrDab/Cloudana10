@@ -9,18 +9,18 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount, generatePrivateKey, type PrivateKeyAccount } from "viem/accounts";
 
-// `hold` with a trap: the test arms a function that runs right before the next hold — the window inside bill()
-// between its claim of the hour and its re-hold, where a stop can land.
+// `payoutOf` with a trap: the test arms a function that runs right before the next payout read — inside bill(), after
+// it read the row and just before the one batch that claims, charges and re-holds the hour, where a stop can land.
 const trap = vi.hoisted(() => ({ fn: null as null | (() => Promise<void>) }));
-vi.mock("../src/services/balance.service.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/services/balance.service.js")>();
+vi.mock("../src/services/deployments.service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/services/deployments.service.js")>();
   return {
     ...actual,
-    hold: async (address: string, ucld: number) => {
+    payoutOf: async (node: string | null) => {
       const t = trap.fn;
       trap.fn = null;
       if (t) await t();
-      return actual.hold(address, ucld);
+      return actual.payoutOf(node);
     },
   };
 });
@@ -29,7 +29,7 @@ import { buildApp } from "../src/app.js";
 import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
-import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
+import { creditUcld, getBalanceUcld, heldMismatches } from "../src/services/balance.service.js";
 import { endDeployment, getDeploymentRow } from "../src/services/deployments.service.js";
 
 let app: ReturnType<typeof buildApp>;
@@ -109,9 +109,10 @@ beforeEach(() => {
   // Probes pass (the site serves its bytes); they are not what these tests are about.
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<h1>hi</h1>", { status: 200 })));
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
   trap.fn = null;
+  await getD1().exec("DROP TRIGGER IF EXISTS fail_step");
 });
 
 describe("hosting bills under concurrency", () => {
@@ -128,13 +129,13 @@ describe("hosting bills under concurrency", () => {
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - fee, heldUcld: 0 });
   });
 
-  it("a stop that lands between a bill's claim and its re-hold: the re-hold goes back to the owner instead of onto the stopped row", async () => {
+  it("a stop that lands after a bill read the row, before its batch: the batch claims nothing, the stop settles the hour once", async () => {
     const { u, node, id, fee } = await siteWithHourDue();
     let stopped = false;
     trap.fn = async () => {
       const fresh = (await getDeploymentRow(id))!;
-      expect(fresh).toMatchObject({ status: "running", held_ucld: 0 }); // claimed, not yet re-held
-      stopped = await endDeployment(fresh, "stopped", "stopped by owner", { acked: true }); // its settle finds nothing held
+      expect(fresh).toMatchObject({ status: "running", held_ucld: fee }); // claim, charge and re-hold are one batch: no half-billed state
+      stopped = await endDeployment(fresh, "stopped", "stopped by owner", { acked: true }); // its settle pays the hour served
     };
     expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200);
     expect(stopped).toBe(true);
@@ -143,17 +144,12 @@ describe("hosting bills under concurrency", () => {
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - fee, heldUcld: 0 }); // one hour paid, nothing held for ever
   });
 
-  it("out of credits while another node claimed the row mid-bill: the end follows the row, nothing runs on with nothing held", async () => {
-    const { u, node, id, fee } = await siteWithHourDue();
+  it("out of credits for the next hour: the hour served is billed and the row ends, nothing runs on with nothing held", async () => {
+    const { u, node, id } = await siteWithHourDue();
     await getD1().prepare("UPDATE balances SET balance_ucld = 0 WHERE address = ?").bind(u.addr).run(); // cannot cover the next hour
-    const other = "0x" + "99".repeat(20);
-    trap.fn = async () => {
-      // Between the claim and the re-hold, a dead-node re-queue and another node's claim moved the row.
-      await getD1().prepare("UPDATE deployments SET status = 'assigned', node = ?, last_billed_at = NULL, held_ucld = 0 WHERE id = ?").bind(other, id).run();
-    };
     expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200);
     expect(await bills(id)).toBe(1); // the hour served was captured
-    expect(await row(id)).toMatchObject({ status: "stopped", status_reason: "out of credits", node: other, held_ucld: 0, stop_acked_at: null });
+    expect(await row(id)).toMatchObject({ status: "stopped", status_reason: "out of credits", held_ucld: 0 });
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 0, heldUcld: 0 });
   });
 
@@ -183,6 +179,54 @@ describe("hosting bills under concurrency", () => {
     expect(log.some((e) => e.includes("billed"))).toBe(false);
     // The next hour is held again and the site keeps running.
     expect(await row(id)).toMatchObject({ status: "running", held_ucld: fee });
+    expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - 2 * fee, heldUcld: fee });
+  });
+});
+
+describe("an hourly bill is one batch (#212)", () => {
+  // Each failure is a statement of the batch erroring out, as a D1 error or a Worker killed mid-way would leave it.
+  const steps: [string, string][] = [
+    ["the claim", "BEFORE UPDATE ON deployments WHEN NEW.last_billed_at <> OLD.last_billed_at"],
+    ["the bill", "BEFORE INSERT ON deployment_bills"],
+    ["the reward entries", "BEFORE INSERT ON reward_entries"],
+    ["the capture", "BEFORE UPDATE ON balances WHEN NEW.held_ucld < OLD.held_ucld AND NEW.balance_ucld = OLD.balance_ucld"],
+    ["the next hour's hold", "BEFORE UPDATE ON balances WHEN NEW.balance_ucld < OLD.balance_ucld"],
+    ["that hold onto the row", "BEFORE UPDATE ON deployments WHEN OLD.held_ucld < 0"],
+  ];
+  const entries = async (billId: string) => (await getD1().prepare("SELECT COUNT(*) AS n FROM reward_entries WHERE job_id = ?").bind(billId).first<{ n: number }>())!.n;
+  const failAt = (when: string) => getD1().exec(`CREATE TRIGGER fail_step ${when} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+
+  it.each(steps)("a failure at %s leaves nothing partial; the next beat bills the hour exactly once", async (_step, when) => {
+    const { u, node, id, fee } = await siteWithHourDue();
+    const before = (await row(id))!;
+    const billId = `${id}:${before.last_billed_at}`;
+    await failAt(when);
+    expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200); // the duty fails, the heartbeat does not
+    expect(await row(id)).toMatchObject({ status: "running", last_billed_at: before.last_billed_at, held_ucld: fee });
+    expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - fee, heldUcld: fee });
+    expect(await bills(id)).toBe(0);
+    expect(await entries(billId)).toBe(0);
+    expect((await heldMismatches()).filter((m) => m.address === u.addr)).toEqual([]);
+
+    await getD1().exec("DROP TRIGGER fail_step");
+    expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200);
+    expect(await bills(id)).toBe(1);
+    expect(await entries(billId)).toBe(2); // lane A + treasury
+    expect(await row(id)).toMatchObject({ status: "running", last_billed_at: before.last_billed_at + 60 * MIN, held_ucld: fee });
+    expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - 2 * fee, heldUcld: fee });
+    expect((await heldMismatches()).filter((m) => m.address === u.addr)).toEqual([]);
+  });
+
+  it("the same hour billed again (its clock wound back) is refused whole by the bill's id: no second bill, nothing captured", async () => {
+    const { u, node, id, fee } = await siteWithHourDue();
+    const prev = (await row(id))!.last_billed_at as number;
+    expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200);
+    expect(await bills(id)).toBe(1);
+    await getD1().prepare("UPDATE deployments SET last_billed_at = ? WHERE id = ?").bind(prev, id).run();
+    expect((await signed(node, "/v1/nodes/heartbeat")).status).toBe(200);
+    expect(await bills(id)).toBe(1);
+    expect(await entries(`${id}:${prev}`)).toBe(2);
+    expect(await row(id)).toMatchObject({ last_billed_at: prev, held_ucld: fee });
     expect(await getBalanceUcld(u.addr)).toEqual({ balanceUcld: 10_000 - 2 * fee, heldUcld: fee });
   });
 });
