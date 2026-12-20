@@ -124,7 +124,8 @@ The provider is told plainly when they enable containers: tenants' traffic leave
 > /root) is encrypted at rest and wiped when you're done; the rest of the system disk is not encrypted. The person who
 > owns the machine could read what it's doing while it runs. Use it for code and data you'd put on a public server.
 > **Verified:** runs only on providers Cloudana has identity-checked who signed our provider agreement. Fit for
-> business data that is not regulated. It is a contractual guarantee, not a technical one.
+> business data that is not regulated. The machine's operator can see your data while it runs. It is a contractual
+> guarantee, not a technical one.
 > **Confidential** (coming later): hardware-encrypted memory that even the machine's owner can't read. For private
 > prompts and regulated data.
 

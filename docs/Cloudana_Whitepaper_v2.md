@@ -11,7 +11,7 @@
 
 ## 1. What Cloudana Is
 
-Cloudana is a decentralized datacenter: a decentralized physical infrastructure network (DePIN) for compute. Independent providers contribute heterogeneous hardware — CPUs, GPUs, storage nodes, from a home PC to a full rack — and users run real workloads on it: AI/ML inference and training, scientific computing, web hosting, and batch jobs. One orchestrator assigns every job and sets its price; payment is designed to settle through a smart contract on Base (the testnet contract is not deployed yet; until it is, pay is recorded off-chain).
+Cloudana is a decentralized datacenter: a decentralized physical infrastructure network (DePIN) for compute. Independent providers contribute heterogeneous hardware — CPUs, GPUs, storage nodes, from a home PC to a full rack — and users run real workloads on it: AI/ML inference and training, scientific computing, web hosting, and batch jobs. One orchestrator assigns every job and sets its price; payment is designed to settle through a smart contract on Base (the testnet contract has been live since 2026-12-14; the mainnet one is not deployed yet).
 
 Cloudana's distinguishing bet is **Proof of Useful Work (PoUW)**: for matrix-heavy workloads, the cryptographic work that secures a provider's reward *is the user's computation itself*. The provider doesn't burn energy on a throwaway puzzle (Bitcoin) and isn't merely trusted to have run the job (most DePINs) — the proof and the product are the same matrix multiplication.
 
@@ -161,7 +161,7 @@ v2.0 §6.4 and §7.1 described provider bonds, 50% slashing and a bonded challen
 - The orchestrator first Freivalds-checks the decoded result (entries are bounded, so the check is exact over the integers), then, on a random sample of jobs (1 in 10, and every job for a new node's first 10), verifies the PoUW certificate by re-running the block multiply over the job's own matrices and checking the transcript hash; provider pay is held 24 h and clawed if a sampled check fails.
 - Replay is blocked by σ: it is issued at assignment and bound to the job and the node, so a certificate cannot be precomputed, reused or copied.
 - Browser verifiers re-check finished public jobs, with planted wrong answers to catch careless verifiers. It is a public re-check: verdicts do not change any job's outcome. Verifier credits are points, not CLD.
-- Settlement is a Merkle root per epoch on Base Sepolia, posted by a keeper that runs isolated from the API, with a veto window and a guardian multisig. The v2 settlement contract is not deployed yet; until it is, pay is recorded off-chain.
+- Settlement is a Merkle root per epoch on Base Sepolia, posted by a keeper that runs isolated from the API, with a veto window and a guardian multisig. The v2 settlement contract has been live there since 2026-12-14, settling an epoch every hour.
 - Instructions sent to nodes are signed with a key that holds no funds; nodes ignore anything unsigned or stale.
 - **Honest limitation:** the orchestrator is trusted to verify correctly and a poster key submits batches. If that key is compromised, the guardian's veto and the on-chain mint invariants (§6.2, §7.3) bound the damage, but we do not call this trustless.
 

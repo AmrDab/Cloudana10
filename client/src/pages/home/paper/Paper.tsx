@@ -277,7 +277,7 @@ export function Paper() {
             </h2>
             <p className="pp-body">
               Prices are in US dollars. You pay in CLD at the rate on your quote. The fee is burned; CLD is minted for the
-              verified job and settled on Base in batches once the testnet contract is deployed. Nothing about CLD is a
+              verified job and settled on Base in hourly batches by the testnet contract. Nothing about CLD is a
               promise of price or return.
             </p>
           </Reveal>

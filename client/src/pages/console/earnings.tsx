@@ -81,7 +81,7 @@ function Earnings({ address }: { address: string }) {
         <Tile label="Verifier credits" value={l?.credits} loading={loading} caption="Credits, not CLD" className={span(false, true)} />
       </div>
       <p className="mt-3 font-mono text-[12px] text-faint">
-        Minted per verified job. Posted to Base in batches once the testnet contract is deployed; subsidy vests first. The keeper claims for you once a batch is final.
+        Minted per verified job. Posted to Base in hourly batches on testnet; subsidy vests first. The keeper claims for you once a batch is final.
       </p>
       {sampleK !== undefined && (
         <p className="mt-1 font-mono text-[12px] text-faint">
