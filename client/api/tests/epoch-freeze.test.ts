@@ -6,7 +6,7 @@
 import { setupV1Db } from "./helpers/v1-db.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { getD1 } from "../src/lib/storage.js";
-import { clawEntry, closeEpochs, getEpochPayload, markEpochVetoed, recordHostingRewards, type EpochPayload } from "../src/services/ledger.service.js";
+import { clawEntry, closeEpochs, getEpochPayload, markEpochVetoed, recordHostingRewards, recordJobRewards, type EpochPayload } from "../src/services/ledger.service.js";
 import { epochRoot, epochRootMainnet } from "../src/services/epoch-merkle.js";
 import { setAllowanceSource } from "../src/services/chain-allowance.service.js";
 
@@ -23,29 +23,28 @@ async function bill(id: string, provider: string, now: number) {
   await recordHostingRewards({ billId: id, workType: "hosting", provider, feeUcld: 1000, now });
 }
 
-/** Runs `late` once, right after closeEpochs has read an epoch's leaves; returns the undo. */
-function afterLeafRead(late: () => Promise<unknown>): () => void {
+const LEAF_READ = "SELECT address, SUM(CASE WHEN lane = 'A'";
+const SNAPSHOT = "SELECT COALESCE(MAX(rowid)";
+
+/** Runs `late` once, right after the first query starting with `prefix` has run; returns the undo. */
+function afterRead(prefix: string, late: () => Promise<unknown>): () => void {
   const db = getD1();
   const prepare = db.prepare;
+  type Stmt = ReturnType<typeof prepare>;
   let fired = false;
+  const then = (run: () => Promise<unknown>) => async () => {
+    const res = await run();
+    if (!fired) {
+      fired = true;
+      await late();
+    }
+    return res;
+  };
+  const hook = (stmt: Stmt): Stmt =>
+    ({ ...stmt, bind: (...args: unknown[]) => hook(stmt.bind(...args)), first: then(() => stmt.first()), all: then(() => stmt.all()) }) as unknown as Stmt;
   db.prepare = ((sql: string) => {
     const stmt = prepare.call(db, sql);
-    if (fired || !sql.startsWith("SELECT address, SUM(CASE WHEN lane = 'A'")) return stmt;
-    return {
-      ...stmt,
-      bind: (...args: unknown[]) => {
-        const bound = stmt.bind(...args);
-        return {
-          ...bound,
-          all: async () => {
-            const res = await bound.all();
-            fired = true;
-            await late();
-            return res;
-          },
-        };
-      },
-    };
+    return fired || !sql.startsWith(prefix) ? stmt : hook(stmt);
   }) as typeof db.prepare;
   return () => {
     db.prepare = prepare;
@@ -101,7 +100,7 @@ describe("epoch close freezes its entry set (testnet)", () => {
     const T0 = E * EPOCH_MS;
     await bill("b1", P1, T0 + 10);
     // The heartbeat started a millisecond before the boundary; its reward commits after the close read the leaves.
-    const undo = afterLeafRead(() => bill("b2", P2, T0 + EPOCH_MS - 1));
+    const undo = afterRead(LEAF_READ, () => bill("b2", P2, T0 + EPOCH_MS - 1));
     let closed: EpochPayload[];
     try {
       closed = await closeEpochs(T0 + EPOCH_MS);
@@ -145,7 +144,7 @@ describe("epoch close freezes its entry set (testnet)", () => {
 
     // Mid re-close: a late reward lands in E and a second closer re-closes E first.
     let inner: EpochPayload[] = [];
-    const undo = afterLeafRead(async () => {
+    const undo = afterRead(LEAF_READ, async () => {
       await bill("c3", P3, T0 + EPOCH_MS - 1);
       inner = await closeEpochs(T0 + EPOCH_MS + 2_001);
     });
@@ -189,7 +188,7 @@ describe("epoch close freezes its entry set (testnet)", () => {
     await markEpochVetoed(E);
     const d2a = await getD1().prepare("SELECT id FROM reward_entries WHERE job_id = 'd2' AND lane = 'A'").first<{ id: string }>();
     await clawEntry(E, d2a!.id);
-    const undo = afterLeafRead(() => bill("d3", P3, T0 + EPOCH_MS - 1));
+    const undo = afterRead(LEAF_READ, () => bill("d3", P3, T0 + EPOCH_MS - 1));
     let reclosed: EpochPayload | undefined;
     try {
       reclosed = (await closeEpochs(T0 + EPOCH_MS + 2_000)).find((e) => e.epoch === E);
@@ -210,6 +209,32 @@ describe("epoch close freezes its entry set (testnet)", () => {
   });
 });
 
+describe("epoch close freezes its entry set (lane B budget)", () => {
+  beforeAll(() => setupV1Db({ EPOCH_SECONDS: "120", SUBSIDY_RHO: "0.04", EPOCH_SUBSIDY_BUDGET_UCLD: "50", PAY_HOLD_SECONDS: "0" }));
+
+  it("a lane-B entry booked mid-close does not dilute the frozen entries' share of the budget", async () => {
+    const E = 3300;
+    const T0 = E * EPOCH_MS;
+    await recordJobRewards({ jobId: "j1", workType: "matmul", provider: P1, feeUcld: 1000, clusterOk: true, now: T0 + 10 });
+    // Right after the snapshot, before the budget fit: 40 + 40 would be over the 50 budget and scale j1 to 25.
+    const undo = afterRead(SNAPSHOT, () =>
+      recordJobRewards({ jobId: "j2", workType: "matmul", provider: P2, feeUcld: 1000, clusterOk: true, now: T0 + EPOCH_MS - 1 }),
+    );
+    let first: EpochPayload | undefined;
+    try {
+      first = (await closeEpochs(T0 + EPOCH_MS)).find((e) => e.epoch === E);
+    } finally {
+      undo();
+    }
+    expect(first?.leaves).toEqual([{ account: P1, laneAUcld: 860, laneBUcld: 40 }]);
+    expect(published(first)).toEqual(await fromPosted(E));
+    await closeEpochs(T0 + EPOCH_MS + 5_000); // j2 carried forward, unscaled
+    const next = (await closeEpochs(T0 + 2 * EPOCH_MS)).find((e) => e.epoch === E + 1);
+    expect(next?.leaves).toEqual([{ account: P2, laneAUcld: 860, laneBUcld: 40 }]);
+    expect(published(next)).toEqual(await fromPosted(E + 1));
+  });
+});
+
 describe("epoch close freezes its entry set (mainnet)", () => {
   beforeAll(async () => {
     await setupV1Db({ CHAIN_ID: "8453" }); // mainnet epochs are a day
@@ -222,7 +247,7 @@ describe("epoch close freezes its entry set (mainnet)", () => {
     const E = 20_100;
     const T0 = E * DAY;
     await bill("m1", P1, T0 + 10);
-    const undo = afterLeafRead(() => bill("m2", P2, T0 + DAY - 1));
+    const undo = afterRead(LEAF_READ, () => bill("m2", P2, T0 + DAY - 1));
     let first: EpochPayload | undefined;
     try {
       first = (await closeEpochs(T0 + DAY)).find((e) => e.epoch === E);

@@ -88,14 +88,15 @@ export function splitFee(fee: number, opts: { rho: number; clusterOk: boolean; b
  * is scaled by budget / total (rounded down), so each job keeps the same fraction of its ρF and the total never
  * exceeds the budget (an over-budget post would make the contract reject the whole epoch, lane A included). One
  * UPDATE, run by the single epoch closer; idempotent once the total fits. Returns the factor applied (1 = none).
+ * `upTo`: only entries up to this rowid (closeEpochs' frozen set, #212).
  */
-export async function fitLaneB(epoch: number, budget: number): Promise<number> {
+export async function fitLaneB(epoch: number, budget: number, upTo = Number.MAX_SAFE_INTEGER): Promise<number> {
   const db = getD1();
-  const pending = "epoch = ? AND lane = 'B' AND status = 'pending'";
-  const row = await db.prepare(`SELECT COALESCE(SUM(amount_ucld), 0) AS total FROM reward_entries WHERE ${pending}`).bind(epoch).first<{ total: number }>();
+  const pending = "epoch = ? AND lane = 'B' AND status = 'pending' AND rowid <= ?";
+  const row = await db.prepare(`SELECT COALESCE(SUM(amount_ucld), 0) AS total FROM reward_entries WHERE ${pending}`).bind(epoch, upTo).first<{ total: number }>();
   const total = row?.total ?? 0;
   if (total <= budget) return 1;
-  await db.prepare(`UPDATE reward_entries SET amount_ucld = amount_ucld * ? / ? WHERE ${pending}`).bind(Math.max(0, budget), total, epoch).run();
+  await db.prepare(`UPDATE reward_entries SET amount_ucld = amount_ucld * ? / ? WHERE ${pending}`).bind(Math.max(0, budget), total, epoch, upTo).run();
   log.api.info(`[ledger] epoch ${epoch}: lane B ${total} µCLD over the ${budget} µCLD budget — scaled pro rata`);
   return budget / total;
 }
@@ -106,18 +107,19 @@ export async function fitLaneB(epoch: number, budget: number): Promise<number> {
  * split among the epoch's pending protocol entries pro rata by verified units, under the cluster rule the paid subsidy
  * follows: nothing unless at least `nMin` distinct payout wallets took part, and no wallet above `sCap` of it (the rest
  * lapses, never minted). Pending protocol entries carry amount 0 until here. Returns the µCLD given out.
+ * `upTo`: only entries up to this rowid (closeEpochs' frozen set, #212).
  */
-export async function fitProtocolB(epoch: number, budget: number, nMin: number, sCap: number, maxShare = 1): Promise<number> {
+export async function fitProtocolB(epoch: number, budget: number, nMin: number, sCap: number, maxShare = 1, upTo = Number.MAX_SAFE_INTEGER): Promise<number> {
   const db = getD1();
   const paid = await db
-    .prepare("SELECT COALESCE(SUM(amount_ucld), 0) AS total FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NULL")
-    .bind(epoch)
+    .prepare("SELECT COALESCE(SUM(amount_ucld), 0) AS total FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NULL AND rowid <= ?")
+    .bind(epoch, upTo)
     .first<{ total: number }>();
   // Protocol work gets what paid subsidies leave, but never more than maxShare of the budget (PROTOCOL_B_MAX_SHARE).
   const left = Math.min(Math.max(0, budget - (paid?.total ?? 0)), Math.floor(budget * maxShare));
   const rows = (await db
-    .prepare("SELECT id, address, units FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NOT NULL")
-    .bind(epoch)
+    .prepare("SELECT id, address, units FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' AND units IS NOT NULL AND rowid <= ?")
+    .bind(epoch, upTo)
     .all<{ id: string; address: string; units: number }>()).results ?? [];
   const total = rows.reduce((s, r) => s + r.units, 0);
   if (!rows.length || total <= 0 || left <= 0) return 0;
@@ -506,8 +508,8 @@ export async function closeEpochs(now = Date.now()): Promise<EpochPayload[]> {
       !!(await db.prepare("SELECT 1 AS x FROM reward_entries WHERE epoch = ? AND lane = 'B' AND status = 'pending' LIMIT 1").bind(epoch).first());
     if (needsBudget) {
       const budget = await laneBBudget(epoch);
-      await fitLaneB(epoch, budget);
-      await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP, getEnv().PROTOCOL_B_MAX_SHARE);
+      await fitLaneB(epoch, budget, upTo);
+      await fitProtocolB(epoch, budget, getEnv().CLUSTER_N_MIN, getEnv().CLUSTER_S_CAP, getEnv().PROTOCOL_B_MAX_SHARE, upTo);
     }
     const pending = "epoch = ?1 AND status = 'pending' AND rowid <= ?2";
     const leafRows = await db
