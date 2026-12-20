@@ -89,7 +89,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | Price controller (utilization, ±2 %/h, 5-min quote lock) | 2 | — | `pricing` tests | — |
 | Testnet credits (10 CLD/day per wallet and IP, ASN cap) | 2 | — | `dev-credits` tests | remove before value |
 | CLDTokenV2 + CloudanaSettlementV2 (post/veto/finalize/claim/claw, invariants, mint ceiling) | 2 | — | 224 Hardhat tests (offline solc); deployed on Base Sepolia 2026-12-14 (`shared/addresses.baseSepolia.json` `v2`), epochs settle hourly (#203) | mainnet: audit and deploy (`tasks/todo.md` M2) |
-| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests; posting and finalizing hourly on Base Sepolia since 2026-12-14 (#203) | mainnet settlement address + poster key |
+| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests; live on Base Sepolia since 2026-12-14, posting and finalizing hourly (#203) | mainnet settlement address + poster key |
 | Deposit watcher (`Deposited` events → credits, 10 confirmations) | 2 | — | `deposit-watcher` tests; testnet settlement address set (`client/api/wrangler.toml`) | mainnet settlement address |
 | Public settlement data: epochs with leaves + root (signed), draw records with the eligible set, signed network stats, replay script | 2 | — | `public-replay` tests; `scripts/verify/replay.ts` run in `TEST_EVIDENCE.md` §2b | `CHAIN_RPC_URL` deployed so seeds are block hashes; individual draws unsigned (B-17 makes them pull-based) |
 | Card payments | 6 (off by decision) | — | 503 unless `STRIPE_ENABLED` | — |
