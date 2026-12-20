@@ -3,7 +3,7 @@
  *   POST /v1/jobs      — queue a job; its price is held from the caller's credits
  *   GET  /v1/jobs      — the caller's jobs
  *   GET  /v1/jobs/:id  — one job; `result` only for its owner
- *   POST /v1/jobs/:id/cancel — the owner withdraws a queued or assigned job; its hold is released
+ *   POST /v1/jobs/:id/cancel — the owner withdraws a job no node has started; its hold is released
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { ok, fail } from "../../lib/http.js";
@@ -181,8 +181,9 @@ const cancelJobRoute = createRoute({
   path: "/jobs/{id}/cancel",
   tags: TAGS,
   description:
-    "Withdraw your queued or assigned job: it fails and its held price goes back to your spendable credits. " +
-    "Cancelling a job that already failed returns it unchanged (safe to retry); a done job cannot be cancelled (409).",
+    "Withdraw your job while no node has started it (queued, or assigned but not yet handed to the node): it fails and " +
+    "its held price goes back to your spendable credits. Cancelling a job that already failed returns it unchanged (safe " +
+    "to retry); a done job, or one a node is working on, cannot be cancelled (409).",
   security: BEARER_AUTH,
   request: { params: z.object({ id: z.string().min(1).max(64) }) },
   responses: responses({ 200: json(z.object({ status: z.literal("success"), job: JobSummarySchema }), "The job, now failed") }, 401, 404, 409),

@@ -446,7 +446,7 @@ class JobsResource extends Resource {
     return this.c.request("GET", `/v1/jobs/${enc(id)}`, undefined, opts);
   }
 
-  /** Withdraw a queued or assigned job (needs `jobs`): it fails and its hold is released. Safe to repeat. */
+  /** Withdraw a job no node has started yet (needs `jobs`): it fails and its hold is released. Safe to repeat; 409 once a node has it. */
   cancel(id: string, opts?: RequestOptions): Promise<JobDetail> {
     return this.c.request("POST", `/v1/jobs/${enc(id)}/cancel`, undefined, opts);
   }

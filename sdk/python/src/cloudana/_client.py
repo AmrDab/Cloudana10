@@ -418,5 +418,5 @@ class _Jobs(_Resource):
         return cast(JobDetail, self._c.request("GET", f"/v1/jobs/{_quote(id)}"))
 
     def cancel(self, id: str) -> JobDetail:
-        """Withdraw a queued or assigned job (needs ``jobs``): it fails and its hold is released. Safe to repeat."""
+        """Withdraw a job no node has started yet (needs ``jobs``): it fails and its hold is released. Safe to repeat; 409 once a node has it."""
         return cast(JobDetail, self._c.request("POST", f"/v1/jobs/{_quote(id)}/cancel"))

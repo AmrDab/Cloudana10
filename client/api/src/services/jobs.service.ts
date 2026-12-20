@@ -401,17 +401,27 @@ const CLEAR_ASSIGNMENT =
   "eligible_hash = NULL, eligible_json = NULL, cluster_ok = NULL, assigned_at = NULL, expires_at = NULL, delivered_at = NULL";
 
 /**
- * Fails `job` while `guard` (SQL over the job's row, with `binds`) still holds, and gives the owner's hold back only
- * when this call made the change: whoever races it, the hold is released once. Protocol jobs hold nothing.
+ * Fails `job` while `guard` (SQL over the job's row, with `binds`) still holds, and gives the owner's hold back in the
+ * same batch: the release runs only while the guard holds and the status update comes last, so whoever races it the
+ * hold is released exactly once, and a Worker killed in between leaves both or neither. Protocol jobs hold nothing.
  */
 async function failJob(job: Pick<WorkJobRow, "id" | "owner" | "price_ucld">, guard: string, binds: unknown[], now: number): Promise<boolean> {
-  const r = await getD1()
-    .prepare(`UPDATE work_jobs SET status = 'failed', expires_at = NULL, completed_at = ? WHERE id = ? AND ${guard}`)
-    .bind(now, job.id, ...binds)
-    .run();
-  if ((r.meta?.changes ?? 0) === 0) return false;
-  if (job.price_ucld > 0) await release(job.owner, job.price_ucld);
-  return true;
+  const db = getD1();
+  const stillGuarded = `EXISTS (SELECT 1 FROM work_jobs WHERE id = ? AND ${guard})`;
+  const results = await db.batch([
+    ...(job.price_ucld > 0
+      ? [
+          db
+            .prepare(
+              "UPDATE balances SET held_ucld = held_ucld - ?, balance_ucld = balance_ucld + ?, updated_at = ? WHERE address = ? AND held_ucld >= ? " +
+                `AND ${stillGuarded}`,
+            )
+            .bind(job.price_ucld, job.price_ucld, new Date(now).toISOString(), normalizeAddress(job.owner), job.price_ucld, job.id, ...binds),
+        ]
+      : []),
+    db.prepare(`UPDATE work_jobs SET status = 'failed', expires_at = NULL, completed_at = ? WHERE id = ? AND ${guard}`).bind(now, job.id, ...binds),
+  ]);
+  return (results[results.length - 1]?.meta?.changes ?? 0) > 0;
 }
 
 /** Cron: a job still queued QUEUE_DEADLINE_SECONDS after it was created (no node could take it) fails, hold released. */
@@ -432,17 +442,23 @@ export async function expireQueuedJobs(now = Date.now(), limit = 50): Promise<nu
 export type CancelResult = { ok: true; job: JobSummary } | { ok: false; code: "not_found" | "conflict"; message: string };
 
 /**
- * POST /v1/jobs/{id}/cancel: the owner withdraws a queued or assigned job; it fails and the hold goes back (once). A
- * job that already failed answers as it is (idempotent); a done job cannot be cancelled.
+ * What an owner may still cancel: a queued job, or an assigned one its node has not been handed yet (no heartbeat
+ * delivered it, no commitment). Once a node has the work, cancelling would let the owner take the compute unpaid —
+ * and drop an open challenge (a bad commitment) out of sweepChallenges; an expired lease re-queues it instead.
+ */
+const CANCELLABLE = "(status = 'queued' OR (status = 'assigned' AND delivered_at IS NULL AND commitment_json IS NULL))";
+
+/**
+ * POST /v1/jobs/{id}/cancel: the owner withdraws a job that is still CANCELLABLE; it fails and the hold goes back
+ * (once). A job that already failed answers as it is (idempotent); a done job, or one running on a node, cannot be.
  */
 export async function cancelWorkJob(owner: string, id: string, now = Date.now()): Promise<CancelResult> {
   const job = await getWorkJob(id);
   if (!job || job.owner !== normalizeAddress(owner)) return { ok: false, code: "not_found", message: "job not found" };
-  if (job.status === "queued" || job.status === "assigned") {
-    if (await failJob(job, "status IN ('queued','assigned')", [], now)) L.info(`[work] ${id} cancelled by its owner — hold released`);
-  }
+  if (await failJob(job, CANCELLABLE, [], now)) L.info(`[work] ${id} cancelled by its owner — hold released`);
   const after = (await getWorkJob(id))!;
   if (after.status === "done") return { ok: false, code: "conflict", message: "job is already done" };
+  if (after.status !== "failed") return { ok: false, code: "conflict", message: "job is running on a node; it can no longer be cancelled" };
   return { ok: true, job: toSummary(after) };
 }
 
@@ -859,7 +875,7 @@ async function refuse(job: WorkJobRow, node: string, reason: string, now: number
     db.prepare("UPDATE nodes SET jobs_failed = jobs_failed + 1 WHERE address = ?").bind(node),
     update,
   ]);
-  if (giveUp && (res?.meta?.changes ?? 0) > 0) await release(job.owner, job.price_ucld);
+  if (giveUp && (res?.meta?.changes ?? 0) > 0 && job.price_ucld > 0) await release(job.owner, job.price_ucld); // protocol jobs hold nothing
   L.warn(`[work] rejected ${job.id} from ${node.slice(0, 10)}…: ${reason}${giveUp ? " — job failed, hold released" : ""}`);
   return { ok: false, code: "unprocessable", message: reason };
 }

@@ -2,7 +2,7 @@
  * Issue #212: queued work that no node can take must neither hide the work behind it nor hold its owner's credits for
  * ever. A backlog of incompatible jobs or deployments past the first page still lets compatible ones be placed;
  * protocol work yields only to user jobs an idle node can run; an expired assignment counts as an attempt; anything
- * queued past QUEUE_DEADLINE_SECONDS fails with its hold released once; owners can cancel a queued job.
+ * queued past QUEUE_DEADLINE_SECONDS fails with its hold released once; owners can cancel a job no node has started.
  */
 import { setupV1Db } from "./helpers/v1-db.js";
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
@@ -13,7 +13,8 @@ import { getD1 } from "../src/lib/storage.js";
 import { generateToken } from "../src/middleware/auth.js";
 import { nodeSigningMessage } from "../src/middleware/node-auth.js";
 import { creditUcld, getBalanceUcld } from "../src/services/balance.service.js";
-import { enqueueWorkJob, expireQueuedJobs, getWorkJob, issueProtocolWork, MAX_JOB_ATTEMPTS, runAssignment } from "../src/services/jobs.service.js";
+import { solveAssignedJob } from "../../../pouw/src/index.js";
+import { enqueueWorkJob, expireQueuedJobs, getActiveAssignment, getWorkJob, issueProtocolWork, MAX_JOB_ATTEMPTS, runAssignment, submitWork } from "../src/services/jobs.service.js";
 import { failQueuedPastDeadline } from "../src/services/deployment-duties.service.js";
 import { A, B, freshNode, n } from "./helpers/sampled.js";
 
@@ -126,6 +127,7 @@ describe("issue #212: work jobs", () => {
       expect(await getBalanceUcld(owner)).toEqual({ balanceUcld: 1_000_000, heldUcld: 0 });
     }
 
+    // Assigned but not yet handed to its node: still cancellable.
     const assigned = await matmulJob(owner);
     await freshNode();
     await runAssignment();
@@ -133,9 +135,47 @@ describe("issue #212: work jobs", () => {
     expect((await cancel(assigned.jobId)).status).toBe(200);
     expect(await getBalanceUcld(owner)).toEqual({ balanceUcld: 1_000_000, heldUcld: 0 });
 
-    const done = await matmulJob(owner);
+    const done = await matmulJob(owner); // the idle node draws it at once
+    const heldDone = await getBalanceUcld(owner);
     await getD1().prepare("UPDATE work_jobs SET status = 'done' WHERE id = ?").bind(done.jobId).run();
     expect((await cancel(done.jobId)).status).toBe(409);
+    expect(await getBalanceUcld(owner)).toEqual(heldDone);
+  });
+
+  it("a job its node already has (delivered, or committed with a challenge open) cannot be cancelled; its hold stays", async () => {
+    const owner = await funded();
+    const { node } = await freshNode();
+    const cancel = async (id: string) =>
+      call(`/v1/jobs/${id}/cancel`, { method: "POST", headers: { Authorization: `Bearer ${await generateToken(owner)}` } });
+
+    const delivered = await matmulJob(owner);
+    expect((await getActiveAssignment(node))?.jobId).toBe(delivered.jobId); // the heartbeat hands it over: delivered_at set
+    const held = await getBalanceUcld(owner);
+    expect(held.heldUcld).toBe(delivered.priceUcld);
+    const res = await cancel(delivered.jobId);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/running on a node/);
+    expect(await status(delivered.jobId)).toBe("assigned");
+    expect(await getBalanceUcld(owner)).toEqual(held);
+
+    // A commitment stored (int8 challenge open), even without a recorded delivery.
+    await getD1().prepare("UPDATE work_jobs SET delivered_at = NULL, commitment_json = '{}', challenge_expires_at = ? WHERE id = ?").bind(Date.now() + 60_000, delivered.jobId).run();
+    expect((await cancel(delivered.jobId)).status).toBe(409);
+    expect(await status(delivered.jobId)).toBe("assigned");
+    expect(await getBalanceUcld(owner)).toEqual(held);
+  });
+
+  it("a protocol job that fails verification for good is failed without a release (it holds nothing)", async () => {
+    const { node } = await freshNode(undefined, FLEET);
+    expect(await issueProtocolWork()).toBe(1);
+    expect(await runAssignment()).toBe(1);
+    const a = (await getActiveAssignment(node))!;
+    expect((await getWorkJob(a.jobId))!.protocol).toBe(1);
+    await getD1().prepare("UPDATE work_jobs SET attempts = ? WHERE id = ?").bind(MAX_JOB_ATTEMPTS - 1, a.jobId).run();
+    const { certificate, result } = solveAssignedJob(a.sigma, a.matrixA, a.matrixB, a.n, node, "dev");
+    result[0] += 1; // a wrong answer: refused, and this is its last attempt
+    expect(await submitWork(node, { jobId: a.jobId, certificate, result })).toMatchObject({ ok: false, code: "unprocessable" });
+    expect(await status(a.jobId)).toBe("failed");
   });
 });
 
