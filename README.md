@@ -20,7 +20,8 @@ is in [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md); the trust model and how it
 | Provide | one command installs the node agent; bind a wallet; earn per verified job and per probed hour | Signed heartbeat instructions; hardened containers on opted-in nodes |
 
 Tiers: **proven** · **possession proven** · **probed** · **planned** (`ARCHITECTURE.md` §6). Not every job is
-re-executed, and settlement is not yet on-chain: the v2 contract awaits the owner's deploy (runbook steps 3–6).
+re-executed, and settlement is on-chain on testnet only: the v2 contract has been live on Base Sepolia since
+2026-12-14, settling hourly; mainnet is not deployed.
 
 OpenAPI: `GET /v1/doc` on the API; Swagger UI at `/v1/swagger`. Every response uses one envelope
 (`{ status: "success", … }` / `{ status: "error", error: { code, message } }`).
