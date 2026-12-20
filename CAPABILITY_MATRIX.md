@@ -2,13 +2,13 @@
 
 Every product capability with its **verified** maturity. The homepage, the console (`client/src/lib/services.ts`),
 the docs and the waitlist must agree with this table; when they disagree, this table wins and the other is a bug.
-Updated 2026-10-19 from code, tests and the owner runbook, not from the site (rows touched 2026-10-29: draw weight, ledger, protocol work, edge cache, CLI); verification tiers and work types
+Updated 2026-10-19 from code, tests and the owner runbook, not from the site (rows touched 2026-10-29: draw weight, ledger, protocol work, edge cache, CLI; 2026-12-19: settlement on testnet); verification tiers and work types
 re-checked against code 2026-10-26.
 
 Maturity classes (the directive's six, in order of trust):
 
 1. **Operational and verified** — runs in production for real users and was observed working there. *Nothing is
-   in this class today*: the v2 settlement is not deployed. Since 2026-10-18 the relay secrets are set, the gateway
+   in this class today*: the v2 settlement runs on testnet only. Since 2026-10-18 the relay secrets are set, the gateway
    serves `https://<id>.cloudana.run` and a first public node (Azure, relay) is online, so hosting and storage can be
    observed in production as soon as real users arrive.
 2. **Implemented, not deployed** — complete in code with passing tests; blocked on an owner step or a deploy.
@@ -88,9 +88,9 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | Protocol work for idle capacity (D1): the orchestrator's own matmul jobs to idle nodes, lane B from the unused epoch budget by verified units, cluster rule | 2 | proven (as paid matmul) | `protocol-work` tests; simulation phase 4 (`docs/POUW_SIMULATION_REPORT.md`) | `PROTOCOL_WORK=on` with the contract deploy (issue #85) |
 | Price controller (utilization, ±2 %/h, 5-min quote lock) | 2 | — | `pricing` tests | — |
 | Testnet credits (10 CLD/day per wallet and IP, ASN cap) | 2 | — | `dev-credits` tests | remove before value |
-| CLDTokenV2 + CloudanaSettlementV2 (post/veto/finalize/claim/claw, invariants, mint ceiling) | 2 | — | 224 Hardhat tests (offline solc) | **owner deploy (B-1)** |
-| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests | settlement address + poster key |
-| Deposit watcher (`Deposited` events → credits, 10 confirmations) | 2 | — | `deposit-watcher` tests | settlement address |
+| CLDTokenV2 + CloudanaSettlementV2 (post/veto/finalize/claim/claw, invariants, mint ceiling) | 2 | — | 224 Hardhat tests (offline solc); deployed on Base Sepolia 2026-12-14 (`shared/addresses.baseSepolia.json` `v2`), epochs settle hourly (#203) | mainnet: audit and deploy (`tasks/todo.md` M2) |
+| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests; posting and finalizing hourly on Base Sepolia since 2026-12-14 (#203) | mainnet settlement address + poster key |
+| Deposit watcher (`Deposited` events → credits, 10 confirmations) | 2 | — | `deposit-watcher` tests; testnet settlement address set (`client/api/wrangler.toml`) | mainnet settlement address |
 | Public settlement data: epochs with leaves + root (signed), draw records with the eligible set, signed network stats, replay script | 2 | — | `public-replay` tests; `scripts/verify/replay.ts` run in `TEST_EVIDENCE.md` §2b | `CHAIN_RPC_URL` deployed so seeds are block hashes; individual draws unsigned (B-17 makes them pull-based) |
 | Card payments | 6 (off by decision) | — | 503 unless `STRIPE_ENABLED` | — |
 
@@ -110,7 +110,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | Component | Today | Note |
 |---|---|---|
 | Orchestration, pricing, verification, billing | Cloudana-operated Worker | FAIL — nothing continues |
-| Settlement | Not deployed; when deployed: one poster, guardian Safe, permissionless `finalize`/`claim` | PARTIAL once live and leaves are published |
+| Settlement | Testnet only (Base Sepolia since 2026-12-14): one poster, guardian Safe, permissionless `finalize`/`claim` | PARTIAL on testnet; mainnet not deployed |
 | Hosting ingress | Cloudana-operated gateway + relay on Cloudflare | centralized by design until B-23 |
 | Node software, orchestrator software | Open source; the Node runtime can be run by anyone | an independent operator could run the API, but no node would trust its instruction key without re-pinning |
 

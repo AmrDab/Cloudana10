@@ -340,6 +340,7 @@ function Detail({ d }: { d: Deployment }) {
             {d.placement?.fleetId && (<><dt className="text-faint">Pinned</dt><dd className="break-all text-text">fleet {d.placement.fleetId}</dd></>)}
             {d.placement?.region && (<><dt className="text-faint">Region</dt><dd className="text-text">{d.placement.region}</dd></>)}
             {d.trust && (<><dt className="text-faint">Trust</dt><dd className="text-text">{d.trust}</dd></>)}
+            {d.kind === "container" && (<><dt className="text-faint">Runtime</dt><dd className="text-text">{((d.spec as { gpu?: { count?: number } } | null)?.gpu?.count ?? 0) > 0 ? "Standard (GPU, not sandboxed)" : "gVisor where the node supports it"}</dd></>)}
             <dt className="text-faint">Started</dt><dd><RelTime ms={d.startedAt} className="text-[12px]" /></dd>
             {d.stoppedAt && (<><dt className="text-faint">Stopped</dt><dd><RelTime ms={d.stoppedAt} className="text-[12px]" /></dd></>)}
             <dt className="text-faint">Probe</dt><dd><Probe d={d} /></dd>

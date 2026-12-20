@@ -79,7 +79,7 @@ export default function DocsPage() {
             <p>
               A compute job comes back with a proof; hosting and containers are probed. When the work checks out, CLD is
               minted for it — like a block reward, but for useful work. No work, no CLD. Minted amounts settle on Base in
-              batches once the testnet settlement contract is deployed; until then they are recorded off-chain.
+              batches; on testnet the settlement contract has posted them hourly since 2026-12-14.
             </p>
             <p>Three roles: <b>users</b> pay for work, <b>providers</b> run it, <b>verifiers</b> re-check it in public.</p>
           </Doc>
@@ -163,7 +163,7 @@ export default function DocsPage() {
               any node paying the same wallet (the fee is still burned). Entries are then posted to Base in
               batches (one Merkle root per epoch — hourly on testnet, daily at mainnet), with a veto window of the same
               length; the subsidy part vests before it can be claimed. Batching is delivery, not the reward unit. The testnet
-              settlement contract is not deployed yet, so no epoch has been posted.
+              settlement contract has been live since 2026-12-14 and posts an epoch every hour.
             </p>
             <p>
               <b>Paying.</b> If you hold another asset, your own wallet swaps it into CLD at the moment you pay; Cloudana
@@ -206,7 +206,7 @@ export default function DocsPage() {
             </p>
             <p>
               <b>Building:</b> settlement on Base with a veto window and guardian, posted by a keeper that runs isolated
-              from the API (the testnet contract is not deployed yet).{" "}
+              from the API (live on testnet since 2026-12-14; mainnet next).{" "}
               <b>Planned:</b> encrypted job data at rest, confidential VMs, browser witness probes.
             </p>
           </Doc>
