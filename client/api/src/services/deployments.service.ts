@@ -110,6 +110,8 @@ export interface DeploymentRow {
   created_by_key?: string | null;
   /** The owner's labels as a JSON object (docs/AGENT_API.md); null = none. */
   labels_json?: string | null;
+  /** When it last started waiting for a node (null: created_at); the queue deadline runs from here. */
+  queued_at?: number | null;
 }
 
 export const isEndpoint = (r: Pick<DeploymentRow, "replicas">) => r.replicas > 0;

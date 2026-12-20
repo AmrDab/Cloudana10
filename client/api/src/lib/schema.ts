@@ -279,6 +279,8 @@ const BALANCE_COLUMNS = [
   "ALTER TABLE deployments ADD COLUMN volume_billed_at INTEGER",
   // Labels (docs/AGENT_API.md): the owner's key/value tags as a JSON object; NULL = none.
   "ALTER TABLE deployments ADD COLUMN labels_json TEXT",
+  // Queue deadline (QUEUE_DEADLINE_SECONDS): when a deployment last started waiting for a node (NULL: created_at).
+  "ALTER TABLE deployments ADD COLUMN queued_at INTEGER",
 ];
 
 // escrow_refunds made before last_request_id existed (dev and test databases of the first M3 commit): the column, then

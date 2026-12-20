@@ -3,10 +3,11 @@
  *   POST /v1/jobs      — queue a job; its price is held from the caller's credits
  *   GET  /v1/jobs      — the caller's jobs
  *   GET  /v1/jobs/:id  — one job; `result` only for its owner
+ *   POST /v1/jobs/:id/cancel — the owner withdraws a job no node has started; its hold is released
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import { ok, fail } from "../../lib/http.js";
-import { enqueueWorkJob, getDrawRecord, getWorkJob, jobMatrices, listWorkJobs, replayDraw, toSummary } from "../../services/jobs.service.js";
+import { cancelWorkJob, enqueueWorkJob, getDrawRecord, getWorkJob, jobMatrices, listWorkJobs, replayDraw, toSummary } from "../../services/jobs.service.js";
 import { MATMUL_N_MAX, MATMUL_N_MIN } from "../../services/work-types.js";
 import { INT8_MLP } from "../../../../../shared/work-int8-mlp.js";
 import { INT8_MODEL } from "../../../../../shared/work-int8-model.js";
@@ -173,6 +174,25 @@ const getJobRoute = createRoute({
     401,
     404,
   ),
+});
+
+const cancelJobRoute = createRoute({
+  method: "post",
+  path: "/jobs/{id}/cancel",
+  tags: TAGS,
+  description:
+    "Withdraw your job while no node has started it (queued, or assigned but not yet handed to the node): it fails and " +
+    "its held price goes back to your spendable credits. Cancelling a job that already failed returns it unchanged (safe " +
+    "to retry); a done job, or one a node is working on, cannot be cancelled (409).",
+  security: BEARER_AUTH,
+  request: { params: z.object({ id: z.string().min(1).max(64) }) },
+  responses: responses({ 200: json(z.object({ status: z.literal("success"), job: JobSummarySchema }), "The job, now failed") }, 401, 404, 409),
+});
+
+jobsRouter.openapi(cancelJobRoute, async (c) => {
+  const r = await cancelWorkJob(c.get("jwtPayload").sub, c.req.valid("param").id);
+  if (!r.ok) return fail(c, r.code, r.message);
+  return ok(c, { job: r.job });
 });
 
 // ── GET /v1/draws/{id} — public ─────────────────────────────────────────────

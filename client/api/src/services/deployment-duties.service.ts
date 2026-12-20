@@ -7,6 +7,7 @@
  *   G2. preempt the youngest interruptible workstation for on-demand work no online node can take
  *   G3. matmul job assignment (jobs.service runAssignment)
  *   G4. take back deployments a live node never started within DEPLOY_START_TIMEOUT_*; fail after DEPLOY_START_ATTEMPTS
+ *   G5. fail work jobs and deployments still queued after QUEUE_DEADLINE_SECONDS (holds released)
  *
  * Per-node duties run inside that node's heartbeat (runDeploymentDuties):
  *   N1. auto-stop this node's workstations past maxHours
@@ -64,7 +65,7 @@ import { effectiveRegionSql, regionLabel } from "./regions.js";
 import { COMMUNITY_CAPABILITIES, CONTAINER_VOLUMES_CAPABILITY, endpointAllowed, NAMED_PORTS_CAPABILITY, portNames, usdToUcld, imageAllowed, replicaSpec, requiredCapabilities, trustOf, type ApiKind, type ContainerSpec, type DeploymentKind, type EndpointSpec, type WorkstationSpec } from "./deployment-spec.js";
 export { imageAllowed };
 import { gpusFit, type Gpu, type GpuRequest } from "./workstation.js";
-import { issueProtocolWork, runAssignment } from "./jobs.service.js";
+import { expireQueuedJobs, issueProtocolWork, runAssignment } from "./jobs.service.js";
 import { getRelay } from "../lib/relay.js";
 import { STREAMS_CAPABILITY } from "../../../../shared/relay-protocol.js";
 import { readCapped } from "../lib/read-capped.js";
@@ -154,12 +155,14 @@ async function requeueRows(
           (settle ? ", held_ucld = 0" : "") +
           // A secrets timeout counts its cycle in this same statement (only if the re-queue itself lands).
           (opts.sealTimeout ? ", seal_timeouts = COALESCE(seal_timeouts, 0) + 1" : "") +
+          // A row that was serving waits for a node anew (the queue deadline runs from here); one never started keeps its clock.
+          (row.status !== "assigned" ? ", queued_at = ?" : "") +
           " WHERE id = ? AND status = ? AND node = ?" +
           (settle ? " AND held_ucld = ? AND last_billed_at IS ?" : "") +
           // A row re-queued for never being sealed: only while that is still so (a seal that just landed stays).
           (opts.unsealed ? " AND sealed_env IS NULL AND assigned_at = ?" : ""),
       )
-      .bind(reason, spec, row.id, row.status, row.node, ...(settle ? [row.held_ucld, row.last_billed_at] : []), ...(opts.unsealed ? [row.assigned_at] : []))
+      .bind(reason, spec, ...(row.status !== "assigned" ? [now] : []), row.id, row.status, row.node, ...(settle ? [row.held_ucld, row.last_billed_at] : []), ...(opts.unsealed ? [row.assigned_at] : []))
       .run();
     if ((r.meta?.changes ?? 0) === 0) continue;
     requeued++;
@@ -409,6 +412,30 @@ export async function failPinnedTo(fleetId: string, now = Date.now()): Promise<n
 }
 
 /**
+ * G5. A deployment still waiting for a node QUEUE_DEADLINE_SECONDS after it was queued (created, started again, or taken
+ * from a node it was serving on; a node refusing it does not restart the clock, so two refusing nodes cannot pass it
+ * back and forth for ever) fails and its hold comes back. An endpoint replica fails its endpoint, unless another of its
+ * replicas is serving.
+ */
+export async function failQueuedPastDeadline(now = Date.now()): Promise<number> {
+  const seconds = getEnv().QUEUE_DEADLINE_SECONDS;
+  const rows = await getD1()
+    .prepare(
+      "SELECT * FROM deployments d WHERE status = 'queued' AND replicas = 0 AND COALESCE(queued_at, created_at) < ? AND (parent_id IS NULL " +
+        "OR NOT EXISTS (SELECT 1 FROM deployments s WHERE s.parent_id = d.parent_id AND s.status = 'running')) ORDER BY created_at LIMIT 50",
+    )
+    .bind(now - seconds * 1000)
+    .all<DeploymentRow>();
+  const reason = `no node could take it within ${Math.round(seconds / 3600)} h of queueing`;
+  let n = 0;
+  for (const row of rows.results ?? []) {
+    if (row.parent_id) n += await failEndpoint(row.parent_id, reason, now);
+    else if (await endDeployment(row, "failed", reason, { acked: false, level: "error", now })) n++;
+  }
+  return n;
+}
+
+/**
  * docs/TRUST_TIERS.md §3 rule 3: a fleet that is no longer verified hands back what runs on it at trust "verified" (a
  * spec without a tier counts as verified); assign() then places it only on verified fleets. Work pinned to this fleet
  * waits in the queue until the fleet is verified again (unlike a revocation, un-verifying can be undone). Idempotent.
@@ -502,6 +529,16 @@ function fits(q: Pick<DeploymentRow, "workstation" | "spec_json">, n: NodeState)
   if (n.diskUsedMb + diskMbOf(spec) > n.diskCapacityMb) return false;
   return gpusFit(n.gpus, n.gpusUsed, gpuRequest(q));
 }
+
+/**
+ * SQL prefilter for queued rows, the size half of fits(): the spec's cpu, memory, disk (storage + volume) and GPU count
+ * are at most the binds specWithin() gives. fits() stays the authority (GPU tier and vRAM, capabilities).
+ */
+const SPEC_WITHIN_SQL =
+  "COALESCE(json_extract(spec_json, '$.cpu'), 0) <= ? AND COALESCE(json_extract(spec_json, '$.memMb'), 0) <= ? " +
+  "AND COALESCE(json_extract(spec_json, '$.storageMb'), 0) + COALESCE(json_extract(spec_json, '$.volume.sizeGb'), 0) * 1024 <= ? " +
+  "AND COALESCE(json_extract(spec_json, '$.gpu.count'), 0) <= ?";
+const specWithin = (cpu: number, memMb: number, diskMb: number, gpus: number) => [cpu, memMb, Number.isFinite(diskMb) ? diskMb : Number.MAX_SAFE_INTEGER, gpus];
 
 /**
  * The capabilities a node needs for a container row: container, container-volumes for a plain container with a volume,
@@ -682,11 +719,11 @@ async function startFresh(row: DeploymentRow, secrets: { sealedEnv: string; node
     .prepare(
       "UPDATE deployments SET status = 'queued', status_reason = NULL, node = NULL, assigned_at = NULL, started_at = NULL, stopped_at = NULL, " +
         "stop_acked_at = NULL, endpoint = NULL, ssh_endpoint = NULL, web_token = NULL, last_billed_at = NULL, last_probe_at = NULL, last_ok_at = NULL, " +
-        "probe_fail = 0, probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = NULL, sealed_env = NULL, spec_json = ? " +
+        "probe_fail = 0, probe_inconclusive = 0, start_attempts = 0, seal_timeouts = 0, held_ucld = ?, volume_node = NULL, sealed_env = NULL, spec_json = ?, queued_at = ? " +
         "WHERE id = ? AND status = ? AND held_ucld = 0 AND (node IS NULL OR stop_acked_at IS NOT NULL) " +
         "AND NOT EXISTS (SELECT 1 FROM account_suspensions WHERE address = ?)",
     )
-    .bind(price, spec, row.id, row.status, row.owner)
+    .bind(price, spec, now, row.id, row.status, row.owner)
     .run();
   if ((r.meta?.changes ?? 0) === 0) {
     await release(row.owner, price);
@@ -955,17 +992,30 @@ async function assign(
     .prepare(`SELECT workstation, spec_json FROM deployments WHERE node = ? AND kind = 'container' AND status IN ${LIVE}`)
     .bind(node)
     .all<Pick<DeploymentRow, "workstation" | "spec_json">>();
-  // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
-  // rest. Endpoint parents (replicas > 0) are never placed: their replicas are.
-  const queued = await db
-    .prepare(`SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 ORDER BY created_at LIMIT 50`)
-    .all<Queued & Pick<DeploymentRow, "status_reason" | "created_at">>();
-  if (!queued.results?.length) return;
   const fleetVerified = await isFleetVerified(fleetId);
   const state = nodeState(capabilities, hw, fleetVerified);
   for (const r of live.results ?? []) addUsage(state, r, 1);
   if (state.containers >= state.maxContainers) return;
   state.diskUsedMb += (await keptVolumeMb(now, node)).get(node) ?? 0;
+  // Containers, workstations and endpoint replicas in arrival order; one that does not fit here does not block the
+  // rest. Endpoint parents (replicas > 0) are never placed: their replicas are. Only rows within what this node has
+  // left, of its fleet (B-9), its trust tier and its region, that it can reach, are read: a backlog this node can never
+  // take (e.g. 64 vCPU templates) must not hide what it can. The checks below stay the authority.
+  const queued = await db
+    .prepare(
+      `SELECT ${QUEUED_COLS} FROM deployments WHERE status = 'queued' AND kind = 'container' AND replicas = 0 AND ${SPEC_WITHIN_SQL} ` +
+        "AND COALESCE(json_extract(spec_json, '$.placement.fleetId'), ?) = ? " +
+        "AND (? = 1 OR json_extract(spec_json, '$.trust') = 'community') " +
+        `AND COALESCE(json_extract(spec_json, '$.placement.region'), '') IN ('', COALESCE((SELECT ${effectiveRegionSql("nodes")} FROM nodes WHERE address = ?), '')) ` +
+        "AND (CASE workstation WHEN 1 THEN ? ELSE ? END) = 1 ORDER BY created_at LIMIT 50",
+    )
+    .bind(
+      ...specWithin(state.cpuCapacity - state.cpuUsed, state.memCapacityMb - state.memUsedMb, state.diskCapacityMb - state.diskUsedMb, state.gpus.length - state.gpusUsed),
+      fleetId, fleetId, fleetVerified ? 1 : 0, node,
+      publicHost || (relayed && capabilities.includes(STREAMS_CAPABILITY)) ? 1 : 0, reachableFor({ workstation: 0 }, relayed) ? 1 : 0,
+    )
+    .all<Queued & Pick<DeploymentRow, "status_reason" | "created_at">>();
+  if (!queued.results?.length) return;
   const region = queued.results?.some((q) => specOf(q).placement?.region) ? await nodeRegion(node) : null;
   for (const q of queued.results ?? []) {
     if (state.containers >= state.maxContainers) break;
@@ -1098,13 +1148,6 @@ const startedAt = (r: DeploymentRow) => r.started_at ?? r.assigned_at ?? r.creat
  */
 export async function preemptForOnDemand(now = Date.now()): Promise<number> {
   const db = getD1();
-  const queued = await db
-    .prepare(
-      "SELECT id, kind, spec_json, sealed_env, workstation, parent_id FROM deployments WHERE status = 'queued' AND kind = 'container' " +
-        "AND replicas = 0 AND parent_id IS NULL AND (workstation = 0 OR json_extract(spec_json, '$.tier') = 'on-demand') ORDER BY created_at LIMIT 20",
-    )
-    .all<Queued>();
-  if (!queued.results?.length) return 0;
   const nodes = await db
     .prepare(
       "SELECT n.address, n.work_types, n.manifest_json, n.public_host, n.agent_version, n.fleet_id, " +
@@ -1140,6 +1183,18 @@ export async function preemptForOnDemand(now = Date.now()): Promise<number> {
       region: n.region,
     });
   }
+  // Only rows that fit some node once emptied: one larger than every node (preemption cannot help it) must not hide
+  // the rest. canTake() and fits() below stay the authority.
+  const largest = (f: (s: Candidate) => number) => Math.max(0, ...[...states.values()].map(f));
+  const queued = await db
+    .prepare(
+      "SELECT id, kind, spec_json, sealed_env, workstation, parent_id FROM deployments WHERE status = 'queued' AND kind = 'container' " +
+        `AND replicas = 0 AND parent_id IS NULL AND (workstation = 0 OR json_extract(spec_json, '$.tier') = 'on-demand') AND ${SPEC_WITHIN_SQL} ` +
+        "ORDER BY created_at LIMIT 20",
+    )
+    .bind(...specWithin(largest((s) => s.cpuCapacity), largest((s) => s.memCapacityMb), largest((s) => s.diskCapacityMb), largest((s) => s.gpus.length)))
+    .all<Queued>();
+  if (!queued.results?.length) return 0;
   // Same rules as assign() (canTake), so nothing is preempted for work the node cannot take.
   const live = await db.prepare(`SELECT * FROM deployments WHERE kind = 'container' AND status IN ${LIVE}`).all<DeploymentRow>();
   for (const r of live.results ?? []) {
@@ -1773,6 +1828,8 @@ export interface DutiesCronResult {
   /** Assigned deployments taken back from a node that never started them (or failed after DEPLOY_START_ATTEMPTS). */
   stuck: number;
   preempted: number;
+  /** Work jobs and deployments still queued after QUEUE_DEADLINE_SECONDS: failed, holds released. */
+  expired: number;
   /** D1: protocol jobs issued to idle nodes while the queue is empty (PROTOCOL_WORK=on). */
   protocol: number;
   assigned: number;
@@ -1825,13 +1882,14 @@ export async function runDutiesCron(env?: CronBindings, now = Date.now()): Promi
     if (changed) resetEnv();
     initStorage(env.DB, env.CLOUDANA_KV);
   }
-  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, protocol: 0, assigned: 0, pruned: 0, idempotencyKeys: 0, unreconciled: 0 };
+  const out: DutiesCronResult = { offline: 0, requeued: 0, mispinned: 0, stuck: 0, preempted: 0, expired: 0, protocol: 0, assigned: 0, pruned: 0, idempotencyKeys: 0, unreconciled: 0 };
   const steps: [keyof DutiesCronResult, () => Promise<number>][] = [
     ["offline", () => markOfflineNodes(now, getEnv().NODE_ACTIVE_SECONDS)],
     ["requeued", () => requeueDeadNodeDeployments(now)],
     ["mispinned", () => requeueMispinned(now)],
     ["stuck", () => requeueStuckAssigned(now)],
     ["preempted", () => preemptForOnDemand(now)],
+    ["expired", async () => (await expireQueuedJobs(now)) + (await failQueuedPastDeadline(now))],
     ["protocol", () => issueProtocolWork(now)],
     ["assigned", () => runAssignment(now)],
     // The first tick of each hour: the deletes scan their tables, and an hour more of history costs nothing.
