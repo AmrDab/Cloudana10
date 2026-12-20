@@ -7,6 +7,8 @@ name: Uptime
 # Optional variable MONITOR_NODES: node addresses (comma-separated) that must each be online (GET /v1/network/nodes).
 # Optional variable MONITOR_HEALTH_URLS: more /health URLs (comma-separated) that must answer 2xx — the self-hosted
 # relay, gateway, keeper and the standby server (deploy/selfhost/README.md "Monitoring").
+# Always checked: the last settled epoch (lastSettledEpochAt) is at most 120 min old; optional variable
+# MONITOR_MAX_EPOCH_AGE_MIN changes the limit.
 on:
   schedule:
     - cron: "*/15 * * * *"
@@ -37,3 +39,4 @@ jobs:
           MONITOR_MIN_NODES: ${{ vars.MONITOR_MIN_NODES }}
           MONITOR_NODES: ${{ vars.MONITOR_NODES }}
           MONITOR_HEALTH_URLS: ${{ vars.MONITOR_HEALTH_URLS }}
+          MONITOR_MAX_EPOCH_AGE_MIN: ${{ vars.MONITOR_MAX_EPOCH_AGE_MIN }}
