@@ -88,6 +88,7 @@ class RequestBuilding(Base):
             success({"labels": {"env": "prod"}}),
             success({"key": {"id": "k", "key": "x"}}, 201),
             success({"job": {"id": "j1"}}),
+            success({"job": {"id": "j1", "status": "failed"}}),
             success({"keys": []}),
         )
         c = Cloudana(api_key())
@@ -102,6 +103,7 @@ class RequestBuilding(Base):
         c.deployments.set_labels(DEP_ID, {"env": "prod"})
         c.deployments.create_endpoint_key(DEP_ID, "client-1")
         c.jobs.get("j1")
+        c.jobs.cancel("j1")
         c.request("GET", f"/v1/deployments/{DEP_ID}/keys")
         seen = [f"{x.method} {path_of(x)}" + (f" {x.body}" if x.body else "") for x in f.calls]
         self.assertEqual(
@@ -118,6 +120,7 @@ class RequestBuilding(Base):
                 f'PUT /v1/deployments/{DEP_ID}/labels {{"labels":{{"env":"prod"}}}}',
                 f'POST /v1/deployments/{DEP_ID}/keys {{"name":"client-1"}}',
                 "GET /v1/jobs/j1",
+                "POST /v1/jobs/j1/cancel",
                 f"GET /v1/deployments/{DEP_ID}/keys",
             ],
         )

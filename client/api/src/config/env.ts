@@ -213,6 +213,11 @@ export const envSchema = z.object({
   DEPLOY_START_ATTEMPTS: int(3),
   /** An assigned container whose owner never seals its secrets is failed (hold released, node slot freed) after this long. */
   DEPLOY_SECRETS_TIMEOUT_SECONDS: int(86_400),
+  /**
+   * A work job, or a deployment waiting for a node, still queued after this long fails and its hold is released: no
+   * node could take it (a spec larger than any node, refused by every node that tried).
+   */
+  QUEUE_DEADLINE_SECONDS: int(86_400),
 
   // ── Payments ─────────────────────────────────────────────────────────────
   STRIPE_SECRET_KEY: z.string().optional(),

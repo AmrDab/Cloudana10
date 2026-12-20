@@ -15,7 +15,7 @@ import { getBalanceUcld, holdStatement, release } from "./balance.service.js";
 import { afterNodeSuspended, getNode, nextThroughput, type NodeRow } from "./nodes.service.js";
 import { PROTOCOL_ACCOUNT, epochOf, jobRewardStatements, type JobRewards } from "./ledger.service.js";
 import { feeUcld, getPriceQuote } from "./pricing.service.js";
-import { getWorkType, type WorkType } from "./work-types.js";
+import { getWorkType, workTypeIds, type WorkType } from "./work-types.js";
 import { compareVersions } from "./instruction-signing.service.js";
 import type { POUWCertificate } from "../../../../pouw/src/types.js";
 import { checkCommitment, checkOpening, type Commitment, type SegmentOpening, type Tensor } from "../../../../shared/verification.js";
@@ -400,6 +400,52 @@ const CLEAR_ASSIGNMENT =
   "status = 'queued', node = NULL, sigma = NULL, seed_source = NULL, draw_seed = NULL, " +
   "eligible_hash = NULL, eligible_json = NULL, cluster_ok = NULL, assigned_at = NULL, expires_at = NULL, delivered_at = NULL";
 
+/**
+ * Fails `job` while `guard` (SQL over the job's row, with `binds`) still holds, and gives the owner's hold back only
+ * when this call made the change: whoever races it, the hold is released once. Protocol jobs hold nothing.
+ */
+async function failJob(job: Pick<WorkJobRow, "id" | "owner" | "price_ucld">, guard: string, binds: unknown[], now: number): Promise<boolean> {
+  const r = await getD1()
+    .prepare(`UPDATE work_jobs SET status = 'failed', expires_at = NULL, completed_at = ? WHERE id = ? AND ${guard}`)
+    .bind(now, job.id, ...binds)
+    .run();
+  if ((r.meta?.changes ?? 0) === 0) return false;
+  if (job.price_ucld > 0) await release(job.owner, job.price_ucld);
+  return true;
+}
+
+/** Cron: a job still queued QUEUE_DEADLINE_SECONDS after it was created (no node could take it) fails, hold released. */
+export async function expireQueuedJobs(now = Date.now(), limit = 50): Promise<number> {
+  const cutoff = now - getEnv().QUEUE_DEADLINE_SECONDS * 1000;
+  const rows = (await getD1()
+    .prepare("SELECT id, owner, price_ucld FROM work_jobs WHERE status = 'queued' AND created_at < ? ORDER BY created_at LIMIT ?")
+    .bind(cutoff, limit)
+    .all<Pick<WorkJobRow, "id" | "owner" | "price_ucld">>()).results ?? [];
+  let n = 0;
+  for (const job of rows) {
+    if (await failJob(job, "status = 'queued' AND created_at < ?", [cutoff], now)) n++;
+  }
+  if (n) L.warn(`[work] ${n} job(s) queued longer than ${getEnv().QUEUE_DEADLINE_SECONDS} s with no node to take them — failed, holds released`);
+  return n;
+}
+
+export type CancelResult = { ok: true; job: JobSummary } | { ok: false; code: "not_found" | "conflict"; message: string };
+
+/**
+ * POST /v1/jobs/{id}/cancel: the owner withdraws a queued or assigned job; it fails and the hold goes back (once). A
+ * job that already failed answers as it is (idempotent); a done job cannot be cancelled.
+ */
+export async function cancelWorkJob(owner: string, id: string, now = Date.now()): Promise<CancelResult> {
+  const job = await getWorkJob(id);
+  if (!job || job.owner !== normalizeAddress(owner)) return { ok: false, code: "not_found", message: "job not found" };
+  if (job.status === "queued" || job.status === "assigned") {
+    if (await failJob(job, "status IN ('queued','assigned')", [], now)) L.info(`[work] ${id} cancelled by its owner — hold released`);
+  }
+  const after = (await getWorkJob(id))!;
+  if (after.status === "done") return { ok: false, code: "conflict", message: "job is already done" };
+  return { ok: true, job: toSummary(after) };
+}
+
 /** The eligible set as it is stored and published: sorted by address, weights as drawn. */
 export const sortedCandidates = (candidates: Candidate[]): Candidate[] =>
   [...candidates].sort(byAddress).map((c) => ({ address: c.address, payout: c.payout, weight: c.weight }));
@@ -407,12 +453,20 @@ export const sortedCandidates = (candidates: Candidate[]): Candidate[] =>
 /** The node (`nodes` row) is in a fleet the operator verified and has not revoked. */
 const VERIFIED_FLEET_SQL = "EXISTS (SELECT 1 FROM fleets f WHERE f.id = nodes.fleet_id AND f.verified_at IS NOT NULL AND f.revoked_at IS NULL)";
 
+/**
+ * `n` announced the job's type and, for a type that needs a newer agent, runs one (int8-mlp ≥ 1.7.0; the network
+ * floor is unchanged).
+ */
+const canRun = (n: Pick<NodeRow, "work_types" | "agent_version">, wt: WorkType<any>) =>
+  (JSON.parse(n.work_types ?? "[]") as string[]).includes(wt.requirements({ n: 0, matrixA: [], matrixB: [] }).workType) &&
+  (!wt.minAgent || (!!n.agent_version && compareVersions(n.agent_version, wt.minAgent) >= 0));
+
 /** Protocol jobs are matmul n = 64: 25 KB of matrices per job, verified like any job. shortcut: one size, until jobs are metered by work. */
 const PROTOCOL_N = 64;
 
 /**
- * Protocol work (owner decision D1, 2026-10-28): while no user job is queued, issue one matmul job per idle node, with no
- * owner fee. It is assigned, verified, sampled and clawed exactly like paid work; its lane B is set at close from
+ * Protocol work (owner decision D1, 2026-10-28): issue one matmul job per idle node that can run no queued user job, with
+ * no owner fee. It is assigned, verified, sampled and clawed exactly like paid work; its lane B is set at close from
  * what is left of the epoch's budget (ledger.service fitProtocolB). A protocol job nobody took in 10 min is dropped.
  * Only nodes in a verified fleet take protocol work (owner decision 2026-12-14): the subsidy has no paying user behind
  * it, so a few self-made payout wallets on unverified nodes could otherwise pass the cluster gate and take the budget.
@@ -424,18 +478,22 @@ export async function issueProtocolWork(now = Date.now()): Promise<number> {
   const db = getD1();
   await db.prepare("DELETE FROM work_jobs WHERE protocol = 1 AND status = 'queued' AND created_at < ?").bind(now - 600_000).run();
   const queued = await db
-    .prepare("SELECT SUM(protocol = 0) AS users, SUM(protocol = 1) AS protocol FROM work_jobs WHERE status = 'queued'")
-    .first<{ users: number | null; protocol: number | null }>();
-  if (queued?.users) return 0;
+    .prepare("SELECT SUM(protocol = 1) AS protocol, json_group_array(DISTINCT CASE WHEN protocol = 0 THEN work_type END) AS user_types FROM work_jobs WHERE status = 'queued'")
+    .first<{ protocol: number | null; user_types: string | null }>();
+  // A node yields only to user work it can run: a queued user job that no idle node can take (its type, too old an
+  // agent) does not hold back the subsidy for ever.
+  const userTypes = (JSON.parse(queued?.user_types ?? "[]") as (string | null)[]).flatMap((t) => (t && getWorkType(t) ? [getWorkType(t)!] : []));
   const idle = (await db
     .prepare(
-      "SELECT work_types FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ? AND " +
+      "SELECT work_types, agent_version FROM nodes WHERE payout IS NOT NULL AND state = 'active' AND last_seen >= ? AND " +
         VERIFIED_FLEET_SQL +
         " AND address NOT IN (SELECT node FROM work_jobs WHERE status = 'assigned' AND node IS NOT NULL)",
     )
     .bind(now - env.NODE_ACTIVE_SECONDS * 1000)
-    .all<{ work_types: string | null }>()).results ?? [];
-  const count = idle.filter((r) => (JSON.parse(r.work_types ?? "[]") as string[]).includes("matmul")).length - (queued?.protocol ?? 0);
+    .all<Pick<NodeRow, "work_types" | "agent_version">>()).results ?? [];
+  const count =
+    idle.filter((r) => (JSON.parse(r.work_types ?? "[]") as string[]).includes("matmul") && !userTypes.some((wt) => canRun(r, wt))).length -
+    (queued?.protocol ?? 0);
   if (count <= 0) return 0;
   // The owner's balance row: the capture at submit debits 0 from it (bookVerified), so it has to exist.
   await db.prepare("INSERT OR IGNORE INTO balances (address, updated_at) VALUES (?, ?)").bind(PROTOCOL_ACCOUNT, new Date(now).toISOString()).run();
@@ -458,15 +516,17 @@ export async function runAssignment(now = Date.now()): Promise<number> {
   const env = getEnv();
   const db = getD1();
   // A job with an open challenge is not re-queued: its deadline passing is a failed check (sweepChallenges).
-  await db
-    .prepare(`UPDATE work_jobs SET ${CLEAR_ASSIGNMENT} WHERE status = 'assigned' AND expires_at < ? AND challenge_expires_at IS NULL`)
-    .bind(now)
-    .run();
-
-  const queued = await db
-    .prepare("SELECT id, work_type, protocol FROM work_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 50")
-    .all<{ id: string; work_type: string; protocol: number }>();
-  if (!queued.results?.length) return 0;
+  // An expired assignment counts as an attempt, like a refused submit: a job no node finishes fails after
+  // MAX_JOB_ATTEMPTS and its hold goes back, instead of being re-queued for ever with the fee held.
+  const EXPIRED = "status = 'assigned' AND expires_at < ? AND challenge_expires_at IS NULL";
+  const spent = (await db
+    .prepare(`SELECT id, owner, price_ucld FROM work_jobs WHERE ${EXPIRED} AND attempts + 1 >= ?`)
+    .bind(now, MAX_JOB_ATTEMPTS)
+    .all<Pick<WorkJobRow, "id" | "owner" | "price_ucld">>()).results ?? [];
+  for (const job of spent) {
+    if (await failJob(job, EXPIRED, [now], now)) L.warn(`[work] ${job.id}: assignment expired ${MAX_JOB_ATTEMPTS} times — job failed, hold released`);
+  }
+  await db.prepare(`UPDATE work_jobs SET ${CLEAR_ASSIGNMENT}, attempts = attempts + 1 WHERE ${EXPIRED}`).bind(now).run();
 
   // Every live node takes part in the cluster gate (D2: an operator busy on a job is still an operator); only the
   // draw is among the idle ones.
@@ -478,41 +538,54 @@ export async function runAssignment(now = Date.now()): Promise<number> {
   const pool = new Map(live.filter((n) => !busy.has(n.address)).map((n) => [n.address, n]));
   if (pool.size === 0) return 0;
 
-  const seedSource = await fetchSeedSource();
+  type Live = NodeRow & { fleet_verified: number };
+  const fits = (n: Live, wt: WorkType<any>, protocol: number) => canRun(n, wt) && (!protocol || n.fleet_verified === 1);
+  let seedSource: string | null = null;
   let assigned = 0;
-  for (const job of queued.results) {
-    const wt = getWorkType(job.work_type);
-    if (!wt) continue;
-    const need = wt.requirements({ n: 0, matrixA: [], matrixB: [] }).workType;
-    const fits = (n: NodeRow & { fleet_verified: number }) =>
-      (JSON.parse(n.work_types ?? "[]") as string[]).includes(need) &&
-      (!job.protocol || n.fleet_verified === 1) &&
-      // A type that needs a newer agent is drawn only among nodes on it (int8-mlp ≥ 1.7.0); the network floor is unchanged.
-      (!wt.minAgent || (!!n.agent_version && compareVersions(n.agent_version, wt.minAgent) >= 0));
-    const candidate = (n: NodeRow & { fleet_verified: number }): Candidate => ({ address: n.address, payout: n.payout!, weight: n.throughput_mmac_s });
-    const eligible = [...pool.values()].filter(fits).map(candidate);
-    if (eligible.length === 0) continue;
-
-    const drawSeed = sha256(seedSource + job.id);
-    const node = weightedDraw(drawSeed, eligible);
-    const nonce = crypto.randomUUID();
-    const sigma = sha256(job.id + node + nonce + seedSource);
-    const clusterOk = clusterTest(live.filter(fits).map(candidate), env.CLUSTER_N_MIN, env.CLUSTER_S_CAP, pool.get(node)!.payout!) ? 1 : 0;
-
-    const r = await db
+  while (pool.size > 0) {
+    // Only jobs some idle node can run (oldest first), so a backlog no node can take never hides the jobs behind it.
+    // The first row of each page fits a node in the pool, so every full page shrinks the pool.
+    const runnable = (protocol: number) => workTypeIds().filter((id) => [...pool.values()].some((n) => fits(n, getWorkType(id)!, protocol)));
+    const queued = (await db
       .prepare(
-        "UPDATE work_jobs SET status = 'assigned', node = ?, sigma = ?, seed_source = ?, draw_seed = ?, eligible_hash = ?, eligible_json = ?, " +
-          "cluster_ok = ?, assigned_at = ?, expires_at = ? WHERE id = ? AND status = 'queued' " +
-          "AND NOT EXISTS (SELECT 1 FROM work_jobs WHERE node = ? AND status = 'assigned')",
+        "SELECT id, work_type, protocol FROM work_jobs WHERE status = 'queued' AND (" +
+          "(protocol = 0 AND work_type IN (SELECT value FROM json_each(?))) OR (protocol = 1 AND work_type IN (SELECT value FROM json_each(?))))" +
+          " ORDER BY created_at LIMIT 50",
       )
-      .bind(
-        node, sigma, seedSource, drawSeed, eligibleHash(eligible), JSON.stringify(sortedCandidates(eligible)),
-        clusterOk, now, now + env.ASSIGNMENT_TTL_SECONDS * 1000, job.id, node,
-      )
-      .run();
-    pool.delete(node);
-    if ((r.meta?.changes ?? 0) > 0) assigned++;
-    if (pool.size === 0) break;
+      .bind(JSON.stringify(runnable(0)), JSON.stringify(runnable(1)))
+      .all<{ id: string; work_type: string; protocol: number }>()).results ?? [];
+    if (queued.length === 0) break;
+    seedSource ??= await fetchSeedSource();
+    const poolBefore = pool.size;
+    for (const job of queued) {
+      const wt = getWorkType(job.work_type);
+      if (!wt) continue;
+      const candidate = (n: Live): Candidate => ({ address: n.address, payout: n.payout!, weight: n.throughput_mmac_s });
+      const eligible = [...pool.values()].filter((n) => fits(n, wt, job.protocol)).map(candidate);
+      if (eligible.length === 0) continue;
+
+      const drawSeed = sha256(seedSource + job.id);
+      const node = weightedDraw(drawSeed, eligible);
+      const nonce = crypto.randomUUID();
+      const sigma = sha256(job.id + node + nonce + seedSource);
+      const clusterOk = clusterTest(live.filter((n) => fits(n, wt, job.protocol)).map(candidate), env.CLUSTER_N_MIN, env.CLUSTER_S_CAP, pool.get(node)!.payout!) ? 1 : 0;
+
+      const r = await db
+        .prepare(
+          "UPDATE work_jobs SET status = 'assigned', node = ?, sigma = ?, seed_source = ?, draw_seed = ?, eligible_hash = ?, eligible_json = ?, " +
+            "cluster_ok = ?, assigned_at = ?, expires_at = ? WHERE id = ? AND status = 'queued' " +
+            "AND NOT EXISTS (SELECT 1 FROM work_jobs WHERE node = ? AND status = 'assigned')",
+        )
+        .bind(
+          node, sigma, seedSource, drawSeed, eligibleHash(eligible), JSON.stringify(sortedCandidates(eligible)),
+          clusterOk, now, now + env.ASSIGNMENT_TTL_SECONDS * 1000, job.id, node,
+        )
+        .run();
+      pool.delete(node);
+      if ((r.meta?.changes ?? 0) > 0) assigned++;
+      if (pool.size === 0) break;
+    }
+    if (queued.length < 50 || pool.size === poolBefore) break;
   }
   return assigned;
 }

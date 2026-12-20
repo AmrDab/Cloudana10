@@ -91,6 +91,7 @@ describe("request building", () => {
       success({ labels: { env: "prod" } }),
       success({ key: { id: "k", key: "x" } }, 201),
       success({ job: { id: "j1" } }),
+      success({ job: { id: "j1", status: "failed" } }),
       success({ keys: [] }),
     );
     const c = new Cloudana({ apiKey: apiKey(), fetch: m.fetch });
@@ -105,6 +106,7 @@ describe("request building", () => {
     await c.deployments.setLabels(DEP_ID, { env: "prod" });
     await c.deployments.createEndpointKey(DEP_ID, "client-1");
     await c.jobs.get("j1");
+    await c.jobs.cancel("j1");
     await c.request("GET", `/v1/deployments/${DEP_ID}/keys`);
     const seen = m.calls.map((x) => `${x.method} ${x.url.replace("https://api.cloudana.io", "")}${x.body ? ` ${x.body}` : ""}`);
     expect(seen).toEqual([
@@ -119,6 +121,7 @@ describe("request building", () => {
       `PUT /v1/deployments/${DEP_ID}/labels {"labels":{"env":"prod"}}`,
       `POST /v1/deployments/${DEP_ID}/keys {"name":"client-1"}`,
       "GET /v1/jobs/j1",
+      "POST /v1/jobs/j1/cancel",
       `GET /v1/deployments/${DEP_ID}/keys`,
     ]);
     expect(m.calls[2]!.headers["content-type"]).toBe("application/json");

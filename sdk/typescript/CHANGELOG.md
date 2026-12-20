@@ -8,7 +8,7 @@ All notable changes to this package are documented here. The format follows
 ### Added
 
 - First release: a client for the Cloudana API with account, spend cap, charges, network, templates, deployments (quote,
-  create, get, list by labels, wait, logs, stop, start, labels, endpoint keys) and jobs (create, get), plus a generic
+  create, get, list by labels, wait, logs, stop, start, labels, endpoint keys) and jobs (create, get, cancel), plus a generic
   request method for every other route.
 - Automatic Idempotency-Key on creates and starts, returned so callers can retry safely.
 - Retries for 429/503 honouring Retry-After (bounded), and for network errors on calls that are safe to repeat.

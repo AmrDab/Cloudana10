@@ -248,7 +248,8 @@ CREATE TABLE IF NOT EXISTS deployments (
   volume_node TEXT,                        -- workstation started again on the node holding its volume: never re-placed elsewhere
   volume_billed_at INTEGER,                -- stopped with its volume kept: storage billed up to here (null: from stopped_at)
   created_by_key TEXT,                     -- the API key that created it (null: a wallet session); its spend counts to that key
-  labels_json TEXT                         -- the owner's labels, a JSON object of key → value (docs/AGENT_API.md); NULL = none
+  labels_json TEXT,                        -- the owner's labels, a JSON object of key → value (docs/AGENT_API.md); NULL = none
+  queued_at INTEGER                        -- when it last started waiting for a node (NULL: created_at); QUEUE_DEADLINE_SECONDS runs from here
 );
 CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deployments_node ON deployments(node, status);
