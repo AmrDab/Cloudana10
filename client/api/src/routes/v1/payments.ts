@@ -80,6 +80,15 @@ const requireStripe = createMiddleware(async (c, next) => {
 // POST /v1/payments/checkout
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** True when `url` is on APP_URL's origin (scheme, host and port), so Stripe never redirects off-site. */
+export function isAppUrl(url: string): boolean {
+  try {
+    return new URL(url).origin === new URL(getEnv().APP_URL).origin;
+  } catch {
+    return false;
+  }
+}
+
 const checkoutRoute = createRoute({
   method: "post",
   path: "/payments/checkout",
@@ -91,14 +100,21 @@ const checkoutRoute = createRoute({
 });
 
 paymentsRouter.openapi(checkoutRoute, async (c) => {
-  const { amountUsd, metadata, successUrl, cancelUrl } = c.req.valid("json");
+  // Client `metadata` is ignored on purpose: the webhook credits from the session's metadata, so a
+  // caller-supplied cldAmount/userId must never reach it.
+  const { amountUsd, successUrl, cancelUrl } = c.req.valid("json");
   const resolvedUserId = c.get("jwtPayload").sub;
+
+  for (const u of [successUrl, cancelUrl]) {
+    if (u !== undefined && !isAppUrl(u)) {
+      return fail(c, "bad_request", "successUrl and cancelUrl must be on the app's own origin");
+    }
+  }
 
   try {
     const result = await createCheckoutSession({
       amountUsd,
       userId: resolvedUserId,
-      metadata,
       successUrl,
       cancelUrl,
     });

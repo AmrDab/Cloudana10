@@ -91,19 +91,26 @@ export async function creditBalance(
   address: string,
   amount: number,
   source: TransactionSource,
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
+  txId?: string
 ): Promise<{ balance: UserBalance; transaction: Transaction }> {
   if (amount <= 0) throw new Error("Credit amount must be positive");
 
   const key = normalizeAddress(address);
   const now = new Date();
-  const { tx, statements } = creditBalanceStatements(key, amount, source, now, metadata);
+  const { tx, statements } = creditBalanceStatements(key, amount, source, now, metadata, txId);
   await getD1().batch(statements);
   const newBalance = ucldToCld((await getBalanceUcld(key)).balanceUcld);
 
   L.info(`[Balance] Credited ${amount} CLD to ${key} via ${source} (new balance: ${newBalance})`);
 
   return { balance: { address: key, balance: newBalance, updatedAt: now }, transaction: tx };
+}
+
+/** True when a transaction with this id is already in the ledger (used for idempotent credits). */
+export async function transactionExists(id: string): Promise<boolean> {
+  const row = await getD1().prepare("SELECT 1 AS x FROM transactions WHERE id = ?").bind(id).first();
+  return row != null;
 }
 
 /**
@@ -115,7 +122,8 @@ export function creditBalanceStatements(
   amount: number,
   source: TransactionSource,
   now = new Date(),
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
+  txId?: string
 ): { tx: Transaction; statements: D1PreparedStatement[] } {
   if (amount <= 0) throw new Error("Credit amount must be positive");
   const key = normalizeAddress(address);
@@ -123,7 +131,7 @@ export function creditBalanceStatements(
   assertUcld(ucld);
   const nowIso = now.toISOString();
   const tx: Transaction = {
-    id: generateTxId(),
+    id: txId ?? generateTxId(),
     address: key,
     type: "credit",
     amount,
