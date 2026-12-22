@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "type": "module",
   "description": "Cloudana command line: deploy static sites, containers, endpoints and machines on the Cloudana network; list, wait for, label, read logs of and stop deployments; seal their secrets. --json for agents and scripts",
-  "keywords": ["cloudana", "cli", "deploy", "hosting", "containers", "decentralized", "compute", "agents"],
+  "keywords": ["cloudana", "cli", "deploy", "hosting", "containers", "distributed", "compute", "agents"],
   "homepage": "https://cloudana.io",
   "repository": { "type": "git", "url": "git+https://github.com/AmrDab/Cloudana10.git", "directory": "cli" },
   "bugs": { "url": "https://github.com/AmrDab/Cloudana10/issues" },

@@ -1,8 +1,8 @@
 # Cloudana Litepaper
 
-### Useful compute, honestly decentralized.
+### Useful compute, honestly distributed.
 
-**Cloudana is a decentralized datacenter. For matrix jobs, the work that earns a provider's CLD *is* the user's computation.**
+**Cloudana is a distributed datacenter. For matrix jobs, the work that earns a provider's CLD *is* the user's computation.**
 
 Independent providers contribute CPUs, GPUs, and servers. One orchestrator assigns all the work and sets the price — users never pick a node, and providers don't compete on price. Three roles: **users** pay for work, **providers** do it, and **verifiers** re-check it in public. For matrix-multiplication jobs, Cloudana's **Proof of Useful Work** makes the cryptographic proof and the useful result the same operation. No wasted puzzle energy. No "just trust the provider."
 
@@ -46,7 +46,7 @@ Nothing about CLD is a promise of price or return.
 
 ### Where we are — said plainly
 
-Cloudana's testnet is **orchestrator-coordinated**, not yet "completely decentralized." Verification is a Freivalds check of every matrix job's answer plus the orchestrator's re-execution of the transcript on a random sample (1 in 10, and every job for a new node's first 10), with provider pay held 24 h and clawed on a failed sample; int8 jobs are checked on drawn steps; storage answers Merkle challenges; other services are probed. Browser verifiers can re-check public jobs, but their verdicts don't change outcomes. The planned next step, after mainnet, is an on-chain Freivalds challenge against a bonded poster — and we'll claim "decentralized verification" when it's true, not before.
+Cloudana's testnet is **orchestrator-coordinated**, not yet "completely distributed." Verification is a Freivalds check of every matrix job's answer plus the orchestrator's re-execution of the transcript on a random sample (1 in 10, and every job for a new node's first 10), with provider pay held 24 h and clawed on a failed sample; int8 jobs are checked on drawn steps; storage answers Merkle challenges; other services are probed. Browser verifiers can re-check public jobs, but their verdicts don't change outcomes. The planned next step, after mainnet, is an on-chain Freivalds challenge against a bonded poster — and we'll claim "decentralized verification" when it's true, not before.
 
 ---
 

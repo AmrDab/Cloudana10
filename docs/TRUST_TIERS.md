@@ -8,7 +8,7 @@ machines"). This file is the decision record and the source for the user-facing 
 Cloudana runs people's work on hardware that other people own. That raises two questions on every product, not only
 on rented machines: **how is the provider protected from the tenant** (their IP address, their home network, their
 legal exposure for what the tenant does online, their machine) and **how is the tenant protected from the provider**
-(their data on disk, in transit and in memory). Every decentralized compute network has the same problem (vast.ai,
+(their data on disk, in transit and in memory). Every distributed compute network has the same problem (vast.ai,
 Akash, io.net). fly.io and the hyperscalers avoid it by owning their servers; we cannot.
 
 ## 2. Where each product stands today (2026-11-16)

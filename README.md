@@ -1,6 +1,6 @@
 # Cloudana
 
-A decentralized datacenter: home PCs and racks joined under one orchestrator that assigns every job by a weighted
+A distributed datacenter: home PCs and racks joined under one orchestrator that assigns every job by a weighted
 random draw, prices work from utilization, checks the result and settles in CLD on Base. Users never pick a provider;
 providers never bid. Only verified, paid work mints CLD.
 

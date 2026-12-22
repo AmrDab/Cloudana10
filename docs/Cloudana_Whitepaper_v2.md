@@ -1,6 +1,6 @@
 # Cloudana Whitepaper
 
-### Useful Compute, Honestly Decentralized
+### Useful Compute, Honestly Distributed
 
 **Version 2.1 — October 2026**
 *Supersedes v2.0 (June 2026) and v1.0 (March 2026). v2.0 corrected v1.0's architectural overstatements. This revision replaces v2.0's drip-emission tokenomics (§6) with the burn-and-mint-per-verified-job model that is actually implemented, publishes the mainnet genesis and vesting table, and marks the staking/challenger design as superseded. Decision record: [DECISIONS_CONSENSUS.md](DECISIONS_CONSENSUS.md).*
@@ -11,11 +11,11 @@
 
 ## 1. What Cloudana Is
 
-Cloudana is a decentralized datacenter: a decentralized physical infrastructure network (DePIN) for compute. Independent providers contribute heterogeneous hardware — CPUs, GPUs, storage nodes, from a home PC to a full rack — and users run real workloads on it: AI/ML inference and training, scientific computing, web hosting, and batch jobs. One orchestrator assigns every job and sets its price; payment is designed to settle through a smart contract on Base (the testnet contract was deployed 2026-12-14 and has settled hourly since 2026-12-17; the mainnet one is not deployed yet).
+Cloudana is a distributed datacenter, in the category known as DePIN, for compute. Independent providers contribute heterogeneous hardware — CPUs, GPUs, storage nodes, from a home PC to a full rack — and users run real workloads on it: AI/ML inference and training, scientific computing, web hosting, and batch jobs. One orchestrator assigns every job and sets its price; payment is designed to settle through a smart contract on Base (the testnet contract was deployed 2026-12-14 and has settled hourly since 2026-12-17; the mainnet one is not deployed yet).
 
 Cloudana's distinguishing bet is **Proof of Useful Work (PoUW)**: for matrix-heavy workloads, the cryptographic work that secures a provider's reward *is the user's computation itself*. The provider doesn't burn energy on a throwaway puzzle (Bitcoin) and isn't merely trusted to have run the job (most DePINs) — the proof and the product are the same matrix multiplication.
 
-**What v1.0 overclaimed, and this version corrects.** v1.0 described the system as having "no backend" and being "trustless" at testnet. That is not accurate today and we will not market it that way. The current testnet uses a **trusted orchestrator** that checks every matrix answer with Freivalds, re-runs the PoUW transcript on a random 1 in 10 jobs, and will post settlement batches to a contract on Base Sepolia once it is deployed. This is a normal, defensible starting point — it is how comparable networks launch — but it is **orchestrator-coordinated**, not "completely decentralized." Trustlessness needs an on-chain check in the critical path; the planned one is an on-chain Freivalds challenge against a bonded poster (Section 7). We would rather state our trust model plainly than have it discovered.
+**What v1.0 overclaimed, and this version corrects.** v1.0 described the system as having "no backend" and being "trustless" at testnet. That is not accurate today and we will not market it that way. The current testnet uses a **trusted orchestrator** that checks every matrix answer with Freivalds, re-runs the PoUW transcript on a random 1 in 10 jobs, and will post settlement batches to a contract on Base Sepolia once it is deployed. This is a normal, defensible starting point — it is how comparable networks launch — but it is **orchestrator-coordinated**, not "completely distributed." Trustlessness needs an on-chain check in the critical path; the planned one is an on-chain Freivalds challenge against a bonded poster (Section 7). We would rather state our trust model plainly than have it discovered.
 
 ---
 
@@ -25,7 +25,7 @@ Cloudana's distinguishing bet is **Proof of Useful Work (PoUW)**: for matrix-hea
 
 **Wasted consensus energy.** Proof-of-Work chains spend enormous compute on puzzles with no use outside securing the chain. If the securing work were *also useful*, that energy produces value twice.
 
-**The DePIN verification problem.** Decentralized compute networks must answer "did the provider actually do the work?" Re-execution is expensive; pure trust is weak. For matrix jobs, Cloudana answers it today by binding the work to its assignment, checking every answer with Freivalds and re-executing a random sample at the orchestrator, with provider pay held and clawed on a failed sample; other services are probed.
+**The DePIN verification problem.** Distributed compute networks must answer "did the provider actually do the work?" Re-execution is expensive; pure trust is weak. For matrix jobs, Cloudana answers it today by binding the work to its assignment, checking every answer with Freivalds and re-executing a random sample at the orchestrator, with provider pay held and clawed on a failed sample; other services are probed.
 
 ---
 
