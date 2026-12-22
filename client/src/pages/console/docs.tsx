@@ -154,8 +154,8 @@ export default function DocsPage() {
             <p>
               <b>Protocol work.</b> When no paid job is waiting, the orchestrator gives idle nodes its own small matrix jobs,
               checked exactly like paid ones. What is left of the subsidy pool after paid jobs is shared among them by verified
-              work, only among independent operators; no fee is burned and nothing goes to the treasury. It is built and
-              switches on with the testnet contract.
+              work, only among independent operators; no fee is burned and nothing goes to the treasury. It is on for testnet
+              but pays nothing until at least three distinct payout wallets take part.
             </p>
             <p>
               The provider's and treasury's amounts are fixed when the job verifies; the subsidy is fixed when its epoch
@@ -171,7 +171,7 @@ export default function DocsPage() {
               per verified identity is free, paid for by the ecosystem treasury at normal fees.
             </p>
             <p>
-              <b>Testnet CLD has no monetary value.</b> Testnet credits are 10 CLD per day per verified identity. There is no
+              <b>Testnet CLD has no monetary value.</b> Testnet credits are 10 CLD per day per wallet. There is no
               points or airdrop formula; reliable testnet providers carry "founding provider" status to mainnet.
             </p>
             <div className="flex flex-wrap gap-5"><Link href="/earnings" className={linkCls}>See your earnings <ArrowRight className="size-3.5" /></Link><Link href="/economics" className={linkCls}>20-year simulation <ArrowRight className="size-3.5" /></Link></div>
@@ -181,7 +181,7 @@ export default function DocsPage() {
             <p>
               Prices are in US dollars. You pay in CLD at the rate on your quote: a fixed reference rate of $0.10 per CLD
               on testnet; after listing, a one-hour average of the public CLD/USDC pool. Compute jobs are priced in
-              nano-dollars per tera-multiply-add (about $2.02 per H100-hour of matrix work) plus a $0.0001 base fee; that
+              nano-dollars per tera-multiply-add (about $2.02 per H100-hour at the starting quote) plus a $0.0001 base fee; that
               price moves at most ±2 % per hour toward a 70 % utilization target and holds when the network is idle.
               Hosting, containers, workstations and GPU endpoints are priced per hour: a static site $0.0014 (about $1 a
               month), vCPU $0.007, RAM $0.002 per GB, container disk $0.00005 per GB, volumes $0.0001 per GB, and GPUs by tier — standard
@@ -205,8 +205,9 @@ export default function DocsPage() {
               TLS in transit.
             </p>
             <p>
-              <b>Building:</b> settlement on Base with a veto window and guardian, posted by a keeper that runs isolated
-              from the API (live on testnet since 2026-12-14).{" "}
+              <b>Live on testnet since 2026-12-14:</b> settlement on Base with a veto window and guardian, posted by a keeper
+              that runs isolated from the API.{" "}
+              <b>Building:</b> the mainnet settlement contract.{" "}
               <b>Planned:</b> encrypted job data at rest, confidential VMs, browser witness probes.
             </p>
           </Doc>
@@ -243,6 +244,8 @@ export default function DocsPage() {
                 ["POST", "/v1/keys", "create an API key (wallet session)"],
                 ["POST", "/v1/jobs", "queue a job (auth)"],
                 ["GET", "/v1/jobs/{id}", "result and proof (auth)"],
+                ["POST", "/v1/jobs/{id}/cancel", "cancel an unstarted job (auth)"],
+                ["GET", "/v1/account/charges", "spend history (auth)"],
                 ["GET", "/v1/verify/task", "a task to check"],
                 ["GET", "/v1/ledger/{address}", "CLD earned by an address"],
                 ["GET", "/v1/draws/{id}", "replay how a job's node was drawn"],

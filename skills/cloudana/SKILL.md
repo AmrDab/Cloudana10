@@ -52,6 +52,8 @@ All bodies are JSON (`-H "Content-Type: application/json"`). Success is `{"statu
 6. Stop: `DELETE $API/v1/deployments/{id}` (billing stops now; `?purge=1` also deletes its volume).
 7. Start again: `POST $API/v1/deployments/{id}/start` (stopped ones; not endpoints).
 8. Prices and regions: `GET $API/v1/network` (public) → `prices`, `usdPerCld`, `regions`.
+9. Spend history: `GET $API/v1/account/charges` → `charges`, newest first (`limit` up to 200, `offset`).
+10. Cancel a compute job: `POST $API/v1/jobs/{id}/cancel` (only before a node starts it, and its hold is released; otherwise 409).
 
 ## 3. Specs that work
 
@@ -95,7 +97,7 @@ current image from `GET $API/v1/templates/machine-ubuntu` (`data.image`):
 ```
 
 It stops after `maxHours` (1 to 720); extend with `PATCH $API/v1/deployments/{id}` `{"maxHours":48}`. Connect with
-the CLI: `cloudana ssh <id>` (repo `cli/`, Node 22+, reads `CLOUDANA_API_KEY`).
+the CLI: `cloudana ssh <id>` (`npm install -g cloudana`; `ssh` needs Node 22+, reads `CLOUDANA_API_KEY`).
 
 ## 4. Wait for it
 
@@ -104,7 +106,8 @@ Call `GET $API/v1/deployments/{id}/wait?for=running&timeout=60` (repeat on `outc
 
 - `queued` → `assigned` → `running`: done; give the user `deployment.url`.
 - A `warn` event "waiting for a capable node" or "waiting for a node in a verified fleet": no online node can run it
-  yet. Say so; it stays queued (only the held first hour is reserved, nothing is charged while queued).
+  yet. Say so; it stays queued for up to 24 h (only the held first hour is reserved, nothing is charged), then fails
+  and the hold is released.
 - `failed`: read `deployment.statusReason`, `deployment.logs` and the events, fix the spec, deploy again.
 - `unreachable`: 3 probes failed in a row; billing pauses. Check logs.
 

@@ -14,8 +14,8 @@ should cost a shrinking share of the economy as paid work grows.
 
 ## What already exists
 
-The mainnet contract and the API already implement almost exactly this. It is switched off at launch only because of
-the decision of 2026-12-16 (`tasks/todo.md`: "Protocol-work subsidy stays off at mainnet launch").
+The mainnet contract and the API already implement almost exactly this. It was to stay off at launch (2026-12-16); the
+owner reversed that on 2026-12-17.
 
 1. **A fixed pot, not a share of fees.** Each epoch the contract allows at most `allowance(epoch)` of new CLD for
    lane B (the subsidy lane). On mainnet that is a fixed share of the 100,000,000 CLD genesis supply, not of the

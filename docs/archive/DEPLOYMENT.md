@@ -1,5 +1,7 @@
 # Cloudana Deployment & Operations
 
+> **Archived.** Kept for history; it does not describe Cloudana today (see `CAPABILITY_MATRIX.md`).
+
 How the backend is structured and how to get it fully operational. Honest about
 what's automated vs. what needs you (secrets, wallet funding, DNS).
 

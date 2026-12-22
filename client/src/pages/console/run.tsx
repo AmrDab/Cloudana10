@@ -313,7 +313,7 @@ function Balance() {
       toast.success("+10 CLD test credits", { description: `Balance ${cld(r.balanceUcld)}` });
       qc.invalidateQueries({ queryKey: ["cld", "account"] });
     } catch (e) {
-      toast.error("No test credits", { description: e instanceof ApiError && e.status === 404 ? "Test credits exist only on the local testnet." : errText(e) });
+      toast.error("No test credits", { description: e instanceof ApiError && e.status === 404 ? "Test credits are unavailable on this API." : errText(e) });
     } finally {
       setBusy(false);
     }

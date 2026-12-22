@@ -1,5 +1,7 @@
 # Cloudana UX Proposal: Three Core Flows
 
+> **Archived.** Kept for history; it does not describe Cloudana today (see `CAPABILITY_MATRIX.md`).
+
 ## Executive Summary
 
 This proposal outlines concrete, intuitive UI/UX for three critical user journeys in Cloudana:

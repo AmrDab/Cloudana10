@@ -177,7 +177,7 @@ The settlement contract is the token's **only minter**. It can mint only against
 
 ## 8. Roadmap
 
-- **Now — Testnet (Base Sepolia).** Verified matrix jobs and static hosting on home and datacenter nodes; per-job burn-and-mint with the 86/12/2 split; hourly epochs with veto; fresh token and settlement contract under a Safe (deploy pending); signed node instructions. Exit: 30 days of hourly epochs finalized, including a veto drill.
+- **Now — Testnet (Base Sepolia).** Verified matrix jobs and static hosting on home and datacenter nodes; per-job burn-and-mint with the 86/12/2 split; hourly epochs with veto; fresh token and settlement contract under a Safe (live on Base Sepolia since 2026-12-14, settling hourly); signed node instructions. Exit: 30 days of hourly epochs finalized, including a veto drill.
 - **Next — Incentivized testnet.** Two datacenter partners and at least 15 home nodes; the first public job; the free static tier behind the gateway; epoch leaves and draw seeds published so anyone can recompute roots and replay draws. Exit: ≥3 independent clusters with the largest ≤30% for 60 days; utilization held at 0.6–0.8 for 30 days; counsel engaged.
 - **Then — Mainnet.** 100M genesis with on-chain vesting (§6.3); 24-hour epochs; fee split enforced on-chain; timelock; audits; liquidity pool ≥30× daily fees; capped free tier.
 - **After mainnet — Trustless verification.** On-chain Freivalds challenges against a bonded poster, so a wrong posted result can be disputed without trusting the orchestrator.

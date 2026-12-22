@@ -1,5 +1,7 @@
 # Cloudana self-hosted (no Cloudflare)
 
+**Status:** Packaging only; production still runs on Cloudflare (PR #202, milestones CF1–CF5).
+
 Runbook for running every Cloudana service on our own servers. Plan and reasons: the migration plan of 2026-12-16
 ("Cloudana without Cloudflare"). Two servers at two providers: **A** is the primary and serves everything. **B** is the
 standby: it holds the database replica and an artifacts copy, and becomes primary with `promote.sh`.

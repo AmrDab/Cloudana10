@@ -1,4 +1,7 @@
 # Cloudana MVP - DePIN Compute Network
+
+> **Archived.** Kept for history; it does not describe Cloudana today (see `CAPABILITY_MATRIX.md`).
+
 ## Technical Presentation & Architecture Overview
 
 ---

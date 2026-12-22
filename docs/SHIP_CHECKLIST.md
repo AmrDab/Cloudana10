@@ -1,5 +1,9 @@
 # Ship checklist — one coordinated cutover
 
+> **Historical (Oct 2026).** Kept as a record of the October 2026 cutover; many boxes below were done without being
+> ticked here (the node image is public, and the v2 contracts, keeper and escrow are live on Base Sepolia since
+> 2026-12-14). What is open now: `docs/OWNER_RUNBOOK.md` and `tasks/todo.md`.
+
 Why one cutover: the API now wraps every response in an envelope and the homepage, console and API live on one
 origin. Shipping the Worker alone breaks the published app.cloudana.io; shipping the frontend alone points at
 routes that don't exist yet. Nothing below is done until its box is ticked by a person.

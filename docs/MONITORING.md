@@ -9,14 +9,15 @@ most, 20 s apart, and fails when:
 - the API does not answer with a success body, or
 - a region listed in the repository variable `MONITOR_REGIONS` has no node online, or
 - fewer nodes are online network-wide than the optional variable `MONITOR_MIN_NODES`;
-- a node listed in the optional variable `MONITOR_NODES` (comma-separated addresses) is offline or unlisted.
+- a node listed in the optional variable `MONITOR_NODES` (comma-separated addresses) is offline or unlisted;
+- the last settled epoch (`lastSettledEpochAt`) is older than `MONITOR_MAX_EPOCH_AGE_MIN` minutes (default 120).
 
 A failed run is the alert. GitHub emails the person who last changed the workflow's schedule (Settings →
 Notifications → Actions decides where it goes), and the Actions tab shows when the failures started.
 
 ## Turning on the region check
 
-Until the variables are set, the workflow only checks that the API answers. On the day the first data-center node
+Until the variables are set, the workflow only checks that the API answers and that the last epoch settled within 120 min. On the day the first data-center node
 is online and its fleet carries the `us-east` region (docs/DATACENTER_DAY_ONE.md §3):
 
 1. GitHub → the repository → Settings → Secrets and variables → Actions → Variables → New repository variable.

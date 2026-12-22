@@ -43,7 +43,7 @@ anything.
 | **Connectivity** | Links nodes to the world | One outbound connection per node to the relay on Cloudflare's edge | Per-GB metering | — |
 | **Verification** | Checks the work and the hardware | Proof of useful work for compute jobs, sampled re-execution, health probes, heartbeat uptime | Independent verifiers | Verification anyone can run |
 | **Hardware** | The capacity | Home PCs and VMs, any Linux server; providers keep 86 % of fees | Data-center fleets, real GPU fleets, Windows/Mac provider VM | Every idle machine, from a gaming PC to a full rack |
-| **Settlement** | Who gets paid | Off-chain ledger, burn and mint per job, 86 / 12 / 2 | Settlement contract on Base (testnet) | Mainnet CLD, on-chain claims |
+| **Settlement** | Who gets paid | Off-chain ledger, burn and mint per job, 86 / 12 / 2, settlement contract on Base (testnet, hourly) | Audited contract on Base mainnet | Mainnet CLD, on-chain claims |
 
 ## Use cases
 

@@ -107,7 +107,7 @@ const createJobRoute = createRoute({
     "chained (block ℓ's Y is block ℓ+1's X), one d and h for all with d, h ≤ 256 and L·d·h ≤ 131,072 (d = h = 64 up to L = 16, " +
     "128 up to L = 8, 256 up to L = 2; at most ~1.4 MB of JSON), the bound set by the API's check of one answer; metered at 2·b·d·h·L MACs, run on nodes with " +
     "agent ≥ 1.9.0, verified per segment (max(3, L) of its 4·L segments opened on every job, drawn uniformly over all of them: a wrong segment is caught with p ≥ ¼ per job). Its `result` is the last Y. " +
-    "Send an Idempotency-Key to retry safely (docs/AGENT_API.md).",
+    "Fails, with the hold released, if still queued after 24 h. Send an Idempotency-Key to retry safely (docs/AGENT_API.md).",
   security: BEARER_AUTH,
   middleware: [idempotent] as const,
   request: { headers: IdempotencyHeaders, body: { required: true, content: { "application/json": { schema: CreateAnyJobSchema } } } },

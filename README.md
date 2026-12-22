@@ -4,7 +4,7 @@ A decentralized datacenter: home PCs and racks joined under one orchestrator tha
 random draw, prices work from utilization, checks the result and settles in CLD on Base. Users never pick a provider;
 providers never bid. Only verified, paid work mints CLD.
 
-**Status: Base Sepolia testnet, orchestrator-coordinated.** What works, what is early access and what is only planned
+**Status: Base Sepolia testnet, orchestrator-coordinated; invite-only free beta, paying customers wait for mainnet.** What works, what is early access and what is only planned
 is in [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md); the trust model and how it shrinks is in
 [`DECENTRALIZATION_ROADMAP.md`](DECENTRALIZATION_ROADMAP.md). Nothing about CLD is a promise of price or return.
 
