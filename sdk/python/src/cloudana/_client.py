@@ -21,6 +21,7 @@ from ._errors import CloudanaError
 from ._version import __version__
 from .types import (
     Account,
+    ChargeList,
     CreateDeploymentBody,
     CreatedDeployment,
     CreatedEndpointKey,
@@ -331,6 +332,11 @@ class _Account(_Resource):
     def spend_cap(self) -> SpendCap:
         """The account's monthly hosting cap and month-to-date spend (needs ``read``). A key can read it, never change it."""
         return cast(SpendCap, self._c.request("GET", "/v1/account/spend-cap"))
+
+    def charges(self, *, limit: Optional[int] = None, offset: Optional[int] = None) -> ChargeList:
+        """What the account has been charged, newest first: hosting bills and captured job fees (needs ``read``).
+        Page with ``limit`` (1-200, default 50) and ``offset``."""
+        return cast(ChargeList, self._c.request("GET", "/v1/account/charges", query={"limit": limit, "offset": offset}))
 
 
 class _Network(_Resource):

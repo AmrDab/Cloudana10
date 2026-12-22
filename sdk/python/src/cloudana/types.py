@@ -27,6 +27,37 @@ class SpendCap(TypedDict):
     updatedAt: Optional[int]
 
 
+class _ChargeRequired(TypedDict):
+    kind: Literal["hosting", "job"]
+    #: The bill id (hosting) or the job id (job).
+    id: str
+    #: The deployment's name, or the job's work type.
+    name: str
+    amountUcld: int
+    #: When it was charged (ISO 8601).
+    at: str
+    #: The API key that created the deployment; None for a wallet session or a job.
+    apiKeyId: Optional[str]
+
+
+class Charge(_ChargeRequired, total=False):
+    deploymentId: str
+    jobId: str
+
+
+class Pagination(TypedDict):
+    total: int
+    limit: int
+    offset: int
+    hasMore: bool
+
+
+class ChargeList(TypedDict):
+    #: Newest first.
+    charges: List[Charge]
+    pagination: Pagination
+
+
 class Network(TypedDict, total=False):
     nodesOnline: int
     nodesBound: int

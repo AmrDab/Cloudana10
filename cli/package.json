@@ -1,6 +1,6 @@
 {
   "name": "cloudana",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Cloudana command line: deploy static sites, containers, endpoints and machines on the Cloudana network; list, wait for, label, read logs of and stop deployments; seal their secrets. --json for agents and scripts",
   "keywords": ["cloudana", "cli", "deploy", "hosting", "containers", "decentralized", "compute", "agents"],
@@ -9,7 +9,7 @@
   "bugs": { "url": "https://github.com/AmrDab/Cloudana10/issues" },
   "license": "Apache-2.0",
   "bin": { "cloudana": "./dist/cli/src/cli.js" },
-  "files": ["dist", "LICENSE"],
+  "files": ["dist", "CHANGELOG.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

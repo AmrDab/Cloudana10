@@ -7,6 +7,7 @@
  * shortcut: responses hand-typed for these calls, generate from GET /v1/doc when the surface grows (B-22).
  */
 import { parseApiUrls } from "./config.js";
+import { VERSION } from "./version.js";
 
 export class ApiError extends Error {
   /** Set by `deploy` on a failed create: the key a retry should send again. */
@@ -189,7 +190,7 @@ export function client(api: string | readonly string[], apiKey: string, opts: Cl
             Authorization: `Bearer ${apiKey}`,
             ...(payload !== undefined && { "Content-Type": "application/json" }),
             ...(idempotencyKey && { "Idempotency-Key": idempotencyKey }),
-            "User-Agent": "cloudana-cli/0.1.0",
+            "User-Agent": `cloudana-cli/${VERSION}`,
           },
           body: payload,
         });

@@ -70,8 +70,11 @@ answered; a 4xx is never sent elsewhere. https only; plain http just for localho
 | `deployments.setLabels(id, labels)` | `PUT /v1/deployments/{id}/labels` |
 | `deployments.createEndpointKey(id, name)` | `POST /v1/deployments/{id}/keys` |
 | `jobs.create(body, { idempotencyKey? })` / `jobs.get(id)` | `POST /v1/jobs` / `GET /v1/jobs/{id}` |
+| `jobs.cancel(id)` | `POST /v1/jobs/{id}/cancel` — only before a node starts the work; 409 after |
 | `request(method, path, body?, { query?, idempotencyKey? })` | any other route, e.g. `request("GET", "/v1/jobs")` |
 | `webhooks.verify(secret, signatureHeader, rawBody, { toleranceSec? })` | spend webhook signatures |
+
+`account.charges` and `jobs.cancel` need `@cloudana/sdk` 0.2.0 or later.
 
 Every method returns the API's JSON answer without the envelope's `status: "success"`, typed from the API's route
 schemas (`src/types.ts`). Every method also takes a last `{ signal }` option to abort. The complete API is in

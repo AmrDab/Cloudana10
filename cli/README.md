@@ -5,22 +5,22 @@ list, wait for, label, read the logs of and stop deployments, start a stopped wo
 secrets for a deployment. Every command speaks JSON for agents and scripts (`--json`).
 
 ```sh
-cd cli && npm install && npm run build      # → dist/cli/src/cli.js (node ≥ 20; @noble/* for sealing)
-node dist/cli/src/cli.js login --key cld_sk_…        # key from the console: Keys → New key, scopes "read" and "deployments"
-node dist/cli/src/cli.js deploy ./dist --name my-site
-node dist/cli/src/cli.js deploy --spec web.json --label env=prod   # any kind: the body of POST /v1/deployments
-node dist/cli/src/cli.js quote web.json                # what that create would hold, and whether it would go through
-node dist/cli/src/cli.js list [--label env=prod]
-node dist/cli/src/cli.js get <id>
-node dist/cli/src/cli.js wait <id> --for running --timeout 600
-node dist/cli/src/cli.js logs <id> --tail 200
-node dist/cli/src/cli.js labels <id> env=prod team=ml  # replace them all; without pairs: show them; --clear: remove
-node dist/cli/src/cli.js account                       # balance, held credits, monthly spend cap
-node dist/cli/src/cli.js stop <id>
-node dist/cli/src/cli.js start <id>                  # a stopped workstation or machine, again on its node (first hour held)
-node dist/cli/src/cli.js start <id> --secret-env CODER_AGENT_TOKEN   # … with new sealed secrets for this run
-node dist/cli/src/cli.js secrets set <id> --secret-env CODER_AGENT_TOKEN   # seal what its start waits for
-node dist/cli/src/cli.js ssh <id>                    # SSH to a relayed workstation (Node ≥ 22; runs your ssh)
+npm install -g cloudana                 # node ≥ 20
+cloudana login --key cld_sk_…        # key from the console: Keys → New key, scopes "read" and "deployments"
+cloudana deploy ./dist --name my-site
+cloudana deploy --spec web.json --label env=prod   # any kind: the body of POST /v1/deployments
+cloudana quote web.json                # what that create would hold, and whether it would go through
+cloudana list [--label env=prod]
+cloudana get <id>
+cloudana wait <id> --for running --timeout 600
+cloudana logs <id> --tail 200
+cloudana labels <id> env=prod team=ml  # replace them all; without pairs: show them; --clear: remove
+cloudana account                       # balance, held credits, monthly spend cap
+cloudana stop <id>
+cloudana start <id>                  # a stopped workstation or machine, again on its node (first hour held)
+cloudana start <id> --secret-env CODER_AGENT_TOKEN   # … with new sealed secrets for this run
+cloudana secrets set <id> --secret-env CODER_AGENT_TOKEN   # seal what its start waits for
+cloudana ssh <id>                    # SSH to a relayed workstation (Node ≥ 22; runs your ssh)
 ```
 
 - `deploy --spec <file|->` sends the file (or stdin) as the body of `POST /v1/deployments` (`{ "name", "kind", "spec",
@@ -50,6 +50,13 @@ node dist/cli/src/cli.js ssh <id>                    # SSH to a relayed workstat
   (writes only when safe to repeat), and the CLI stays on the one that answered. https only, plain http for localhost.
 - The responses this tool reads are hand-typed (`src/api.ts`) and will be generated from `GET /v1/doc` once the
   surface grows (ENGINEERING_BACKLOG B-22).
+
+### Build from source
+
+```sh
+cd cli && npm install && npm run build      # → dist/cli/src/cli.js (node ≥ 20; @noble/* for sealing)
+node dist/cli/src/cli.js login --key cld_sk_…   # every command as above, with node dist/cli/src/cli.js for cloudana
+```
 
 ## For agents and scripts
 
@@ -96,5 +103,5 @@ cloudana stop "$id" --json
 
 ## Package
 
-`npm pack` builds (`prepack`) and packs `dist/` (the CLI and `shared/sealed.js`), the README and the repository's
-Apache-2.0 LICENSE; `prepublishOnly` runs the type-check and the tests. Published on npm as `cloudana`: `npm install -g cloudana`.
+`npm pack` builds (`prepack`) and packs `dist/` (the CLI and `shared/sealed.js`), the README, the CHANGELOG and the
+repository's Apache-2.0 LICENSE; `prepublishOnly` runs the type-check and the tests. Published on npm as `cloudana`: `npm install -g cloudana`.
