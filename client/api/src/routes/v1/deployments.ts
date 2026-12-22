@@ -179,7 +179,7 @@ const createRouteDef = createRoute({
     "Container specs ≤ 32 KB. An endpoint (your image, one port, 1–8 replicas, auth key|public) is served at " +
     "https://{id}.{SITES_DOMAIN} through the relay; priceUcldPerHour in the answer is for all replicas. " +
     "spec.placement.fleetId must name a fleet that exists and is not revoked (400 otherwise); a fleet revoked later fails what is pinned to it. " +
-    "A suspended account (abuse switch) gets 403 with the reason. Send an Idempotency-Key to retry safely; POST /quote prices the same body without holding anything.",
+    "A suspended account (abuse switch) gets 403 with the reason. Fails, with the hold released, if still queued after 24 h. Send an Idempotency-Key to retry safely; POST /quote prices the same body without holding anything.",
   security: BEARER_AUTH,
   middleware: [idempotent] as const,
   request: { headers: IdempotencyHeaders, body: { required: true, content: { "application/json": { schema: CreateSchema } } } },

@@ -1,16 +1,16 @@
 # Issue #212 (2026-12-19; testnet readiness audit, six findings verified against main)
 Findings:
-- [ ] 1 Reservations, charges and rewards can drift apart when a multi-step write is interrupted (matrix enqueue, hosting settlement)
-- [ ] 2 Epoch close can mark a late reward posted that was not in the leaves it aggregated
-- [ ] 3 Queue scans read a fixed oldest page, so incompatible work can hide runnable jobs; expired leases don't use the failure budget
+- [x] 1 Reservations, charges and rewards can drift apart when a multi-step write is interrupted (matrix enqueue, hosting settlement) (#216)
+- [x] 2 Epoch close can mark a late reward posted that was not in the leaves it aggregated (#215)
+- [x] 3 Queue scans read a fixed oldest page, so incompatible work can hide runnable jobs; expired leases don't use the failure budget (#217)
 - [ ] 4 Unknown disk counts as unlimited; replicas are spread per node, not per operator or site
-- [ ] 5 Deploy screens don't say the runtime (gVisor vs GPU) or that a Verified host can see running data
-- [ ] 6 README and capability matrix still say v2 awaits deploy; the uptime monitor passes with zero nodes and no epoch check
+- [x] 5 Deploy screens don't say the runtime (gVisor vs GPU) or that a Verified host can see running data (#214)
+- [x] 6 README and capability matrix still say v2 awaits deploy; the uptime monitor passes with zero nodes and no epoch check (#213, #214)
 Fix PRs in flight:
-- [ ] Queue: bounded scan past incompatible work, lease retry budget
-- [ ] Atomic billing: reservation, capture, bill and rewards in one guarded batch
-- [ ] Epoch freeze: posted rows are exactly the aggregated entries
-- [ ] Monitor + wording: stale-epoch alert (#213); v2-live wording, runtime row, Verified disclosure
+- [x] Queue: bounded scan past incompatible work, lease retry budget (#217)
+- [x] Atomic billing: reservation, capture, bill and rewards in one guarded batch (#216)
+- [x] Epoch freeze: posted rows are exactly the aggregated entries (#215)
+- [x] Monitor + wording: stale-epoch alert (#213); v2-live wording, runtime row, Verified disclosure (#214)
 
 # Beta readiness (2026-12-17; owner: "yes build and deploy all three", then "do whats recommended")
 - [x] Testnet payouts end to end: keeper secrets set by the owner, 100 CLD escrow from the Safe, epochs settle hourly (#203)

@@ -4,7 +4,7 @@ A decentralized datacenter: home PCs and racks joined under one orchestrator tha
 random draw, prices work from utilization, checks the result and settles in CLD on Base. Users never pick a provider;
 providers never bid. Only verified, paid work mints CLD.
 
-**Status: Base Sepolia testnet, orchestrator-coordinated.** What works, what is early access and what is only planned
+**Status: Base Sepolia testnet, orchestrator-coordinated; invite-only free beta, paying customers wait for mainnet.** What works, what is early access and what is only planned
 is in [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md); the trust model and how it shrinks is in
 [`DECENTRALIZATION_ROADMAP.md`](DECENTRALIZATION_ROADMAP.md). Nothing about CLD is a promise of price or return.
 
@@ -20,8 +20,8 @@ is in [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md); the trust model and how it
 | Provide | one command installs the node agent; bind a wallet; earn per verified job and per probed hour | Signed heartbeat instructions; hardened containers on opted-in nodes |
 
 Tiers: **proven** · **possession proven** · **probed** · **planned** (`ARCHITECTURE.md` §6). Not every job is
-re-executed, and settlement is on-chain on testnet only: the v2 contract has been live on Base Sepolia since
-2026-12-14, settling hourly; mainnet is not deployed.
+re-executed, and settlement is on-chain on testnet only: the v2 contract was deployed on Base Sepolia on
+2026-12-14, settling hourly since 2026-12-17; mainnet is not deployed.
 
 OpenAPI: `GET /v1/doc` on the API; Swagger UI at `/v1/swagger`. Every response uses one envelope
 (`{ status: "success", … }` / `{ status: "error", error: { code, message } }`).

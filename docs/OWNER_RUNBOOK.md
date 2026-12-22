@@ -1,11 +1,13 @@
-# Owner runbook: what's left for you (updated 2026-10-21)
+# Owner runbook: what's left for you (updated 2026-12-22)
 
 Claude has done everything that doesn't need your keys, accounts, signature or money. **Live today:**
 
 - the API (`api.cloudana.io`), the console (`app.cloudana.io`) and the site (`cloudana.io`), with API keys, sealed
   secrets, node drain/resume, container logs and signed public records;
 - the relay (`relay.cloudana.io`) and the hosting gateway: every deployment is served at `https://<id>.cloudana.run`;
-- the node-agent image 1.6.0 (public on GitHub) and **node #1**, an Azure VM running it (compute, hosting and storage);
+- the node-agent image 1.20.1 (public on GitHub); nodes: a rented R440 (us-east; compute, hosting, storage and
+  containers) and your home node (us-west); online state: `GET /v1/network`. **Node #1**, the Azure VM, is dead since
+  2026-11-16 and was replaced by those two;
 - all five Worker secrets (set by you on 2026-10-18).
 
 What's left needs **you**: your wallets, your accounts, your money or your decision. Each step has four parts:
@@ -29,10 +31,10 @@ when the next step is ready.
 | ☐ | 1. Kill the old Alchemy key (skip if you already did) | 5 min | Alchemy login | "Alchemy done" |
 | ☐ | 1b. The rest of the March leak: Etherscan key, WalletConnect id, push protection, v1 roles | 20 min | Etherscan, Reown and GitHub logins | "leak cleanup done" |
 | ✔ | 2. Three API secrets | — | done 2026-10-18 | — |
-| ☐ | 3. MetaMask, five accounts, test ETH, a Safe | 30 min | Browser | the Safe and Poster addresses |
-| ☐ | 4. Deploy the contracts | 15 min | Deployer key | "contracts deployed" |
-| ☐ | 5. Switch on the keeper (after Claude says ready) | 10 min | Poster key | "keeper secrets done" |
-| ☐ | 6. Fund the escrow | 10 min | Safe owners 1 and 2 | "escrow funded" |
+| ✔ | 3. MetaMask, five accounts, test ETH, a Safe | — | done (2-of-3 Safe) | — |
+| ✔ | 4. Deploy the contracts | — | done 2026-12-14 (Base Sepolia) | — |
+| ✔ | 5. Switch on the keeper (after Claude says ready) | — | done 2026-12-17 (#203), settling hourly | — |
+| ✔ | 6. Fund the escrow | — | done (#203) | — |
 | ☐ | 7. Email aliases privacy@ and abuse@ | 5 min | Microsoft 365 admin | "aliases done" |
 | ✔ | 8. Relay secrets and the `cloudana.run` domain | — | done 2026-10-18 | — |
 | ✔ | 9. Node image public | — | done 2026-10-18 | — |
@@ -120,7 +122,7 @@ connections directly on a public IP.
   (Jupyter, code-server), then retire it.
 - **Retire direct mode now.** GPU workstations stop working until that relay feature exists.
 
-**A6. The Azure VM's subscription.** Node #1 runs on your *Azure for Students* credit. Those terms restrict
+**A6. The Azure VM's subscription.** *(Moot: the subscription was disabled on 2026-11-16 and node #1 is dead.)* Node #1 runs on your *Azure for Students* credit. Those terms restrict
 cryptocurrency mining, and a node that earns CLD could be read that way, even though testnet CLD has no value.
 Claude isn't a lawyer; this is a risk call for you.
 - ★ **Keep it on Students credit while CLD is test-only, and move it to pay-as-you-go (~$30/month for this size)
@@ -479,7 +481,7 @@ Cloudflare's email routing; it would have broken your inbox.)
 
 ## Step 10: A container / GPU node (later, when you have the machine)
 
-Node #1 (Azure) runs compute jobs, static sites and storage. Containers, GPU endpoints and GPU workstations need a
+The rented R440 (us-east) runs containers; node #1 (Azure) is dead since 2026-11-16. GPU endpoints and GPU workstations need a
 machine with:
 - Linux (on Windows: WSL2 Ubuntu, not Docker Desktop), **Docker 28 or newer**;
 - a dedicated disk area with project quotas (xfs `pquota`), so a customer's container can't fill your disk;
@@ -584,7 +586,7 @@ deliberate, owner-approved operation (`DEPLOYMENT_RUNBOOK.md` §1). See golden r
 - **Domain:** `cloudana.run`, bought at Cloudflare, with a proxied wildcard record (`*` AAAA `100::`). Every
   deployment is served at `https://<id>.cloudana.run`.
 
-**Step 9: the node image is public (2026-10-18).** `ghcr.io/amrdab/cloudana-node-agent`, now at 1.6.0.
+**Step 9: the node image is public (2026-10-18).** `ghcr.io/amrdab/cloudana-node-agent`, now at 1.20.1.
 
 ---
 
@@ -594,7 +596,7 @@ Not needed on testnet, but don't skip any of these before mainnet:
 - a lawyer reviews the token, the payments and the Terms;
 - a professional audit of the two v2 contracts;
 - a guardian signer who isn't you, and a 48-hour delay on admin changes;
-- move node #1 off student credit (decision A6);
+- ~~move node #1 off student credit (decision A6)~~: moot, node #1 is dead since 2026-11-16;
 - re-check the mainnet numbers in `docs/DECISIONS_CONSENSUS.md`.
 
 When customers want their own domains for sites (`www.theirshop.com`), Claude will ask you to switch on **Cloudflare

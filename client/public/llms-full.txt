@@ -78,10 +78,10 @@ curl -sS https://api.cloudana.io/v1/account -H "Authorization: Bearer $CLOUDANA_
 # {"status":"success","address":"0x…","balanceUcld":9850000,"heldUcld":150000}
 ```
 
-`balanceUcld` is spendable; `heldUcld` is reserved for running deployments and queued jobs. Needs the `read` scope.
+`balanceUcld` is spendable; `heldUcld` is reserved for running deployments and queued jobs. Needs the `read` scope. `GET /v1/account/charges` (same scope) is your spend history, newest first (`limit` up to 200, `offset`).
 
 Getting credits (all owner actions, not something a key can do):
-- Testnet faucet: `POST /v1/dev/credits` with a wallet session adds 10 CLD (10,000,000 µCLD). Once per wallet per 24 hours, once per IP address per 24 hours, and at most 20 claims per network (ASN) per day. 429 `rate_limited` when already claimed.
+- Testnet faucet: `POST /v1/dev/credits` with a wallet session adds 10 CLD (10,000,000 µCLD). Once per wallet per 24 hours, once per IP address per 24 hours, and at most 20 claims per network (ASN) per day; invited wallets skip the IP and network caps. 429 `rate_limited` when already claimed.
 - Card payments are switched off on the testnet: the Stripe routes under `/v1/payments` answer 503.
 - CLD deposited to the Settlement contract on Base Sepolia is credited by the API after 10 block confirmations.
 
@@ -303,7 +303,7 @@ curl -sS https://api.cloudana.io/v1/jobs/$JOB_ID -H "Authorization: Bearer $K"
 - `matmul`: `n` from 8 to 256; `matrixA` and `matrixB` are row-major integer arrays of exactly n×n entries; each entry within ±7,905 for n = 8 and ±1,397 for n = 256 (the error message gives the bound for your n). `public` defaults to true.
 - `maxPriceUcld` (optional): the job is refused with 422 if the price is above it.
 - Price = `baseFeeUcld` + ceil(n³ × `priceNcldPerTmac` / 10^15) µCLD, held until the result verifies. At the starting quote (base fee $0.0001 = 1,000 µCLD; 14,000 nCLD per tera-MAC) a 256×256 job costs 1,001 µCLD. The quote moves with utilization: read `priceNcldPerTmac` and `baseFeeUcld` from `GET /v1/network`.
-- Job status: `queued` → `assigned` → `done` | `failed`. `GET /v1/jobs/{id}` returns `job.result` (the product matrix C, row-major) to the owner once done, and a `certificate`. `GET /v1/jobs` lists your jobs. There is no cancel route.
+- Job status: `queued` → `assigned` → `done` | `failed`. `GET /v1/jobs/{id}` returns `job.result` (the product matrix C, row-major) to the owner once done, and a `certificate`. `GET /v1/jobs` lists your jobs. `POST /v1/jobs/{id}/cancel` withdraws a job no node has started yet (queued, or assigned but not yet handed to the node) and releases its hold; otherwise 409 (an already-failed job returns 200 unchanged).
 - Also `workType` `"int8-mlp"` and `"int8-model"` (quantized blocks on your own int8 weights); their input shapes are in the OpenAPI document.
 - Jobs are limited to 30 creates per minute per IP and are not counted by the spend cap.
 
@@ -323,7 +323,7 @@ Returns `{"status":"success","deployment":{…},"events":[…],"nodePubkey"?}`. 
 - Endpoints: `replicas` (id, status, node, probeOk per replica) and `auth`. Workstations: `tier`, `maxHours`, `hoursUsed`, `hoursLeft`.
 - `logs` (detail view only): the log tail from the last failure, if any.
 
-`events` is the newest 50 `{at, level: info|warn|error, message}`. A warn event like "waiting for a capable node" or "waiting for a node in a verified fleet" means no online node can run it yet; it stays queued.
+`events` is the newest 50 `{at, level: info|warn|error, message}`. A warn event like "waiting for a capable node" or "waiting for a node in a verified fleet" means no online node can run it yet; it stays queued for up to 24 hours, then fails and its hold is released.
 
 Instead of polling, call `GET /v1/deployments/{id}/wait?for=running&timeout=60` (section 15): it answers as soon as the deployment is running, has ended, or the timeout passes. If you poll, poll every 5 to 10 seconds. A static site normally starts in seconds. A container's image pull can take minutes. A start that never reports is taken back after 10 minutes (static) or 60 minutes (containers, workstations, endpoint replicas) and tried on another node; after 3 such attempts the deployment fails and its hold is released.
 
@@ -365,7 +365,7 @@ curl -sS -X POST https://api.cloudana.io/v1/deployments/$ID/start -H "Authorizat
 
 ## 8. Prices
 
-Live table: `GET /v1/network` → `prices` (US dollars per hour) and `usdPerCld`. Defaults today:
+Live table: `GET /v1/network` → `prices` (US dollars per hour) and `usdPerCld`. Starting quote (live: `GET /v1/network`):
 
 | Resource | US dollars per hour |
 |---|---|

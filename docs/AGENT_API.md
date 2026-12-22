@@ -82,7 +82,7 @@ curl "https://api.cloudana.io/v1/deployments?label=env=prod" -H "Authorization: 
 | `spendCap` | `{ allowed, monthlyCapUcld \| null, monthToDateUcld }`: whether the hold stays within your [monthly cap](SPEND_CAPS.md) (`allowed` is true without a cap) |
 
 A create goes through when `holdUcld ≤ balanceUcld` and `spendCap.allowed`. `capacityNow: false` does not refuse a
-create: the deployment is queued until a node can take it. An API key needs the `read` scope.
+create: the deployment is queued until a node can take it, for up to 24 h, then fails and the hold is released. An API key needs the `read` scope.
 
 ```sh
 curl -X POST https://api.cloudana.io/v1/quote \

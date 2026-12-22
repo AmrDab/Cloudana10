@@ -60,7 +60,7 @@ export const CATALOG: Service[] = [
     proof: "Responses probed for content hash and latency.", subsidy: false },
 
   // Hosting & delivery
-  // Live: the gateway serves https://<id>.cloudana.run (2026-10-18) and a public node (Azure, relay) serves sites.
+  // Live: the gateway serves https://<id>.cloudana.run (2026-10-18) and public nodes (the R440 in us-east; the home node in us-west) serve sites through the relay.
   { id: "hosting", group: "hosting", name: "Static hosting", line: "Sites served by nodes through the relay, content-hash probed every minute.", icon: Globe, status: "live",
     proof: "Content-hash probed by the orchestrator every minute through the relay; served at https://<id>.cloudana.run.", subsidy: false },
   { id: "cdn", interest: "hosting", group: "hosting", name: "Full CDN", line: "Cached copies of everything close to every reader (static sites already are).", icon: Network, status: "planned",

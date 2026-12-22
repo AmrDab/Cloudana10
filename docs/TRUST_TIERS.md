@@ -103,7 +103,7 @@ The provider is told plainly when they enable containers: tenants' traffic leave
   gains raw byte streams (for SSH) and WebSocket passthrough (for web UIs like Jupyter). Then:
   - SSH goes `cloudana ssh <id>`, or `ssh` with the CLI as `ProxyCommand`, to the gateway, then the relay, then the box;
   - direct (public-IP) mode is retired, as decided on 2026-10-21 (B-13).
-- **The machine: gVisor** (`runsc`) for every tenant container. It is a user-space kernel between the tenant and the
+- **The machine: gVisor** (`runsc`) for every non-GPU tenant container on nodes announcing `sandbox`. It is a user-space kernel between the tenant and the
   host kernel. It works on any Linux host (no KVM needed), and an escape needs a gVisor bug plus a host bug. The
   agent advertises it as a capability, and the scheduler requires it for community placement.
 - **Later: Firecracker microVMs** as a stronger tier for KVM-capable providers: a full guest kernel, and Docker inside works.

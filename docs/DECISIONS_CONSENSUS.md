@@ -32,7 +32,9 @@ This is the consensus of a Fable review panel: token economics, payments and dem
 >   (nothing unless `CLUSTER_N_MIN` distinct wallets took part, no wallet above `CLUSTER_S_CAP` of it). This is
 >   the Bitcoin-style lane: a bounded issuance split by verified work, nothing minted without work. Lane A stays
 >   fee-backed; the contract's `LaneAExceedsFees` and `LaneBExceedsAllowance` checks are unchanged. Off by default
->   (`PROTOCOL_WORK=on`), to be switched on with the contract deploy.
+>   (`PROTOCOL_WORK=on`), to be switched on with the contract deploy. (Now on for testnet, paying nothing until at least
+>   three distinct payout wallets take part; on at mainnet launch with `PROTOCOL_B_MAX_SHARE` 0.5 and the 1 %/yr floor
+>   kept, owner 2026-12-17.)
 > - **D2 — ρ stays 0.04 (bounded by `RHO_MAX`: self-dealing must lose money); the cluster gate counts live
 >   operators, not idle ones.** The gate withheld the subsidy on 68–80 % of jobs with three operators only because a
 >   busy node was invisible to it. `CLUSTER_N_MIN` = 3 and `CLUSTER_S_CAP` = 0.5 unchanged.
@@ -61,12 +63,13 @@ This is the consensus of a Fable review panel: token economics, payments and dem
 > 5. **Direct (public-IP) node mode (B-13):** the relay is the default for every node; direct mode stays only for GPU
 >    workstations until the relay tunnels WebSockets, then it is retired.
 > 6. **Node #1 on Azure for Students credit:** kept while CLD is test-only; moved to pay-as-you-go before CLD has any
->    value (that subscription restricts crypto mining).
+>    value (that subscription restricts crypto mining). (Moot: the subscription was disabled on 2026-11-16 and node #1
+>    is dead; the home node and a rented R440 replaced it.)
 
 ## In one paragraph
 CLD is created only for verified work: a paid job, or, since D1 (2026-10-28, above), a protocol job issued to an idle node and paid from the unused part of the epoch's subsidy budget.
 - The customer's CLD fee goes into escrow and is burned at settlement.
-- The provider is minted 95% of the fee, the protocol treasury gets 3%, and 2% is destroyed for good.
+- The provider is minted 95% of the fee, the protocol treasury gets 3%, and 2% is destroyed for good (later changed to 86/12/2, 2026-12-01).
 - A small, capped, declining subsidy rewards providers in genuinely independent clusters.
 
 CLD is the unit of account and the only settlement asset, and USD is shown for display only. If someone pays with another asset, it's swapped inside their own wallet when they pay; Cloudana never holds customer assets other than escrowed CLD. Nothing that carries real value ships until:

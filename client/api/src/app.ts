@@ -186,7 +186,7 @@ export function buildApp<B extends object = Record<string, unknown>>(opts: Build
           title: "Cloudana API",
           version: API_VERSION,
           description:
-            "Decentralized compute with Proof of Useful Work. Wallet sign-in issues a JWT; " +
+            "Open compute network with Proof of Useful Work, run by one orchestrator. Wallet sign-in issues a JWT; " +
             "all responses use `{status:\"success\",…}` or `{status:\"error\",error:{code,message}}`.",
         },
         servers: [{ url: new URL(c.req.url).origin, description: opts.runtime }],
