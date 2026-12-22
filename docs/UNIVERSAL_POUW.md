@@ -4,7 +4,7 @@
 
 Status: proposal for owner review · 2026-09-28 · Fable (first principles) + research agent (state of the art, cited).
 Owner requirement: *"Like PoW, our PoUW mechanism should apply to all resources, not just GPUs."*
-Cloudana = a decentralized datacenter on heterogeneous home + datacenter hardware, backed by the chain.
+Cloudana = a distributed datacenter on heterogeneous home + datacenter hardware, backed by the chain.
 
 ---
 
