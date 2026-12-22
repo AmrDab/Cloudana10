@@ -100,6 +100,12 @@ describe("cloudana", () => {
     expect(t.err.at(-1)).toMatch(/no API key/);
   });
 
+  it("login refuses an API URL every later command would refuse (plain http off localhost)", async () => {
+    const t = io();
+    expect(await run(["login", "--key", KEY, "--api", "http://api.example.com"], t.io)).toBe(1);
+    expect(t.err.at(-1)).toMatch(/^API URL must be https \(got http:\/\/api\.example\.com\)/);
+  });
+
   it("--version prints package.json's version (a JSON document with --json)", async () => {
     const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
     const t = io();

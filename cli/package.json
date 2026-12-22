@@ -1,6 +1,6 @@
 {
   "name": "cloudana",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "description": "Cloudana command line: deploy static sites, containers, endpoints and machines on the Cloudana network; list, wait for, label, read logs of and stop deployments; seal their secrets. --json for agents and scripts",
   "keywords": ["cloudana", "cli", "deploy", "hosting", "containers", "decentralized", "compute", "agents"],

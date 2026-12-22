@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-22
 
 ### Added
 
@@ -15,7 +15,7 @@ All notable changes to this package are documented here. The format follows
   a 5xx moves the request to the next origin when it is safe to repeat (or the connection never opened); a 4xx never
   does. `base_urls` lists them; `base_url` is the origin in use.
 
-### Changed
+### Breaking
 
 - `base_url` must be https; plain http is accepted only for localhost / 127.0.0.1 / [::1] (the API key travels in every
   request).

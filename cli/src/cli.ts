@@ -37,7 +37,7 @@ import { isatty } from "node:tty";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Readable, Writable } from "node:stream";
 import { ApiError, client, type Client, type CreateBody, type Deployment, type Sealed, type WaitResult, type WaitTarget } from "./api.js";
-import { resolve, saveConfig } from "./config.js";
+import { parseApiUrls, resolve, saveConfig } from "./config.js";
 import { collectSecrets, sealFor } from "./secrets.js";
 import { readSite } from "./site.js";
 import { DEFAULT_SITES_DOMAIN, hostFromUrl, pipe, platformSocket, proxyCommand, sshProtocols, sshUrl, trustedHost, type SocketFactory } from "./ssh.js";
@@ -256,6 +256,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   try {
     if (cmd === "login") {
       if (!values.key) return out.usage("login needs --key");
+      if (values.api) parseApiUrls(values.api); // refuse now what every later command would refuse
       const file = await saveConfig({ apiKey: values.key, ...(values.api && { api: values.api }) });
       return out.result({ saved: file }, [`saved to ${file}`]);
     }
