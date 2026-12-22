@@ -75,6 +75,15 @@ class RequestBuilding(Base):
         Cloudana(api_key(), base_url="http://127.0.0.1:7002/").account.spend_cap()
         self.assertEqual(f.calls[0].url, "http://127.0.0.1:7002/v1/account/spend-cap")
 
+    def test_charges_pages_with_limit_and_offset(self) -> None:
+        page = {"charges": [], "pagination": {"total": 0, "limit": 10, "offset": 20, "hasMore": False}}
+        f = self.fake(success(page), success(page))
+        r = Cloudana(api_key()).account.charges(limit=10, offset=20)
+        self.assertEqual(r["pagination"]["total"], 0)
+        self.assertEqual((f.calls[0].method, f.calls[0].url), ("GET", "https://api.cloudana.io/v1/account/charges?limit=10&offset=20"))
+        Cloudana(api_key()).account.charges()
+        self.assertEqual(f.calls[1].url, "https://api.cloudana.io/v1/account/charges")
+
     def test_typed_methods(self) -> None:
         f = self.fake(
             success({"nodesOnline": 1}),

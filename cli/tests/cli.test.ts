@@ -1,7 +1,7 @@
 /** The commands against a stub of the API: what the CLI sends, what it prints, and its exit codes. */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { run } from "../src/cli.js";
@@ -98,5 +98,20 @@ describe("cloudana", () => {
     const noKey = { ...t.io, env: { CLOUDANA_API: api, CLOUDANA_HOME: path.join(tmpdir(), "no-such-home-" + Date.now()) } };
     expect(await run(["list"], noKey)).toBe(3);
     expect(t.err.at(-1)).toMatch(/no API key/);
+  });
+
+  it("login refuses an API URL every later command would refuse (plain http off localhost)", async () => {
+    const t = io();
+    expect(await run(["login", "--key", KEY, "--api", "http://api.example.com"], t.io)).toBe(1);
+    expect(t.err.at(-1)).toMatch(/^API URL must be https \(got http:\/\/api\.example\.com\)/);
+  });
+
+  it("--version prints package.json's version (a JSON document with --json)", async () => {
+    const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    const t = io();
+    expect(await run(["--version"], t.io)).toBe(0);
+    expect(t.out).toEqual([version]);
+    expect(await run(["--version", "--json"], t.io)).toBe(0);
+    expect(JSON.parse(t.out[1]!)).toEqual({ version });
   });
 });

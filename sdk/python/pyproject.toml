@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cloudana"
-version = "0.1.0"
+version = "0.2.0"
 description = "Official Python client for the Cloudana API: deploy and manage sites, containers, endpoints and jobs on the Cloudana network"
 readme = "README.md"
 requires-python = ">=3.10"

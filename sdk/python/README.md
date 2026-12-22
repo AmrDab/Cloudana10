@@ -55,6 +55,7 @@ origin that answered; a 4xx is never sent elsewhere. https only; plain http just
 |---|---|
 | `account.get()` | `GET /v1/account` — balance and held credits (µCLD) |
 | `account.spend_cap()` | `GET /v1/account/spend-cap` |
+| `account.charges(limit=None, offset=None)` | `GET /v1/account/charges` — hosting bills and job fees, newest first |
 | `network.get()` | `GET /v1/network` — nodes, regions, prices (public) |
 | `templates.list()` | `GET /v1/templates` (public) |
 | `deployments.quote(body)` | `POST /v1/quote` |
@@ -68,8 +69,11 @@ origin that answered; a 4xx is never sent elsewhere. https only; plain http just
 | `deployments.set_labels(id, labels)` | `PUT /v1/deployments/{id}/labels` |
 | `deployments.create_endpoint_key(id, name)` | `POST /v1/deployments/{id}/keys` |
 | `jobs.create(body, idempotency_key=None)` / `jobs.get(id)` | `POST /v1/jobs` / `GET /v1/jobs/{id}` |
+| `jobs.cancel(id)` | `POST /v1/jobs/{id}/cancel` — only before a node starts the work; 409 after |
 | `request(method, path, body=None, query=None, idempotency_key=None)` | any other route, e.g. `request("GET", "/v1/jobs")` |
 | `webhooks.verify(secret, signature_header, raw_body, tolerance_sec=300)` | spend webhook signatures |
+
+`account.charges` and `jobs.cancel` need `cloudana` 0.2.0 or later.
 
 Methods return the API's JSON answer as a dict without the envelope's `status: "success"`. Keys are the API's own
 (camelCase, e.g. `priceUcldPerHour`). The complete API is in [`llms-full.txt`](https://api.cloudana.io/llms-full.txt)

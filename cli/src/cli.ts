@@ -37,10 +37,11 @@ import { isatty } from "node:tty";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Readable, Writable } from "node:stream";
 import { ApiError, client, type Client, type CreateBody, type Deployment, type Sealed, type WaitResult, type WaitTarget } from "./api.js";
-import { resolve, saveConfig } from "./config.js";
+import { parseApiUrls, resolve, saveConfig } from "./config.js";
 import { collectSecrets, sealFor } from "./secrets.js";
 import { readSite } from "./site.js";
 import { DEFAULT_SITES_DOMAIN, hostFromUrl, pipe, platformSocket, proxyCommand, sshProtocols, sshUrl, trustedHost, type SocketFactory } from "./ssh.js";
+import { VERSION } from "./version.js";
 
 export interface Io {
   log: (line: string) => void;
@@ -129,6 +130,7 @@ const USAGE = `usage: cloudana <command> [--json] [--quiet] [--yes]
 
   --json   one JSON document on stdout (also CLOUDANA_JSON=1); errors as {"error":{code,message,status?}}
   --quiet  no progress messages      --yes  never wait on the terminal (ssh runs with BatchMode=yes)
+  --version  print the CLI's version
   exit codes: 0 ok · 1 error · 2 usage · 3 auth (401/403, no key) · 4 not found · 5 credits or spend cap (422)
               6 rate limited · 7 timed out`;
 
@@ -229,6 +231,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         proxy: { type: "boolean" }, user: { type: "string", short: "l" }, print: { type: "boolean" },
         secret: { type: "string", multiple: true }, "secret-env": { type: "string", multiple: true },
         json: { type: "boolean" }, quiet: { type: "boolean", short: "q" }, yes: { type: "boolean", short: "y" }, help: { type: "boolean", short: "h" },
+        version: { type: "boolean" },
         spec: { type: "string" }, label: { type: "string", multiple: true }, "idempotency-key": { type: "string" },
         for: { type: "string" }, timeout: { type: "string" }, tail: { type: "string" }, clear: { type: "boolean" },
       },
@@ -244,6 +247,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const json = (!!values.json || jsonEnv) && !values.proxy;
   const out = output(io, json, !!values.quiet, stdinIsTTY(io) && !values.yes && !json);
 
+  if (values.version) return out.result({ version: VERSION }, [VERSION]);
   if (values.help || cmd === "help") {
     if (json) return out.result({ usage: USAGE }, []);
     io.log(USAGE);
@@ -252,6 +256,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   try {
     if (cmd === "login") {
       if (!values.key) return out.usage("login needs --key");
+      if (values.api) parseApiUrls(values.api); // refuse now what every later command would refuse
       const file = await saveConfig({ apiKey: values.key, ...(values.api && { api: values.api }) });
       return out.result({ saved: file }, [`saved to ${file}`]);
     }
