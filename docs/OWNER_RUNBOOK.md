@@ -5,8 +5,9 @@ Claude has done everything that doesn't need your keys, accounts, signature or m
 - the API (`api.cloudana.io`), the console (`app.cloudana.io`) and the site (`cloudana.io`), with API keys, sealed
   secrets, node drain/resume, container logs and signed public records;
 - the relay (`relay.cloudana.io`) and the hosting gateway: every deployment is served at `https://<id>.cloudana.run`;
-- the node-agent image 1.20.1 (public on GitHub), a rented R440 in us-east (compute, hosting, storage and containers)
-  and your home node in us-west; **node #1**, the Azure VM, is dead since 2026-11-16 and was replaced by those two;
+- the node-agent image 1.20.1 (public on GitHub); nodes: a rented R440 (us-east; compute, hosting, storage and
+  containers) and your home node (us-west); online state: `GET /v1/network`. **Node #1**, the Azure VM, is dead since
+  2026-11-16 and was replaced by those two;
 - all five Worker secrets (set by you on 2026-10-18).
 
 What's left needs **you**: your wallets, your accounts, your money or your decision. Each step has four parts:
@@ -32,7 +33,7 @@ when the next step is ready.
 | ✔ | 2. Three API secrets | — | done 2026-10-18 | — |
 | ✔ | 3. MetaMask, five accounts, test ETH, a Safe | — | done (2-of-3 Safe) | — |
 | ✔ | 4. Deploy the contracts | — | done 2026-12-14 (Base Sepolia) | — |
-| ✔ | 5. Switch on the keeper (after Claude says ready) | — | done 2026-12-14, settling hourly | — |
+| ✔ | 5. Switch on the keeper (after Claude says ready) | — | done 2026-12-17 (#203), settling hourly | — |
 | ✔ | 6. Fund the escrow | — | done (#203) | — |
 | ☐ | 7. Email aliases privacy@ and abuse@ | 5 min | Microsoft 365 admin | "aliases done" |
 | ✔ | 8. Relay secrets and the `cloudana.run` domain | — | done 2026-10-18 | — |

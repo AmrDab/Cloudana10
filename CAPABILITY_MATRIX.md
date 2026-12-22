@@ -9,8 +9,8 @@ Maturity classes (the directive's six, in order of trust):
 
 1. **Operational and verified** — runs in production for real users and was observed working there. *Nothing is
    in this class today*: the v2 settlement runs on testnet only. Since 2026-10-18 the relay secrets are set and the gateway
-   serves `https://<id>.cloudana.run`; the live nodes are a rented R440 in us-east (containers) and the owner's home node in
-   us-west (the Azure node #1 is dead since 2026-11-16), so hosting and storage can be observed as soon as real users arrive.
+   serves `https://<id>.cloudana.run`; nodes: a rented R440 (us-east, containers) and the owner's home node (us-west); online
+   state: `GET /v1/network` (the Azure node #1 is dead since 2026-11-16), so hosting and storage can be observed as soon as real users arrive.
 2. **Implemented, not deployed** — complete in code with passing tests; blocked on an owner step or a deploy.
 3. **Partially implemented** — some of the path exists; honest label "early access".
 4. **Broken or insecure** — exists but must not be used as is.
@@ -30,7 +30,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | int8 MLP block jobs (`workType: "int8-mlp"`, the user's own weights), agent ≥ 1.7.0 | 2 | proven per segment: commit, then 2 of 4 segments opened within 30 s (a faked one caught with p = ½ per job); fail → owner refunded, claw, suspend | `int8-mlp`, `int8-mlp-gate`, `segment-verification`, `challenge-robustness` tests; a real 1.7.0 agent ran one locally (PROGRESS entry 26) | a public node on agent ≥ 1.7.0; mainnet settlement |
 | int8 model jobs (`workType: "int8-model"`, L ≤ 16 chained blocks, d, h ≤ 64), agent ≥ 1.8.0 | 2 | proven per segment: max(3, L) of 4·L segments drawn uniformly (p ≥ ¼ per job) | `int8-model` tests; agent `int8-model` selftest | a public node on agent ≥ 1.8.0; mainnet settlement |
 | Assignment by weighted random draw, replayable from the signed draw record; weight = verified units per second from delivery to submit (one sample capped) | 2 | — | `jobs.service.ts`; `public-replay`, `throughput-weight` tests; `client/api/scripts/verify/replay.ts` | the eligible set is attested, not pre-committed, and an expired-and-redrawn assignment leaves no trace (B-17, issue #84) |
-| Provider agent: install, identify, benchmark, bind, heartbeat, signed instructions | 2 | — | agent selftests; image built and signed by CI (1.20.1 recommended; live nodes: the R440 in us-east and the home node in us-west) | — |
+| Provider agent: install, identify, benchmark, bind, heartbeat, signed instructions | 2 | — | agent selftests; image built and signed by CI (1.20.1 recommended; nodes: R440 (us-east) and the home node (us-west); online state: `GET /v1/network`) | — |
 | Browser verifier (planted tasks, points) | 2 | — | e2e; `verify-feed` tests | — |
 | Containers (curated images) on fleet nodes, hardened | 3 | probed | API tests `deployments`, `workstations`; agent security selftest 94 checks; the rented R440 in us-east is container-capable (xfs pquota + Docker ≥ 28) | real users on it (invite-only free beta); mainnet settlement |
 | GPU workstations (Jupyter / code-server / desktop): relayed on agents ≥ 1.11.0 (`relay-streams`), direct (public IP) on older ones | 3 | probed · GPU reported by node | `workstations`, `relay-streams` tests | a GPU node; a 1.11.0 node to run one end to end |
@@ -88,8 +88,8 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | Protocol work for idle capacity (D1): the orchestrator's own matmul jobs to idle nodes, lane B from the unused epoch budget by verified units, cluster rule | 2 | proven (as paid matmul) | `protocol-work` tests; simulation phase 4 (`docs/POUW_SIMULATION_REPORT.md`) | on for testnet (`PROTOCOL_WORK=on`) but pays 0 until ≥ 3 distinct payout wallets (`CLUSTER_N_MIN`); on at mainnet launch with `PROTOCOL_B_MAX_SHARE` 0.5 and the 1 %/yr floor (owner, 2026-12-17) |
 | Price controller (utilization, ±2 %/h, 5-min quote lock) | 2 | — | `pricing` tests | — |
 | Testnet credits (10 CLD/day per wallet and IP, ASN cap) | 2 | — | `dev-credits` tests | remove before value |
-| CLDTokenV2 + CloudanaSettlementV2 (post/veto/finalize/claim/claw, invariants, mint ceiling) | 2 | — | 224 Hardhat tests (offline solc); deployed on Base Sepolia 2026-12-14 (`shared/addresses.baseSepolia.json` `v2`), epochs settle hourly (#203) | mainnet: audit and deploy (`tasks/todo.md` M2) |
-| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests; live on Base Sepolia since 2026-12-14, posting and finalizing hourly (#203) | mainnet settlement address + poster key |
+| CLDTokenV2 + CloudanaSettlementV2 (post/veto/finalize/claim/claw, invariants, mint ceiling) | 2 | — | 224 Hardhat tests (offline solc); deployed on Base Sepolia 2026-12-14 (`shared/addresses.baseSepolia.json` `v2`), epochs settle hourly since 2026-12-17 (#203) | mainnet: audit and deploy (`tasks/todo.md` M2) |
+| Keeper (close → post → finalize → claim, stateless, root re-verified) | 2 | — | keeper 28 tests; live on Base Sepolia since 2026-12-17, posting and finalizing hourly (#203) | mainnet settlement address + poster key |
 | Deposit watcher (`Deposited` events → credits, 10 confirmations) | 2 | — | `deposit-watcher` tests; testnet settlement address set (`client/api/wrangler.toml`) | mainnet settlement address |
 | Public settlement data: epochs with leaves + root (signed), draw records with the eligible set, signed network stats, replay script | 2 | — | `public-replay` tests; `scripts/verify/replay.ts` run in `TEST_EVIDENCE.md` §2b | `CHAIN_RPC_URL` deployed so seeds are block hashes; individual draws unsigned (B-17 makes them pull-based) |
 | Card payments | 6 (off by decision) | — | 503 unless `STRIPE_ENABLED` | — |
@@ -112,7 +112,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | Component | Today | Note |
 |---|---|---|
 | Orchestration, pricing, verification, billing | Cloudana-operated Worker | FAIL — nothing continues |
-| Settlement | Testnet only (Base Sepolia since 2026-12-14): one poster, guardian Safe, permissionless `finalize`/`claim` | PARTIAL on testnet; mainnet not deployed |
+| Settlement | Testnet only (Base Sepolia: contract 2026-12-14, epochs since 2026-12-17): one poster, guardian Safe, permissionless `finalize`/`claim` | PARTIAL on testnet; mainnet not deployed |
 | Hosting ingress | Cloudana-operated gateway + relay on Cloudflare | centralized by design until B-23 |
 | Node software, orchestrator software | Open source; the Node runtime can be run by anyone | an independent operator could run the API, but no node would trust its instruction key without re-pinning |
 

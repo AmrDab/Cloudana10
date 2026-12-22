@@ -17,7 +17,7 @@ Every price is what the user pays per hour; the provider is minted 86 % of it, t
 
 | Resource | Before 2026-10-13, at $0.10/CLD | Live (`GET /v1/network`) | Market reference |
 |---|---|---|---|
-| Compute job | 1,400 n$/TMAC + $0.0001/job | **unchanged** as the starting quote (moves with utilization) | — |
+| Compute job | 1,400 n$/TMAC + $0.0001/job | **unchanged** as the starting quote (live value: `GET /v1/network` `priceNusdPerTmac`) | — |
 | Static site | $0.000005/h | **$0.0014/h** (≈ $1/month) | one free site per verified identity stays |
 | vCPU | $0.00002/h | **$0.007/h** (was $0.010 until the 2026-12 revision) | Fargate $0.0405, Fargate Spot $0.0124 |
 | RAM | $0.00001/GB-h | **$0.002/GB-h** (was $0.0012) | Fargate $0.0044 |

@@ -53,7 +53,7 @@ All bodies are JSON (`-H "Content-Type: application/json"`). Success is `{"statu
 7. Start again: `POST $API/v1/deployments/{id}/start` (stopped ones; not endpoints).
 8. Prices and regions: `GET $API/v1/network` (public) → `prices`, `usdPerCld`, `regions`.
 9. Spend history: `GET $API/v1/account/charges` → `charges`, newest first (`limit` up to 200, `offset`).
-10. Cancel a compute job: `POST $API/v1/jobs/{id}/cancel` (only before a node starts it, and its hold is released; otherwise 409).
+10. Cancel a compute job: `POST $API/v1/jobs/{id}/cancel` (only before a node starts it, and its hold is released; otherwise 409; an already-failed job returns 200 unchanged).
 
 ## 3. Specs that work
 

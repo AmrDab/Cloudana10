@@ -79,7 +79,7 @@ export default function DocsPage() {
             <p>
               A compute job comes back with a proof; hosting and containers are probed. When the work checks out, CLD is
               minted for it — like a block reward, but for useful work. No work, no CLD. Minted amounts settle on Base in
-              batches; on testnet the settlement contract has been live since 2026-12-14, settling hourly.
+              batches; on testnet the contract was deployed 2026-12-14 and has settled hourly since 2026-12-17.
             </p>
             <p>Three roles: <b>users</b> pay for work, <b>providers</b> run it, <b>verifiers</b> re-check it in public.</p>
           </Doc>
@@ -163,7 +163,7 @@ export default function DocsPage() {
               any node paying the same wallet (the fee is still burned). Entries are then posted to Base in
               batches (one Merkle root per epoch — hourly on testnet, daily at mainnet), with a veto window of the same
               length; the subsidy part vests before it can be claimed. Batching is delivery, not the reward unit. The testnet
-              settlement contract has been live since 2026-12-14, settling hourly.
+              contract was deployed 2026-12-14; since 2026-12-17 an epoch is posted for each hour that has entries.
             </p>
             <p>
               <b>Paying.</b> If you hold another asset, your own wallet swaps it into CLD at the moment you pay; Cloudana
@@ -181,7 +181,7 @@ export default function DocsPage() {
             <p>
               Prices are in US dollars. You pay in CLD at the rate on your quote: a fixed reference rate of $0.10 per CLD
               on testnet; after listing, a one-hour average of the public CLD/USDC pool. Compute jobs are priced in
-              nano-dollars per tera-multiply-add (about $2.02 per H100-hour at the starting quote) plus a $0.0001 base fee; that
+              nano-dollars per tera-multiply-add (about $2.02 per H100-hour at the starting quote; live price: GET /v1/network <code className="font-mono text-[13px]">priceNusdPerTmac</code>) plus a $0.0001 base fee; that
               price moves at most ±2 % per hour toward a 70 % utilization target and holds when the network is idle.
               Hosting, containers, workstations and GPU endpoints are priced per hour: a static site $0.0014 (about $1 a
               month), vCPU $0.007, RAM $0.002 per GB, container disk $0.00005 per GB, volumes $0.0001 per GB, and GPUs by tier — standard
@@ -205,8 +205,8 @@ export default function DocsPage() {
               TLS in transit.
             </p>
             <p>
-              <b>Live on testnet since 2026-12-14:</b> settlement on Base with a veto window and guardian, posted by a keeper
-              that runs isolated from the API.{" "}
+              <b>Live on testnet (contract 2026-12-14, epochs since 2026-12-17):</b> settlement on Base with a veto window and
+              guardian, posted by a keeper that runs isolated from the API.{" "}
               <b>Building:</b> the mainnet settlement contract.{" "}
               <b>Planned:</b> encrypted job data at rest, confidential VMs, browser witness probes.
             </p>

@@ -303,7 +303,7 @@ curl -sS https://api.cloudana.io/v1/jobs/$JOB_ID -H "Authorization: Bearer $K"
 - `matmul`: `n` from 8 to 256; `matrixA` and `matrixB` are row-major integer arrays of exactly n×n entries; each entry within ±7,905 for n = 8 and ±1,397 for n = 256 (the error message gives the bound for your n). `public` defaults to true.
 - `maxPriceUcld` (optional): the job is refused with 422 if the price is above it.
 - Price = `baseFeeUcld` + ceil(n³ × `priceNcldPerTmac` / 10^15) µCLD, held until the result verifies. At the starting quote (base fee $0.0001 = 1,000 µCLD; 14,000 nCLD per tera-MAC) a 256×256 job costs 1,001 µCLD. The quote moves with utilization: read `priceNcldPerTmac` and `baseFeeUcld` from `GET /v1/network`.
-- Job status: `queued` → `assigned` → `done` | `failed`. `GET /v1/jobs/{id}` returns `job.result` (the product matrix C, row-major) to the owner once done, and a `certificate`. `GET /v1/jobs` lists your jobs. `POST /v1/jobs/{id}/cancel` withdraws a job no node has started yet (queued, or assigned but not yet handed to the node) and releases its hold; otherwise 409.
+- Job status: `queued` → `assigned` → `done` | `failed`. `GET /v1/jobs/{id}` returns `job.result` (the product matrix C, row-major) to the owner once done, and a `certificate`. `GET /v1/jobs` lists your jobs. `POST /v1/jobs/{id}/cancel` withdraws a job no node has started yet (queued, or assigned but not yet handed to the node) and releases its hold; otherwise 409 (an already-failed job returns 200 unchanged).
 - Also `workType` `"int8-mlp"` and `"int8-model"` (quantized blocks on your own int8 weights); their input shapes are in the OpenAPI document.
 - Jobs are limited to 30 creates per minute per IP and are not counted by the spend cap.
 
