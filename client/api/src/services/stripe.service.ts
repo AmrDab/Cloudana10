@@ -11,7 +11,7 @@
 
 import Stripe from "stripe";
 import { log } from "../lib/logger.js";
-import { creditBalance } from "./balance.service.js";
+import { creditBalance, transactionExists } from "./balance.service.js";
 import { getEnv } from "../config/env.js";
 
 const L = log.api;
@@ -63,7 +63,6 @@ export interface CheckoutSessionParams {
   amountUsd: number;
   /** Wallet address or user ID */
   userId: string;
-  metadata?: Record<string, string>;
   /** URL to redirect after success */
   successUrl?: string;
   /** URL to redirect after cancel */
@@ -80,7 +79,7 @@ export interface CheckoutSessionResult {
 export async function createCheckoutSession(
   params: CheckoutSessionParams
 ): Promise<CheckoutSessionResult> {
-  const { amountUsd, userId, metadata = {}, successUrl, cancelUrl } = params;
+  const { amountUsd, userId, successUrl, cancelUrl } = params;
 
   if (amountUsd <= 0) throw new Error("Amount must be positive");
   if (!userId) throw new Error("userId is required");
@@ -110,11 +109,11 @@ export async function createCheckoutSession(
     mode: "payment",
     success_url: successUrl ?? `${appUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: cancelUrl ?? `${appUrl}/payment/cancel`,
+    // Server-written only: the webhook credits from this record, so no caller value may reach it.
     metadata: {
       userId,
       cldAmount: String(cldAmount),
       amountUsd: String(amountUsd),
-      ...metadata,
     },
     client_reference_id: userId,
   });
@@ -257,18 +256,32 @@ export async function handleWebhook(
         return { handled: true, event: event.type };
       }
 
-      const userId = session.metadata?.userId ?? session.client_reference_id;
-      const cldAmount = Number(session.metadata?.cldAmount ?? 0);
+      // Credit to the user the server put on the session, and never more than what Stripe actually charged.
+      // The quote in metadata (server-written) wins when it is lower, e.g. a price change between checkout
+      // and payment; a session whose metadata claims more than the charge buys is capped at the charge.
+      const userId = session.client_reference_id ?? session.metadata?.userId;
+      const paidUsd = (session.amount_total ?? 0) / 100;
+      const fromCharge = paidUsd > 0 ? convertUsdToCld(paidUsd) : 0;
+      const quoted = Number(session.metadata?.cldAmount);
+      const cldAmount = Number.isFinite(quoted) && quoted > 0 ? Math.min(quoted, fromCharge) : fromCharge;
+      if (Number.isFinite(quoted) && quoted > fromCharge) {
+        L.warn(`[Stripe] Checkout session ${session.id} quoted more CLD than the charge buys — capped at the charge`);
+      }
 
       if (!userId || !cldAmount) {
-        L.error(`[Stripe] Missing userId or cldAmount in session metadata for ${session.id}`);
+        L.error(`[Stripe] Missing userId or paid amount for checkout session ${session.id}`);
+        return { handled: false, event: event.type };
+      }
+      if (session.currency && session.currency.toLowerCase() !== "usd") {
+        L.error(`[Stripe] Checkout session ${session.id} charged in ${session.currency}, not usd — not credited`);
         return { handled: false, event: event.type };
       }
 
-      await creditUserBalance(userId, cldAmount, {
+      const credited = await creditUserBalance(userId, cldAmount, {
         stripeSessionId: session.id,
-        amountUsd: session.metadata?.amountUsd,
-      });
+        amountUsd: String(paidUsd),
+      }, `stripe:${session.id}`);
+      if (!credited) return { handled: true, event: event.type, userId, cldCredited: 0 };
 
       return { handled: true, event: event.type, userId, cldCredited: cldAmount };
     }
@@ -287,10 +300,11 @@ export async function handleWebhook(
       // Guard: only credit if not already credited via checkout.session.completed
       // (the intent is also fired for hosted checkout — avoid double-crediting)
       if (!intent.metadata?.creditedViaSession) {
-        await creditUserBalance(userId, cldAmount, {
+        const credited = await creditUserBalance(userId, cldAmount, {
           stripeIntentId: intent.id,
           amountUsd: intent.metadata?.amountUsd,
-        });
+        }, `stripe:${intent.id}`);
+        if (!credited) return { handled: true, event: event.type, userId, cldCredited: 0 };
       }
 
       return { handled: true, event: event.type, userId, cldCredited: cldAmount };
@@ -314,14 +328,30 @@ export async function handleWebhook(
 // Credit user balance (internal helper, also exported for admin use)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Credit a Stripe payment once. `idempotencyKey` (e.g. `stripe:<session id>`) becomes the transaction id, so a
+ * redelivered webhook event finds it and credits nothing. Returns false when it was already credited.
+ */
 export async function creditUserBalance(
   userId: string,
   cldAmount: number,
-  metadata?: Record<string, unknown>
-): Promise<void> {
+  metadata?: Record<string, unknown>,
+  idempotencyKey?: string
+): Promise<boolean> {
   if (!userId) throw new Error("userId is required");
   if (cldAmount <= 0) throw new Error("cldAmount must be positive");
 
-  await creditBalance(userId, cldAmount, "stripe", metadata);
+  if (idempotencyKey && (await transactionExists(idempotencyKey))) {
+    L.info(`[Stripe] ${idempotencyKey} already credited — skipping redelivered event`);
+    return false;
+  }
+  try {
+    await creditBalance(userId, cldAmount, "stripe", metadata, idempotencyKey);
+  } catch (err) {
+    // Two deliveries racing: the second insert hits the primary key and the D1 batch rolls back whole.
+    if (idempotencyKey && (await transactionExists(idempotencyKey))) return false;
+    throw err;
+  }
   L.success(`[Stripe] Credited ${cldAmount} CLD to user ${userId}`);
+  return true;
 }
