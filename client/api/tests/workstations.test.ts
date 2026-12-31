@@ -419,7 +419,8 @@ describe("connect and hours", () => {
     expect(mine.deployment.connect).toEqual({ web: "http://127.0.0.1:42037/lab?token=t0k-2", ssh: "ssh -p 42038 jovyan@127.0.0.1" });
     const messages = (mine.events as { message: string }[]).map((e) => e.message);
     expect(messages).toEqual(expect.arrayContaining(["running (web ready · ssh ready) — see ?token=…", "web endpoint changed", "ssh endpoint changed"]));
-    expect(JSON.stringify(mine.events)).not.toMatch(/t0k|4203[5-8]/);
+    // Ports are matched as whole numbers (\b) so an epoch-ms "at" that happens to contain the digits cannot trip the check.
+    expect(JSON.stringify(mine.events)).not.toMatch(/t0k|\b4203[5-8]\b/);
     // Events written before this (or any node text that slipped through) still never reach an API key: by shape, not
     // by the row's current values — an old ssh host, a custom token query name, a URL of any kind.
     expect((await report(node, web, { status: "running", endpoint: "http://127.0.0.1:42037/lab?token=t0k-2", sshEndpoint: "127.0.0.1:42039" })).status).toBe(200);
@@ -431,7 +432,7 @@ describe("connect and hours", () => {
     await addEvent(web, "info", "endpoint changed to /lab?auth=0ldt0k");
     const key = (await (await authed(u.jwt, "POST", "/v1/keys", { name: "monitor", scopes: ["read"] })).json()).key.token as string;
     const viaKey = await (await authed(key, "GET", `/v1/deployments/${web}`)).json();
-    expect(JSON.stringify(viaKey)).not.toMatch(/t0k|4203[5-9]|42091|zzz|yyy/);
+    expect(JSON.stringify(viaKey)).not.toMatch(/t0k|\b(4203[5-9]|42091)\b|zzz|yyy/);
     expect(viaKey.events.length).toBe(messages.length + 1); // the five planted events are dropped; "ssh endpoint changed" stays
     expect(JSON.stringify((await detail(u.jwt, web)).events)).toContain("t0k-2"); // the owner's session still sees it
   });
