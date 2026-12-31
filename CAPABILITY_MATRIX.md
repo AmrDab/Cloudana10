@@ -103,7 +103,7 @@ on every matmul job + the transcript re-executed on a random 1 in 10 and on ever
 | ~~`/control/legacy/*` marketplace-era pages~~ | removed | B-3 done 2026-10-21; `/control/legacy/*` → `/control` (301) |
 | CLI (`cli/`): login, deploy (a folder or any spec), quote, list, get, wait, logs, labels, account, stop, start, secrets, ssh | 2 | `cli` tests against a stub API; published on npm as `cloudana`; jobs, containers and generated types: issue #83 |
 | Pagination and filtering on list endpoints | 3 | `epochs/{n}/jobs` paginates; `GET /jobs`, `GET /deployments` take a limit only |
-| SDKs: TypeScript (`@cloudana/sdk`) and Python (`cloudana`), published 0.1.0 | 2 | `sdk/typescript/tests`, `sdk/python/tests` against fakes |
+| SDKs: TypeScript (`@cloudana/sdk`) and Python (`cloudana`), published 0.2.0 | 2 | `sdk/typescript/tests`, `sdk/python/tests` against fakes |
 | Spend history (`GET /v1/account/charges`) and job cancel before a node starts it (`POST /v1/jobs/{id}/cancel`, else 409; hold released) | 2 | `account-charges`, `queue-starvation` tests |
 | Idempotency-Key on POST /deployments, /jobs, /start; kept 24 h | 2 | `middleware/idempotency.ts` (5xx not kept; same key, different body 422); `agent-api` tests |
 
