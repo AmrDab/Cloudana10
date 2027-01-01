@@ -1205,6 +1205,16 @@ that remained:
 - **Tests.** `node-agent`: `npm ci && npx tsc --noEmit && npm run selftest && npm run build`, all pass.
 - **Deploy.** Merging publishes the 1.16.1 image. Nodes with automatic updates move to it only after the API is
   deployed with the new `RECOMMENDED_AGENT_VERSION` (owner); until then they stay on 1.16.0, which never downgrades.
+
+### 59 · API timing tests under load (#91, 2027-01-01)
+- **Problem.** The int8 budgets included Vitest assertions. Two storage outcomes shared a timeout and built
+  two four-leaf objects. Deployment wait tests also depended on real time.
+- **Change.** Time the warmed checks alone, then assert every result. Exercise wrong and missed samples
+  separately with one small leaf each. Advance a fake clock after the first deployment poll starts.
+- **Tests.** API type check passed. With a concurrent TypeScript build on each run, all 850 tests passed
+  ten times in a row (two Vitest workers). The 128 × 128, eight-block check took 11.4–12.2 ms. Adding a
+  temporary 60 ms delay inside the check failed the unchanged 50 ms budget at 72.9 ms.
+
 ## Evidence summary
 
 | Suite | Baseline | Now |

@@ -188,6 +188,8 @@ Follow-ups:
   assigned node only, checked against the signed hash). The binding limit is now the API's 50 ms answer check
   (∝ L·d·h), not storage: a cheaper check (e.g. skipping the re-validation of job inputs per opening, or loading only
   the opened blocks) is what would let int8-model grow further.
+- **Done (#91, entry 59):** time the warmed int8 checks separately from assertions and verify the 50 ms
+  budget still catches a slow check under the API test suite.
 - Re-queue a caught job for another node instead of failing it (needs claw ids distinct from job ids: `reward_claws`
   and `reverseSampleClaw` are keyed by job id).
 - A per-work-type rate (`WorkType.fee?`) once a type's cost per MAC differs from matmul's; today `meter` in MAC
