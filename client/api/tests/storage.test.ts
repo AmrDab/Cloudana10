@@ -260,9 +260,9 @@ describe("placement and instructions", () => {
 
 describe("checks", () => {
   /** One storage node holding one copy of a fresh object (downloaded and reported held). */
-  async function holding() {
+  async function holding(size = 200_000) {
     const n = await node();
-    const obj = await object(200_000); // 4 leaves
+    const obj = await object(size); // 4 leaves by default
     await runStorageCron();
     const hb = await beat(n);
     await fetchAll(n, hb.storage);
@@ -308,24 +308,27 @@ describe("checks", () => {
     expect((await copiesOf(obj2.id))[0].state).toBe("held");
   });
 
-  it("a wrong leaf is a failure, a flake is only a miss, and the node can't fetch on demand", async () => {
-    const { n, copy } = await holding();
+  it("a wrong leaf is a failure", async () => {
+    const { n, copy } = await holding(1024);
     setRelay(honestRelay({ lie: addr(n) }));
     await getD1().prepare("UPDATE nodes SET storage_next_check_at = 0 WHERE address = ?").bind(addr(n)).run();
     await runChecks(Date.now());
     expect((await copiesOf(copy.object_id))[0].state).toBe("dropping");
+  });
 
-    const second = await holding();
+  it("a flake is only a miss, and the node can't fetch on demand", async () => {
+    const { n, copy } = await holding(1024);
     let calls = 0;
     const honest = honestRelay();
     setRelay(async (...args) => (++calls === 1 ? new Response("", { status: 502, headers: { "x-relay-error": "offline" } }) : honest(...args)));
-    await getD1().prepare("UPDATE nodes SET storage_next_check_at = 0 WHERE address = ?").bind(addr(second.n)).run();
+    await getD1().prepare("UPDATE nodes SET storage_next_check_at = 0 WHERE address = ?").bind(addr(n)).run();
     await runChecks(Date.now());
-    expect((await copiesOf(second.copy.object_id))[0].state).toBe("held");
-    expect(await getD1().prepare("SELECT samples, misses, failures FROM storage_checks WHERE node = ?").bind(addr(second.n)).first()).toEqual({ samples: 1, misses: 1, failures: 0 });
-    expect((await nodeRow(second.n))!.storage_strikes).toBe(0);
+    expect(calls).toBe(2);
+    expect((await copiesOf(copy.object_id))[0].state).toBe("held");
+    expect(await getD1().prepare("SELECT samples, misses, failures FROM storage_checks WHERE node = ?").bind(addr(n)).first()).toEqual({ samples: 1, misses: 1, failures: 0 });
+    expect((await nodeRow(n))!.storage_strikes).toBe(0);
     // A held copy can't be downloaded again to answer a check.
-    expect((await signed(second.n, "GET", `/v1/nodes/storage/copies/${second.copy.id}`)).status).toBe(409);
+    expect((await signed(n, "GET", `/v1/nodes/storage/copies/${copy.id}`)).status).toBe(409);
   });
 
   it("only the relay call failing is inconclusive, and the third in a row counts", async () => {

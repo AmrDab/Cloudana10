@@ -121,15 +121,17 @@ describe("int8-mlp check cost at the largest shape (b = 64, d = h = 256)", () =>
     for (const spec of plan) {
       const tensors: Record<string, Tensor> = { [`seg:${spec.idx}`]: outputs[spec.idx] };
       for (const r of spec.inputs) if (r.startsWith("seg:")) tensors[r] = outputs[Number(r.slice(4))];
-      const check = () => expect(checkOpening(spec, { idx: spec.idx, tensors }, c, inputs, int8MlpKernel(x, spec.op))).toEqual({ ok: true });
+      const check = () => {
+        const t0 = performance.now();
+        const result = checkOpening(spec, { idx: spec.idx, tensors }, c, inputs, int8MlpKernel(x, spec.op));
+        const elapsed = performance.now() - t0;
+        expect(result).toEqual({ ok: true });
+        return elapsed;
+      };
       check(); // warm-up: a Worker isolate serves many answers
       // The fastest of 9 timed runs on this thread: the check's own cost. process.cpuUsage counts every thread (the
       // parallel test files, GC) and wall time under a loaded suite counts preemption; the minimum excludes both.
-      const runs = Array.from({ length: 9 }, () => {
-        const t0 = performance.now();
-        check();
-        return performance.now() - t0;
-      });
+      const runs = Array.from({ length: 9 }, check);
       ms.push(Math.min(...runs));
     }
     console.log(

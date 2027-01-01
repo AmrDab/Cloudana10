@@ -2,7 +2,7 @@
  * Agent-safe API (docs/AGENT_API.md): idempotency keys on the POSTs that hold credits, GET /deployments/{id}/wait,
  * labels, and POST /quote.
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { setupV1Db, verifiedFleet } from "./helpers/v1-db.js";
 import { buildApp } from "../src/app.js";
@@ -169,37 +169,52 @@ describe("Idempotency-Key", () => {
 
 describe("GET /deployments/{id}/wait", () => {
   const setStatus = (id: string, status: string, extra = "") => sql(`UPDATE deployments SET status = ?${extra} WHERE id = ?`, status, id);
+  const mockClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  // Yield for the async request without advancing the virtual clock during setup.
+  const waitForPoll = () => vi.waitUntil(() => vi.getTimerCount() === 1, { interval: 0 });
+  afterEach(() => vi.useRealTimers());
 
   it("answers at once when the state is already reached", async () => {
     const u = await user();
     const id = await created(await send(u.jwt, "POST", "/v1/deployments", { name: "w", kind: "container", spec: CONTAINER }));
     await setStatus(id, "running");
-    const t = Date.now();
+    mockClock();
     const r = await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running&timeout=10`);
     expect(r.status).toBe(200);
     const body = await r.json();
     expect(body).toMatchObject({ reached: true, outcome: "reached", deployment: { id, status: "running" } });
-    expect(Date.now() - t).toBeLessThan(1000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("returns once the state changes while it waits", async () => {
     const u = await user();
     const id = await created(await send(u.jwt, "POST", "/v1/deployments", { name: "w", kind: "container", spec: CONTAINER }));
-    const t = Date.now();
-    setTimeout(() => void setStatus(id, "running"), 300);
-    const body = await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running&timeout=10`)).json();
+    mockClock();
+    const pending = send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running&timeout=10`);
+    // Wait for the first read to observe the queued deployment before changing it.
+    await waitForPoll();
+    const polling = Date.now();
+    await setStatus(id, "running");
+    await vi.advanceTimersToNextTimerAsync();
+    const body = await (await pending).json();
     expect(body).toMatchObject({ reached: true, outcome: "reached" });
-    expect(Date.now() - t).toBeLessThan(4000);
+    expect(Date.now() - polling).toBeLessThan(4000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("times out with reached false (200), and says when it ended instead", async () => {
     const u = await user();
     const id = await created(await send(u.jwt, "POST", "/v1/deployments", { name: "w", kind: "container", spec: CONTAINER }));
-    const t = Date.now();
-    const r = await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running&timeout=1`);
+    mockClock();
+    const pending = send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running&timeout=1`);
+    await waitForPoll();
+    const polling = Date.now();
+    await vi.advanceTimersToNextTimerAsync();
+    const r = await pending;
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ reached: false, outcome: "timeout", deployment: { status: "queued" } });
-    expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+    expect(Date.now() - polling).toBe(1000);
+    expect(vi.getTimerCount()).toBe(0);
     await setStatus(id, "failed");
     expect(await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=running`)).json()).toMatchObject({ reached: false, outcome: "terminal", deployment: { status: "failed" } });
     expect(await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=stopped`)).json()).toMatchObject({ reached: false, outcome: "terminal" });
@@ -210,7 +225,11 @@ describe("GET /deployments/{id}/wait", () => {
     const id = await created(await send(u.jwt, "POST", "/v1/deployments", { name: "w", kind: "container", spec: CONTAINER }));
     await sql("UPDATE deployments SET status = 'stopped', node = '0x" + "9".repeat(40) + "', stop_acked_at = NULL WHERE id = ?", id);
     expect(await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=stopped&timeout=1`)).json()).toMatchObject({ reached: true });
-    expect(await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=deleted&timeout=1`)).json()).toMatchObject({ reached: false, outcome: "timeout" });
+    mockClock();
+    const pending = send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=deleted&timeout=1`);
+    await waitForPoll();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(await (await pending).json()).toMatchObject({ reached: false, outcome: "timeout" });
     await sql("UPDATE deployments SET stop_acked_at = ? WHERE id = ?", Date.now(), id);
     expect(await (await send(u.jwt, "GET", `/v1/deployments/${id}/wait?for=deleted&timeout=1`)).json()).toMatchObject({ reached: true, outcome: "reached" });
   });

@@ -147,23 +147,24 @@ describe("int8-model worst-case answer at L·d·h = 2¹⁷ (b = 64)", () => {
     const os = openings(plan, outputs, drawn);
     const stored = JSON.stringify(x);
     const inputs = int8ModelInputs(x);
-    const check = (y: Int8ModelInput, ins: Record<string, Tensor>) => {
-      for (const o of os) expect(checkOpening(plan[o.idx], o, c, ins, int8ModelKernel(y, plan[o.idx].op))).toEqual({ ok: true });
-    };
+    const check = (y: Int8ModelInput, ins: Record<string, Tensor>) =>
+      os.map((o) => checkOpening(plan[o.idx], o, c, ins, int8ModelKernel(y, plan[o.idx].op)));
     const withLoad = () => {
       createHash("sha256").update(stored).digest("hex");
       const y = JSON.parse(stored) as Int8ModelInput;
-      check(y, int8ModelInputs(y));
+      return check(y, int8ModelInputs(y));
     };
-    const best = (f: () => void) => {
-      f();
-      return Math.min(
-        ...Array.from({ length: 25 }, () => {
-          const t0 = performance.now();
-          f();
-          return performance.now() - t0;
-        }),
-      );
+    const best = (f: () => ReturnType<typeof check>) => {
+      // Keep the assertions on every result, outside the measured interval.
+      const sample = () => {
+        const t0 = performance.now();
+        const results = f();
+        const elapsed = performance.now() - t0;
+        for (const result of results) expect(result).toEqual({ ok: true });
+        return elapsed;
+      };
+      sample(); // warm up
+      return Math.min(...Array.from({ length: 25 }, sample));
     };
     const ms = best(() => check(x, inputs));
     const loaded = best(withLoad);
